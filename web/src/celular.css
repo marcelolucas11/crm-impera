@@ -169,6 +169,63 @@ button, a, .cartao, .chip { touch-action: manipulation; }
 .notif-historico li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-bottom: 8px; border-bottom: 1px solid rgba(255, 255, 255, .06); }
 .notif-historico-erros { flex-basis: 100%; overflow-wrap: anywhere; }
 
+/* Lembretes antes da reunião (equipe): lista de tempos à esquerda, janelas e próximas reuniões à direita */
+.lb { display: flex; flex-direction: column; gap: 10px; }
+.lb-cabeca { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.lb-cabeca h2 { margin: 0; }
+.lb h3 { display: flex; align-items: center; gap: 6px; margin: 14px 0 6px; }
+.lb h3 svg { color: var(--ouro); }
+.lb-grade { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 24px; align-items: start; }
+.lb-coluna { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.lb-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.lb-item {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 12px; min-width: 0;
+  background: rgba(255, 255, 255, .03); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .07);
+}
+.lb-item.desligado .lb-item-nome, .lb-item.desligado select { opacity: .5; }
+.lb-item-nome { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13.5px; }
+.lb-item select { flex: 0 1 190px; width: auto; min-width: 0; padding: 6px 8px; font-size: 12.5px; }
+.lb-selo { font-size: 11px; padding: 1px 7px; border-radius: 999px; color: #a3d0ff; border: 1px solid rgba(61, 155, 255, .35); }
+.btn.lb-remover { color: #ffb3a8; flex: 0 0 auto; width: auto; }
+.lb-novo { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.lb-novo-linha { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lb-novo-linha input { width: 80px; flex: 0 0 80px; }
+.lb-novo-linha select { width: auto; flex: 0 0 auto; }
+.lb-novo-linha .btn { width: auto; }
+.lb-opcoes { display: flex; flex-direction: column; gap: 8px; }
+.lb-opcao {
+  display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 12px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, .09); background: rgba(255, 255, 255, .02); color: var(--texto); font-size: 13px;
+}
+.lb-opcao.ativa { border-color: rgba(224, 190, 108, .55); background: rgba(224, 190, 108, .07); }
+.lb-opcao input { width: 16px; height: 16px; flex: 0 0 16px; margin: 2px 0 0; accent-color: var(--ouro); }
+.lb-opcao > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lb-opcao small { font-size: 12px; line-height: 1.35; }
+.lb-janela {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px;
+  background: rgba(255, 255, 255, .03); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08);
+}
+.lb-janela-topo { display: flex; align-items: center; gap: 8px; }
+.lb-janela-topo input { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+.lb-dias { display: flex; flex-direction: column; gap: 5px; }
+.lb-dia { display: flex; align-items: center; gap: 10px; min-height: 34px; }
+.lb-dia .fu-dia { flex: 0 0 56px; }
+.lb-horas { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lb-horas input[type='time'] { width: 112px; flex: 0 0 112px; padding: 5px 8px; }
+.btn.lb-nova-janela { align-self: flex-start; width: auto; }
+.lb .fu-barra-salvar { margin-top: 6px; }
+@media (max-width: 900px) {
+  .lb-grade { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 440px) {
+  .lb-item { flex-wrap: wrap; }
+  .lb-item select { flex: 1 1 100%; order: 3; }
+  .lb-dia { gap: 8px; }
+  .lb-dia .fu-dia { flex: 0 0 48px; min-width: 48px; padding: 6px 4px; }
+  .lb-horas { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; gap: 4px; }
+  .lb-horas input[type='time'] { flex: 1 1 0; width: auto; min-width: 0; padding: 5px 6px; }
+}
+
 /* Prévia da notificação (como aparece na tela de bloqueio) */
 .previa-notif {
   display: flex; gap: 11px; align-items: flex-start; max-width: 380px; padding: 12px 14px; border-radius: 22px;
