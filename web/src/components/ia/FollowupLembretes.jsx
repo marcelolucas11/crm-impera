@@ -12,6 +12,7 @@ import { useEvento } from '../../tempoReal.js';
 import { tempoDesde, formatarTelefone } from '../../utils.js';
 import { useAviso, Interruptor } from '../disparos/comum.jsx';
 import { useT } from '../../i18n/index.jsx';
+import EstiloFollowup from './EstiloFollowup.jsx';
 
 const DIAS = [1, 2, 3, 4, 5, 6, 0];
 const quando = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—');
@@ -93,7 +94,8 @@ export default function FollowupLembretes({ admin, aoAbrirConversa }) {
 
   if (!dados || !fu || !lb) return <section className="cartao-secao"><div className="carregando" /></section>;
 
-  const mudarFu = (campos) => { setFu({ ...fu, ...campos }); setAlterado(true); };
+  // Funcional: o estudo do jeito de follow-up termina em segundo plano e junta o resultado ao que já foi mexido na tela
+  const mudarFu = (campos) => { setFu((a) => ({ ...a, ...campos })); setAlterado(true); };
   const mudarToque = (i, campos) => mudarFu({ toques: fu.toques.map((x, j) => (j === i ? { ...x, ...campos } : x)) });
   const mudarLb = (campos) => { setLb({ ...lb, ...campos }); setAlterado(true); };
   const mudarMarco = (id, campos) => mudarLb({ marcos: { ...lb.marcos, [id]: { ...lb.marcos[id], ...campos } } });
@@ -293,6 +295,8 @@ export default function FollowupLembretes({ admin, aoAbrirConversa }) {
             </label>
             <p className="suave pequeno">{t('ia.followup.escrita.contexto')}</p>
           </section>
+
+          <EstiloFollowup fu={fu} mudarFu={mudarFu} pf={pf} admin={admin} aviso={aviso} t={t} />
 
           <section className="cartao-secao">
             <h2 className="fu-titulo">{t('ia.followup.travas.titulo')}</h2>

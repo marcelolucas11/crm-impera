@@ -33,6 +33,7 @@ import { estadoRevisao, revisarAtendimentos, iniciarRevisao, pararRevisao } from
 import { transcricaoPronta } from './midias.js';
 import { instalada as transcricaoInstalada } from '../agente/transcricao.js';
 import * as followup from './followup.js';
+import * as estiloFollowup from './estiloFollowup.js';
 import * as lembretes from './lembretes.js';
 
 // Converte erros da IA em respostas HTTP
@@ -449,6 +450,26 @@ export default {
       if (!get('SELECT 1 AS ok FROM leads WHERE id = ?', [leadId])) throw new ErroHttp(404, 'Lead não encontrado');
       res.json(await followup.simularToque(leadId));
     }));
+
+    // "Aprender meu jeito de fazer follow-up": estudo das conversas reais em segundo plano (o resultado vai para a tela revisar e salvar)
+    r.get('/followup/estudo/previa', exigirAdmin, rota((req, res) => {
+      const dias = Math.min(365, Math.max(7, Math.round(Number(req.query.dias) || estiloFollowup.DIAS_PADRAO)));
+      res.json({ dias, ...estiloFollowup.previaDoEstudo(dias) });
+    }));
+
+    r.post('/followup/estudo', exigirAdmin, rota((req, res) => {
+      const cfg = followup.lerConfigFollowup();
+      const b = req.body || {};
+      res.json(estiloFollowup.iniciarEstudo(b.tipo, {
+        dias: b.dias ?? cfg.estudo_dias,
+        modelo: b.modelo || cfg.modelo_estudo,
+        atual: typeof b.atual === 'string' ? b.atual.slice(0, estiloFollowup.LIMITE_ESTILO) : cfg.estilo,
+        lidoAte: b.lido_ate === undefined ? cfg.estilo_lido_ate : b.lido_ate,
+        usuario: req.user?.name || null,
+      }));
+    }));
+
+    r.post('/followup/estudo/dispensar', exigirAdmin, rota((req, res) => res.json(estiloFollowup.dispensarEstudo())));
 
     app.use('/api/ia', r);
   },
