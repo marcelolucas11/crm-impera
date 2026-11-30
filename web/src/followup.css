@@ -180,3 +180,10 @@
   .fu-toque > summary .fu-resumo { display: none; }
   .fu-toque > summary b { flex: 1 1 auto; }
 }
+
+/* Aprender meu jeito de fazer follow-up (0.37.0) */
+.ia-pagina .fu .fu-estilo-previa { margin: 8px 0 0; }
+.ia-pagina .fu .fu-estilo-acoes { margin-top: 12px; }
+.ia-pagina .fu .fu-estilo-acoes .btn { width: auto; flex: 0 0 auto; }
+.ia-pagina .fu .ia-playbook-tarefa, .ia-pagina .fu .ia-playbook-mudancas { margin-top: 12px; }
+.ia-pagina .fu label.fu-check svg { vertical-align: -1px; }
