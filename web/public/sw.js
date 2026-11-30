@@ -1,6 +1,7 @@
 // Service worker do CRM-IMPERA (app instalado / PWA).
 // - Notificações: recebe o aviso do servidor e mostra no padrão do aparelho (iPhone, Android, computador).
 // - Toque na notificação: abre o CRM (ou traz para a frente) já na lista de reuniões com a ficha do lead.
+//   Lembrete com link da reunião: botão "Entrar na reunião" abre o link direto (onde o aparelho mostra botões).
 // - Sem internet: mostra uma página simples em vez da tela de erro do navegador.
 // Não guarda dados do CRM no aparelho: a API sempre vai direto ao servidor.
 const VERSAO = 'crm-impera-v1';
@@ -73,14 +74,20 @@ self.addEventListener('push', (e) => {
     renotify: Boolean(d.tag),
     timestamp: Date.parse(d.enviado_em || '') || Date.now(),
     vibrate: [120, 60, 120],
-    data: { url: d.url || './#kanban', lead_id: d.lead_id || null, tipo: d.tipo || null },
+    data: { url: d.url || './#kanban', lead_id: d.lead_id || null, tipo: d.tipo || null, link: d.link || null },
   };
+  // Botão "Entrar na reunião" (Android e computador; o iPhone não mostra botões e abre a ficha ao tocar)
+  if (d.link && /^https:\/\//i.test(d.link)) opcoes.actions = [{ action: 'entrar', title: 'Entrar na reunião' }];
   e.waitUntil(self.registration.showNotification(titulo, opcoes));
 });
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const dados = e.notification.data || {};
+  if (e.action === 'entrar' && dados.link && /^https:\/\//i.test(dados.link)) {
+    e.waitUntil(self.clients.openWindow(dados.link));
+    return;
+  }
   const destino = new URL(dados.url || './#kanban', self.registration.scope).href;
   e.waitUntil((async () => {
     const janelas = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

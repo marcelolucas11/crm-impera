@@ -113,6 +113,8 @@ export function montarAvisoReuniao({ leadId, uri = null, teste = false }) {
     fuso: FUSO,
     lead_id: lead?.id || null,
     uri: ev.uri,
+    // Link da reunião (Meet/Zoom): o aviso ganha o botão "Entrar na reunião" onde o aparelho permite
+    link: /^https:\/\//i.test(ev.join_url || '') ? ev.join_url : null,
     // Texto pronto (no fuso do servidor). O app no aparelho refaz com o fuso do próprio celular.
     corpo: `${nome} — ${quando}${nicho ? `\nNicho: ${nicho}` : ''}`,
     url: lead?.id ? `./#kanban/reuniao/${lead.id}` : './#kanban/reunioes',
@@ -174,6 +176,7 @@ export async function enviarAviso(aviso, aparelhos, { origem = 'automatico' } = 
     em: agora(),
     origem,
     teste: Boolean(aviso.teste),
+    rotulo: aviso.rotulo || null,
     lead_id: aviso.lead_id,
     nome: aviso.nome,
     inicio: aviso.inicio,

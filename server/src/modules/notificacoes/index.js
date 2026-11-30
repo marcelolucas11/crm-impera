@@ -1,13 +1,17 @@
 // Notificações no celular (CRM instalado como app). Sempre que alguém agenda uma reunião no Calendly, todos os aparelhos
 // inscritos recebem: "Nova reunião agendada — Nome do lead — dia e hora — Nicho".
 // Em Equipe e integrações → Notificações do app: ligar neste aparelho, ver os aparelhos e disparar um teste com um lead
-// que já agendou.
+// que já agendou. Lembretes antes da reunião (7 dias, 24 h, 30 min... com janelas de horário): ver lembretes.js.
 import { get, all, run, agora } from '../../db.js';
 import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
 import { idValido } from '../../util.js';
 import { aoAcontecer } from '../../ganchos.js';
 import { configNotificacoes, salvarConfigNotificacoes, perguntasConhecidas, nichoDoLead } from '../reunioes/nicho.js';
 import { chavesVapid, validarInscricao, destinatarios, montarAvisoReuniao, enviarAviso, historico } from './envio.js';
+import {
+  lerConfigLembretesEquipe, salvarConfigLembretesEquipe, proximosLembretes, montarAvisoLembrete,
+  iniciarRelogioLembretesEquipe, pararRelogioLembretesEquipe,
+} from './lembretes.js';
 
 const HORA = 60 * 60 * 1000;
 // Reunião agendada há mais tempo que isto (ex.: carga de reuniões antigas do Calendly) não vira notificação
@@ -130,8 +134,14 @@ export default {
     app.post('/api/notificacoes/teste', exigirLogin, async (req, res) => {
       const leadId = idValido(req.body?.lead_id);
       if (!leadId) return res.status(400).json({ erro: 'Escolha um lead que já agendou reunião' });
-      const aviso = montarAvisoReuniao({ leadId, uri: req.body?.uri ? String(req.body.uri) : null, teste: true });
+      let aviso = montarAvisoReuniao({ leadId, uri: req.body?.uri ? String(req.body.uri) : null, teste: true });
       if (!aviso) return res.status(400).json({ erro: 'Este lead não tem reunião agendada no CRM' });
+      // Tipo de aviso: sem "minutos" = reunião agendada; com "minutos" = o lembrete de X tempo antes
+      const minutos = Math.round(Number(req.body?.minutos));
+      if (req.body?.minutos !== undefined && req.body?.minutos !== null && req.body?.minutos !== '') {
+        if (!Number.isFinite(minutos) || minutos < 1) return res.status(400).json({ erro: 'Lembrete inválido' });
+        aviso = montarAvisoLembrete({ uri: aviso.uri, minutos, teste: true });
+      }
       const admin = req.user.role === 'admin';
       const aparelhoId = idValido(req.body?.aparelho_id);
       let aparelhos;
@@ -152,17 +162,34 @@ export default {
     });
 
     app.get('/api/notificacoes/config', exigirLogin, exigirAdmin, (req, res) => {
-      res.json({ ...configNotificacoes(), perguntas: perguntasConhecidas(), historico: historico() });
+      res.json({ ...configNotificacoes(), perguntas: perguntasConhecidas(), historico: historico(), lembretes: lerConfigLembretesEquipe() });
     });
 
     app.put('/api/notificacoes/config', exigirLogin, exigirAdmin, (req, res) => {
       const cfg = salvarConfigNotificacoes(req.body || {});
-      res.json({ ...cfg, perguntas: perguntasConhecidas(), historico: historico() });
+      const lembretes = req.body?.lembretes ? salvarConfigLembretesEquipe(req.body.lembretes) : lerConfigLembretesEquipe();
+      res.json({ ...cfg, perguntas: perguntasConhecidas(), historico: historico(), lembretes });
+    });
+
+    // Lembretes ligados (para o teste escolher o tipo de aviso): qualquer pessoa logada vê
+    app.get('/api/notificacoes/lembretes', exigirLogin, (req, res) => {
+      const c = lerConfigLembretesEquipe();
+      res.json({ ativo: c.ativo, lembretes: c.lembretes.filter((l) => l.ativo).map((l) => ({ minutos: l.minutos })) });
+    });
+
+    // Próximas reuniões e o horário em que cada lembrete vai sair (conferir as janelas)
+    app.get('/api/notificacoes/lembretes/proximos', exigirLogin, exigirAdmin, (req, res) => {
+      res.json(proximosLembretes());
     });
   },
 
   start() {
     chavesVapid(); // cria as chaves já na 1ª vez que o CRM liga
     aoAcontecer('calendly:agendou', (d) => avisarReuniaoAgendada(d).catch((err) => console.error('[notificações]', err.message)));
+    iniciarRelogioLembretesEquipe();
+  },
+
+  stop() {
+    pararRelogioLembretesEquipe();
   },
 };

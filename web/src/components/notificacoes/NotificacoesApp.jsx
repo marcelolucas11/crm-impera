@@ -1,12 +1,14 @@
 // Equipe e integrações → Notificações do app.
 // Instalar o CRM como app, ligar as notificações neste aparelho, ver os aparelhos que recebem e disparar um teste
-// com um lead que já agendou (mesmo aviso que o CRM manda de verdade, com "Teste" no título).
+// com um lead que já agendou (mesmo aviso que o CRM manda de verdade, com "Teste" no título), e os lembretes antes
+// da reunião para a equipe (LembretesEquipe.jsx).
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BellRing, BellOff, Smartphone, Download, Send, RefreshCw, CircleCheck, CircleX, Trash2 } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
 import { tempoDesde, dataHora } from '../../utils.js';
 import { useInstalacao, useNotificacoesAparelho, ligarNotificacoes, desligarNotificacoes } from '../../pwa.js';
+import LembretesEquipe, { rotuloTempo } from './LembretesEquipe.jsx';
 
 // Mesmo texto que o app monta no aparelho ao receber (ver public/sw.js)
 const dd = (n) => String(n).padStart(2, '0');
@@ -109,6 +111,8 @@ export default function NotificacoesApp({ user }) {
   const [leads, setLeads] = useState(null);
   const [leadId, setLeadId] = useState('');
   const [destino, setDestino] = useState('');
+  const [tipoTeste, setTipoTeste] = useState('');
+  const [lembretesLigados, setLembretesLigados] = useState([]);
   const [enviando, setEnviando] = useState(false);
   const [resultado, setResultado] = useState(null);
   const [erro, setErro] = useState('');
@@ -121,6 +125,11 @@ export default function NotificacoesApp({ user }) {
     carregarCfg();
     api('/notificacoes/leads-agendados').then((d) => setLeads(d.leads)).catch((e) => setErro(e.message));
   }, [carregarAparelhos, carregarCfg]);
+  // Lembretes ligados (para escolher o tipo de aviso no teste); muda quando o administrador salva
+  useEffect(() => {
+    api('/notificacoes/lembretes').then((d) => setLembretesLigados(d.lembretes)).catch(() => setLembretesLigados([]));
+  }, [cfg?.lembretes]);
+  const tituloTeste = tipoTeste ? `Teste · Lembrete: reunião em ${rotuloTempo(Number(tipoTeste))}` : 'Teste · Nova reunião agendada';
 
   const salvarCfg = async (dados) => {
     setErro(''); setMsg('');
@@ -138,7 +147,7 @@ export default function NotificacoesApp({ user }) {
     if (!leadEscolhido) return;
     setEnviando(true); setErro(''); setMsg(''); setResultado(null);
     try {
-      const r = await api('/notificacoes/teste', { method: 'POST', body: { lead_id: leadEscolhido.lead_id, uri: leadEscolhido.uri, aparelho_id: destino ? Number(destino) : undefined } });
+      const r = await api('/notificacoes/teste', { method: 'POST', body: { lead_id: leadEscolhido.lead_id, uri: leadEscolhido.uri, aparelho_id: destino ? Number(destino) : undefined, minutos: tipoTeste ? Number(tipoTeste) : undefined } });
       setResultado(r);
       carregarAparelhos();
       carregarCfg();
@@ -188,6 +197,8 @@ export default function NotificacoesApp({ user }) {
         </section>
       )}
 
+      {admin && cfg?.lembretes && <LembretesEquipe cfg={cfg} aoAtualizar={setCfg} />}
+
       <section className="cartao-secao">
         <h2><Send size={17} /> {t('notif.teste.titulo')}</h2>
         <p className="suave pequeno">{t('notif.teste.explica')}</p>
@@ -205,6 +216,15 @@ export default function NotificacoesApp({ user }) {
               </select>
             </label>
             <label>
+              {t('notif.teste.tipo')}
+              <select value={tipoTeste} onChange={(e) => { setTipoTeste(e.target.value); setResultado(null); }}>
+                <option value="">{t('notif.teste.tipoReuniao')}</option>
+                {lembretesLigados.map((l) => (
+                  <option key={l.minutos} value={l.minutos}>{t('notif.teste.tipoLembrete', { tempo: rotuloTempo(l.minutos) })}</option>
+                ))}
+              </select>
+            </label>
+            <label>
               {t('notif.teste.destino')}
               <select value={destino} onChange={(e) => setDestino(e.target.value)}>
                 <option value="">{admin ? t('notif.teste.todos') : t('notif.teste.meus')}</option>
@@ -214,7 +234,7 @@ export default function NotificacoesApp({ user }) {
             {leadEscolhido && (
               <div className="notif-teste-previa">
                 <small className="suave">{t('notif.teste.previa')}</small>
-                <PreviaNotificacao titulo="Teste · Nova reunião agendada" corpo={textoDoAviso(leadEscolhido)} />
+                <PreviaNotificacao titulo={tituloTeste} corpo={textoDoAviso(leadEscolhido)} />
               </div>
             )}
             <button type="button" className="btn btn-ouro" disabled={!leadEscolhido || enviando} onClick={disparar}>
@@ -274,7 +294,7 @@ export default function NotificacoesApp({ user }) {
               {cfg.historico.map((h, i) => (
                 <li key={`${h.em}-${i}`}>
                   <span className="suave">{dataHora(h.em)}</span>
-                  <span className={`tag ${h.teste ? '' : 'tag-variavel'}`}>{h.teste ? t('notif.historico.teste') : t('notif.historico.auto')}</span>
+                  <span className={`tag ${h.teste ? '' : 'tag-variavel'}`}>{h.teste ? t('notif.historico.teste') : h.rotulo || t('notif.historico.auto')}</span>
                   <b>{h.nome}</b>
                   <span className={h.ok === h.aparelhos ? 'suave' : 'alerta'}>{t('notif.historico.resumo', { ok: h.ok, total: h.aparelhos })}</span>
                   {h.erros?.length > 0 && <small className="alerta notif-historico-erros">{h.erros.join(' · ')}</small>}
