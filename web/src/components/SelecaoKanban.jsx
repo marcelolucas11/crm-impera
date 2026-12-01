@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Users, UserRound, UserX, Columns3, X, CheckCheck, Megaphone, Send } from 'lucide-react';
+import { Users, UserRound, UserX, Columns3, X, CheckCheck, Megaphone, Send, Tags, Hourglass, Handshake, CalendarX2, Repeat, CircleX, Undo2 } from 'lucide-react';
+import { useT } from '../i18n/index.jsx';
 import { api } from '../api.js';
 import Modal from './Modal.jsx';
 import MenuFlutuante, { OpcaoMenu, TituloMenu } from './MenuFlutuante.jsx';
@@ -24,8 +25,16 @@ function BotaoMenu({ icone, rotulo, children, largura = 250 }) {
 }
 
 // Barra flutuante no rodapé quando há cartões selecionados no kanban
-export function BarraSelecao({ selecionados, totalVisiveis, onSelecionarTodos, onLimpar, onSair, onCriarPublico, onEmMassa, users, stages, ocupado }) {
+export function BarraSelecao({ selecionados, totalVisiveis, onSelecionarTodos, onLimpar, onSair, onCriarPublico, onEmMassa, onMarcador, users, stages, ocupado }) {
+  const t = useT();
   const n = selecionados.size;
+  // [marcador, ligar?, ícone, chave do rótulo] — os mesmos botões da ficha do lead, aplicados a todos os selecionados
+  const grupos = [
+    [['aguardando', true, <Hourglass size={16} />, 'aguardandoOn'], ['aguardando', false, <Undo2 size={16} />, 'aguardandoOff']],
+    [['fechando', true, <Handshake size={16} />, 'fechandoOn'], ['fechando', false, <Undo2 size={16} />, 'fechandoOff']],
+    [['noshow', true, <CalendarX2 size={16} />, 'noshowOn'], ['noshow', false, <Undo2 size={16} />, 'noshowOff']],
+    [['followup', true, <Repeat size={16} />, 'followupOn'], ['followup', false, <CircleX size={16} />, 'followupOff']],
+  ];
   return createPortal(
     <div className="barra-selecao" role="toolbar" aria-label="Ações nos leads selecionados">
       <span className="barra-selecao-contagem"><b>{n}</b> {n === 1 ? 'lead selecionado' : 'leads selecionados'}</span>
@@ -39,6 +48,22 @@ export function BarraSelecao({ selecionados, totalVisiveis, onSelecionarTodos, o
       </button>
       {n > 0 && !ocupado && (
         <>
+          <BotaoMenu icone={<Tags size={15} />} rotulo={t('kanban.massa.botao')} largura={270}>
+            {(fechar) => (
+              <>
+                <TituloMenu>{t('kanban.massa.titulo', { n })}</TituloMenu>
+                {grupos.map((grupo, i) => (
+                  <div key={i} className={i ? 'menu-grupo-separado' : ''}>
+                    {grupo.map(([marcador, ativo, icone, chave]) => (
+                      <OpcaoMenu key={chave} icone={icone} onClick={() => { fechar(); onMarcador(marcador, ativo, t(`kanban.massa.acao.${chave}`)); }}>
+                        {t(`kanban.massa.opcao.${chave}`)}
+                      </OpcaoMenu>
+                    ))}
+                  </div>
+                ))}
+              </>
+            )}
+          </BotaoMenu>
           <BotaoMenu icone={<UserRound size={15} />} rotulo="Responsável">
             {(fechar) => (
               <>

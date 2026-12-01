@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { MessageCircle, CalendarDays, CircleDashed, BellRing, Bot } from 'lucide-react';
+import { MessageCircle, CalendarDays, CircleDashed, BellRing, Bot, Send } from 'lucide-react';
+import { useT } from '../i18n/index.jsx';
 
 export const FILTROS_VAZIOS = {
   comNome: false,
@@ -14,6 +15,7 @@ export const FILTROS_VAZIOS = {
   fechando: false,
   mensagensNovas: false,
   semResposta: false,
+  aguardandoLead: false,
   comReuniao: false,
   agendou: false,
   semAgendamento: false,
@@ -41,7 +43,7 @@ const PERIODOS = [
 
 export function contarFiltros(f) {
   let n = 0;
-  for (const k of ['comNome', 'comTelefone', 'comEmail', 'semNome', 'atrasados', 'aguardando', 'fechando', 'mensagensNovas', 'semResposta', 'comReuniao', 'agendou', 'semAgendamento', 'nuncaContatado', 'iaChamou', 'formIncompleto', 'formCompleto']) if (f[k]) n++;
+  for (const k of ['comNome', 'comTelefone', 'comEmail', 'semNome', 'atrasados', 'aguardando', 'fechando', 'mensagensNovas', 'semResposta', 'aguardandoLead', 'comReuniao', 'agendou', 'semAgendamento', 'nuncaContatado', 'iaChamou', 'formIncompleto', 'formCompleto']) if (f[k]) n++;
   if (f.origens.length) n++;
   if (f.formulario) n++;
   if (f.responsavel !== 'todos') n++;
@@ -69,6 +71,7 @@ export function aplicarFiltros(leads, f, user) {
     if (f.fechando && !l.closing_since) return false;
     if (f.mensagensNovas && !(l.unread_count > 0)) return false;
     if (f.semResposta && !l.sem_resposta) return false;
+    if (f.aguardandoLead && !l.aguardando_lead_desde) return false;
     if (f.comReuniao && !l.next_meeting_at) return false;
     if (f.agendou && !(l.meetings_active > 0)) return false;
     if (f.semAgendamento && !(l.source === 'yayforms' && !l.form_partial && !(l.meetings_active > 0))) return false;
@@ -91,6 +94,7 @@ function Marcar({ marcado, aoMudar, children }) {
 }
 
 export default function PainelFiltros({ filtros, setFiltros, leads, users, total, visiveis }) {
+  const t = useT();
   const formularios = useMemo(
     () => [...new Set(leads.map((l) => l.form_name).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR')),
     [leads]
@@ -117,7 +121,8 @@ export default function PainelFiltros({ filtros, setFiltros, leads, users, total
         <Marcar marcado={filtros.nuncaContatado} aoMudar={muda('nuncaContatado')}><i className="led led-azul" /> Nunca contatado</Marcar>
         <Marcar marcado={filtros.iaChamou} aoMudar={muda('iaChamou')}><Bot size={13} /> IA chamou você</Marcar>
         <Marcar marcado={filtros.mensagensNovas} aoMudar={muda('mensagensNovas')}><MessageCircle size={14} /> Mensagem nova</Marcar>
-        <Marcar marcado={filtros.semResposta} aoMudar={muda('semResposta')}><BellRing size={14} /> Mensagem sem resposta</Marcar>
+        <Marcar marcado={filtros.semResposta} aoMudar={(v) => setFiltros({ ...filtros, semResposta: v, aguardandoLead: v ? false : filtros.aguardandoLead })}><BellRing size={14} /> Mensagem sem resposta</Marcar>
+        <Marcar marcado={filtros.aguardandoLead} aoMudar={(v) => setFiltros({ ...filtros, aguardandoLead: v, semResposta: v ? false : filtros.semResposta })}><Send size={13} /> {t('kanban.filtro.aguardandoLead')}</Marcar>
         <Marcar marcado={filtros.comReuniao} aoMudar={muda('comReuniao')}><CalendarDays size={14} /> Reunião marcada</Marcar>
         <Marcar marcado={filtros.agendou} aoMudar={(v) => setFiltros({ ...filtros, agendou: v, semAgendamento: v ? false : filtros.semAgendamento })}><CalendarDays size={14} /> Agendou reunião (Calendly)</Marcar>
         <Marcar marcado={filtros.semAgendamento} aoMudar={(v) => setFiltros({ ...filtros, semAgendamento: v, agendou: v ? false : filtros.agendou })}><CircleDashed size={14} /> Completou o form e não agendou</Marcar>

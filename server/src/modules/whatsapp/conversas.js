@@ -47,7 +47,7 @@ function chaveDe(jid, leadId, phone) {
 
 /**
  * Lista de conversas.
- *  filtro: todas | nao_lidas | favoritas | grupos | arquivadas | leads | contatos | aguardando | etiqueta:<id>
+ *  filtro: todas | nao_lidas | favoritas | grupos | arquivadas | leads | contatos | aguardando | aguardando_lead | etiqueta:<id>
  *  numero: só conversas deste número conectado (id) — vazio = todos
  * Devolve { conversas, arquivadas: quantidade, mensagens: [resultados da busca no texto] }
  */
@@ -57,7 +57,9 @@ function chaveDe(jid, leadId, phone) {
 const VALIDADE_MS = 60000;
 const resumoPorJid = (numeroId) => memoizar(`wa|porjid|${numeroId || ''}`, ['wa_messages', 'leads'], VALIDADE_MS, () => all(
   `SELECT m.chat_jid, max(m.lead_id) AS lead_id, max(m.timestamp) AS ultima_em,
-          sum(CASE WHEN m.from_me = 0 AND m.read_at IS NULL THEN 1 ELSE 0 END) AS nao_lidas
+          sum(CASE WHEN m.from_me = 0 AND m.read_at IS NULL THEN 1 ELSE 0 END) AS nao_lidas,
+          max(CASE WHEN m.from_me = 0 AND m.type <> 'chamada' THEN m.timestamp END) AS ultima_entrada,
+          max(CASE WHEN m.from_me = 1 AND m.type <> 'chamada' THEN m.timestamp END) AS ultima_saida
      FROM wa_messages m
     WHERE m.hidden_at IS NULL ${numeroId ? 'AND m.instance_id = ?' : ''}
     GROUP BY m.chat_jid`,
@@ -87,7 +89,7 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
     const chave = chaveDe(r.chat_jid, leadId, phone);
     let g = grupos.get(chave);
     if (!g) {
-      g = { chave, lead_id: leadId, jids: [], ultima_em: '', nao_lidas: 0, phone: null, nomeContato: null, jidUltima: null };
+      g = { chave, lead_id: leadId, jids: [], ultima_em: '', nao_lidas: 0, phone: null, nomeContato: null, jidUltima: null, entrada: '', saida: '' };
       grupos.set(chave, g);
     }
     g.jids.push(r.chat_jid);
@@ -95,6 +97,8 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
     g.phone = g.phone || phone || null;
     g.nomeContato = g.nomeContato || c?.name || c?.push_name || null;
     if (r.ultima_em > g.ultima_em) { g.ultima_em = r.ultima_em; g.jidUltima = r.chat_jid; }
+    if (r.ultima_entrada && r.ultima_entrada > g.entrada) g.entrada = r.ultima_entrada;
+    if (r.ultima_saida && r.ultima_saida > g.saida) g.saida = r.ultima_saida;
   }
 
   // Estado da conversa (fixada, arquivada...) = o do identificador mais recente, completado pelos outros
@@ -170,6 +174,8 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
       etapa: lead ? { nome: lead.stage_name, cor: lead.stage_color } : null,
       responsavel: lead?.owner_name || null,
       aguardando: Boolean(lead?.waiting_since),
+      // Mandamos a última mensagem e o lead ainda não respondeu (ligação não conta)
+      aguardando_lead: Boolean(lead && g.saida && g.saida > g.entrada),
       atrasado: Boolean(lead?.atrasado),
     };
   });
@@ -188,6 +194,7 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
     if (filtro === 'leads') return Boolean(c.lead_id);
     if (filtro === 'contatos') return !c.lead_id && !c.grupo;
     if (filtro === 'aguardando') return c.aguardando;
+    if (filtro === 'aguardando_lead') return c.aguardando_lead;
     if (filtro.startsWith('etiqueta:')) return c.etiquetas.includes(Number(filtro.slice(9)));
     return true;
   });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useEvento, useAtualizacaoPeriodica, itensDoAviso } from '../tempoReal.js';
-import { SlidersHorizontal, Eye, Plus, Columns3, BellRing, ArrowDownWideNarrow, SquareCheckBig, Bot, CalendarDays } from 'lucide-react';
+import { SlidersHorizontal, Eye, Plus, Columns3, BellRing, ArrowDownWideNarrow, SquareCheckBig, Bot, CalendarDays, Send } from 'lucide-react';
 import Kanban, { ORDENS } from './Kanban.jsx';
 import FundoLogo3D from './FundoLogo3D.jsx';
 import CamposVisiveis from './CamposVisiveis.jsx';
@@ -167,6 +167,7 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
   const fechando = useMemo(() => leads.filter((l) => l.closing_since).length, [leads]);
   const semResposta = useMemo(() => leads.filter((l) => l.sem_resposta).length, [leads]);
   const iaChamou = useMemo(() => leads.filter((l) => l.ia_aguardando).length, [leads]);
+  const aguardandoLead = useMemo(() => leads.filter((l) => l.aguardando_lead_desde).length, [leads]);
   // Reuniões que ainda vão acontecer hoje (para o número no botão "Reuniões")
   const reunioesHoje = useMemo(() => {
     const hoje = new Date().toDateString();
@@ -220,6 +221,33 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
       setAvisoMassa(`${descricao} — ${d.alterados} lead${d.alterados === 1 ? '' : 's'} alterado${d.alterados === 1 ? '' : 's'}.`);
       await carregarLeads();
       if (dados.stage_id) carregarEtapas();
+      aoMudarAlgo();
+    } catch (e) {
+      setErro(e.message);
+    } finally {
+      setEmMassa(false);
+    }
+  };
+
+  // Marcadores em massa (aguardando resposta, aguardando fechar, não compareceu, follow-up da Alice)
+  const aplicarMarcadorEmMassa = async (marcador, ativo, descricao) => {
+    if (!selecionados?.size) return;
+    const n = selecionados.size;
+    if (marcador === 'followup' && ativo && !confirm(t('kanban.massa.confirmarFollowup', { n }))) return;
+    if (marcador === 'noshow' && ativo && !confirm(t('kanban.massa.confirmarNoShow', { n }))) return;
+    setEmMassa(true);
+    try {
+      const d = await api('/leads/em-massa/marcador', { method: 'POST', body: { ids: [...selecionados], marcador, ativo } });
+      let aviso = t(d.alterados === 1 ? 'kanban.massa.feito1' : 'kanban.massa.feito', { acao: descricao, n: d.alterados });
+      const sem = n - d.alterados - d.pulados.length;
+      if (sem > 0) aviso += ` ${t(sem === 1 ? 'kanban.massa.jaEstava1' : 'kanban.massa.jaEstava', { n: sem })}`;
+      if (d.pulados.length) {
+        const motivos = [...new Set(d.pulados.map((p) => p.motivo))].slice(0, 3).join(' · ');
+        aviso += ` ${t('kanban.massa.pulados', { n: d.pulados.length, motivos })}`;
+      }
+      setAvisoMassa(aviso);
+      await carregarLeads();
+      if (marcador === 'noshow') carregarEtapas();
       aoMudarAlgo();
     } catch (e) {
       setErro(e.message);
@@ -315,6 +343,11 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
           title="Conversas em que a IA passou o atendimento para você e está aguardando um humano responder o lead">
           <Bot size={13} strokeWidth={2.2} /> {iaChamou} IA chamou você
         </button>
+        <button className={`chip chip-led chip-aguardando-lead ${filtros.aguardandoLead ? 'ativo' : ''}`}
+          onClick={() => setFiltros({ ...filtros, aguardandoLead: !filtros.aguardandoLead, semResposta: filtros.aguardandoLead ? filtros.semResposta : false })}
+          title={t('kanban.filtro.aguardandoLeadDica')}>
+          <Send size={13} strokeWidth={2.2} /> {t('kanban.filtro.aguardandoLeadChip', { n: aguardandoLead })}
+        </button>
         <button className={`chip chip-led chip-ambar ${filtros.aguardando ? 'ativo' : ''}`} onClick={() => alternar('aguardando')} title="Leads esperando a sua resposta">
           <i className="led led-ambar" /> {aguardando} aguardando resposta
         </button>
@@ -381,6 +414,7 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
           onSair={sairDaSelecao}
           onCriarPublico={() => setCriandoPublico(true)}
           onEmMassa={aplicarEmMassa}
+          onMarcador={aplicarMarcadorEmMassa}
           users={users}
           stages={stages}
           ocupado={emMassa}
