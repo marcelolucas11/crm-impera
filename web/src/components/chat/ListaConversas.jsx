@@ -5,6 +5,7 @@ import { Tique } from './Mensagem.jsx';
 import { realcar } from './formatacao.jsx';
 import { formatarTelefone } from '../../utils.js';
 import { temRascunho } from './Compositor.jsx';
+import { useT } from '../../i18n/index.jsx';
 
 const ICONES_TIPO = {
   imagem: IconeImagem, video: Video, audio: Mic, documento: FileText, figurinha: Sticker, localizacao: MapPin, contato: UserRound,
@@ -19,6 +20,7 @@ const FILTROS = [
   ['leads', 'Leads'],
   ['contatos', 'Não são leads'],
   ['aguardando', 'Aguardando'],
+  ['aguardando_lead', null, 'whatsapp.filtro.aguardandoLead'],
 ];
 
 // Data da última mensagem no formato do WhatsApp Web: hora (hoje), "Ontem", dia da semana ou data
@@ -154,6 +156,7 @@ export default function ListaConversas({
   conversas, arquivadas, mensagensBusca, carregou, aberta, busca, setBusca, filtro, setFiltro, etiquetas, numeros, user,
   onAbrir, onAbrirMensagem, onEstado, onAbrirWeb, campoBusca, topo,
 }) {
+  const t = useT();
   const vendoArquivadas = filtro === 'arquivadas';
   return (
     <aside className="lista-conversas">
@@ -172,12 +175,13 @@ export default function ListaConversas({
               {busca && <button type="button" onClick={() => setBusca('')} aria-label="Limpar"><X size={16} /></button>}
             </label>
             <div className="filtros-conversas">
-              {FILTROS.map(([id, rotulo]) => (
-                <button key={id} type="button" className={`chip chip-pequeno ${filtro === id ? 'ativo' : ''}`} onClick={() => setFiltro(id)}>{rotulo}</button>
+              {FILTROS.map(([id, rotulo, chave]) => (
+                <button key={id} type="button" className={`chip chip-pequeno ${filtro === id ? 'ativo' : ''}`} onClick={() => setFiltro(id)}
+                  title={chave ? t(`${chave}Dica`) : undefined}>{chave ? t(chave) : rotulo}</button>
               ))}
-              {etiquetas.map((t) => (
-                <button key={t.id} type="button" className={`chip chip-pequeno ${filtro === `etiqueta:${t.id}` ? 'ativo' : ''}`} onClick={() => setFiltro(`etiqueta:${t.id}`)}>
-                  <span className="ponto" style={{ background: t.color }} /> {t.name}
+              {etiquetas.map((et) => (
+                <button key={et.id} type="button" className={`chip chip-pequeno ${filtro === `etiqueta:${et.id}` ? 'ativo' : ''}`} onClick={() => setFiltro(`etiqueta:${et.id}`)}>
+                  <span className="ponto" style={{ background: et.color }} /> {et.name}
                 </button>
               ))}
             </div>

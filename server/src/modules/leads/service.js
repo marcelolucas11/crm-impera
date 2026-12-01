@@ -1,5 +1,5 @@
 // Regras de negócio dos leads, reaproveitadas por outros módulos (ex.: Yay! Forms, WhatsApp)
-import { get, all, run } from '../../db.js';
+import { get, all, run, tx } from '../../db.js';
 import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { variantesTelefone, ErroHttp } from '../../util.js';
@@ -58,6 +58,16 @@ export function semResposta(row) {
   return true;
 }
 
+// Aguardando o lead responder: a última mensagem da conversa (texto, áudio, mídia — ligação não conta) saiu daqui
+// (de alguém da equipe ou da Alice) e o lead ainda não respondeu. Só vale para leads em etapas em andamento.
+// Devolve o momento da nossa última mensagem (desde quando estamos esperando) ou null.
+export function aguardandoLeadDesde(row) {
+  const saida = row.last_out_at;
+  if (!saida || row.stage_kind !== 'open') return null;
+  if (row.last_in_at && row.last_in_at >= saida) return null;
+  return saida;
+}
+
 // Ajusta tipos vindos do SQLite (0/1 → booleano, texto JSON → objeto)
 export function mapearLead(row, { comExtra = false } = {}) {
   if (!row) return null;
@@ -73,6 +83,7 @@ export function mapearLead(row, { comExtra = false } = {}) {
     ia_aguardando: Boolean(row.ia_aguardando),
     last_msg_from_me: row.last_msg_from_me == null ? null : Boolean(row.last_msg_from_me),
     sem_resposta: semResposta(row),
+    aguardando_lead_desde: aguardandoLeadDesde(row),
     form_partial: Boolean(row.form_partial),
     respostas: Array.isArray(respostas) ? respostas.map((r) => ({ id: r.id || null, pergunta: rotuloPergunta(r.pergunta, r.id), resposta: r.resposta })) : [],
   };
@@ -276,6 +287,30 @@ export function criarLead(dados, { userId = null } = {}) {
 
 // Ações em massa do kanban (cartões selecionados): mudar etapa e/ou responsável de vários leads de uma vez.
 // Registra no histórico de cada lead só o que mudou de fato. Precisa rodar dentro de tx().
+// Marcador "aguardando minha resposta" (waiting_*) ou "aguardando para fechar" (closing_*). Devolve false se o lead não existe.
+// Ligar num lead que já está marcado só troca a nota (sem evento repetido); desligar o que já está desligado não faz nada.
+const MARCADORES_COM_NOTA = {
+  aguardando: { col: 'waiting', on: 'waiting_on', off: 'waiting_off' },
+  fechando: { col: 'closing', on: 'closing_on', off: 'closing_off' },
+};
+export function alternarMarcador(tipo, leadId, ativo, { userId = null, nota = null } = {}) {
+  const m = MARCADORES_COM_NOTA[tipo];
+  if (!m) throw new ErroHttp(400, 'Marcador inválido');
+  const lead = get(`SELECT ${m.col}_since AS desde FROM leads WHERE id = ?`, [leadId]);
+  if (!lead) return false;
+  const agoraIso = new Date().toISOString();
+  if (ativo) {
+    run(`UPDATE leads SET ${m.col}_since = COALESCE(${m.col}_since, ?), ${m.col}_by = ?, ${m.col}_note = ?, updated_at = ? WHERE id = ?`, [
+      agoraIso, userId, nota, agoraIso, leadId,
+    ]);
+    if (!lead.desde) registrarEvento({ leadId, userId, type: m.on, data: { nota } });
+  } else if (lead.desde) {
+    run(`UPDATE leads SET ${m.col}_since = NULL, ${m.col}_by = NULL, ${m.col}_note = NULL, updated_at = ? WHERE id = ?`, [agoraIso, leadId]);
+    registrarEvento({ leadId, userId, type: m.off, data: {} });
+  }
+  return true;
+}
+
 export function alterarLeadsEmMassa(ids, { stage_id, owner_id } = {}, userId = null) {
   const lista = [...new Set((Array.isArray(ids) ? ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 5000);
   if (!lista.length) return { alterados: 0 };
@@ -306,4 +341,44 @@ export function alterarLeadsEmMassa(ids, { stage_id, owner_id } = {}, userId = n
     if (mudou) alterados++;
   }
   return { alterados };
+}
+
+// Cartões selecionados no kanban: liga/desliga um marcador em todos de uma vez
+//  marcador: aguardando | fechando | noshow | followup     ativo: true (ligar/colocar) | false (tirar)
+// Cada lead é feito à parte: um que não pode (ex.: follow-up sem telefone) é pulado e os outros seguem.
+// Quem já está no estado pedido não muda (e quem já está no follow-up continua do toque em que está).
+export const MARCADORES_EM_MASSA = ['aguardando', 'fechando', 'noshow', 'followup'];
+export async function marcarLeadsEmMassa(ids, marcador, ativo, userId = null) {
+  if (!MARCADORES_EM_MASSA.includes(marcador)) throw new ErroHttp(400, 'Marcador inválido');
+  const lista = [...new Set((Array.isArray(ids) ? ids : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 2000);
+  if (!lista.length) throw new ErroHttp(400, 'Selecione pelo menos um lead');
+  const fu = marcador === 'followup' ? await import('../ia/followup.js') : null;
+  let alterados = 0;
+  const pulados = [];
+  for (const id of lista) {
+    try {
+      const mudou = tx(() => {
+        const antes = get('SELECT waiting_since, closing_since, noshow_since FROM leads WHERE id = ?', [id]);
+        if (!antes) throw new ErroHttp(404, 'Lead não encontrado');
+        if (marcador === 'aguardando' || marcador === 'fechando') {
+          const ligado = Boolean(marcador === 'aguardando' ? antes.waiting_since : antes.closing_since);
+          if (ligado === ativo) return false;
+          alternarMarcador(marcador, id, ativo, { userId });
+          return true;
+        }
+        if (marcador === 'noshow') {
+          if (Boolean(antes.noshow_since) === ativo) return false;
+          if (ativo) marcarNoShow(id, userId); else sairDoNoShow(id, { userId, motivo: 'desfeito' });
+          return true;
+        }
+        if (Boolean(fu.estadoDoLead(id).ativo) === ativo) return false;
+        if (ativo) fu.colocarNoFollowup(id, { userId }); else fu.tirarDoFollowup(id, { userId });
+        return true;
+      });
+      if (mudou) alterados++;
+    } catch (e) {
+      pulados.push({ id, motivo: e?.message || 'Erro' });
+    }
+  }
+  return { alterados, pulados };
 }

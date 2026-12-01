@@ -594,6 +594,10 @@ input[type='checkbox'], input[type='radio'], input[type='range'], input[type='co
 }
 
 /* Organizador por IA: chip "IA chamou você" e selo de temperatura no cartão */
+/* Chip "aguardando o lead responder" (mandamos a última mensagem) */
+.chip-aguardando-lead.ativo { color: #8fd3ff; border-color: rgba(90, 180, 255, .55); background: linear-gradient(180deg, rgba(90, 180, 255, .18), rgba(90, 180, 255, .05)); }
+/* Menu "Marcadores" da seleção em massa: separa os pares ligar/tirar */
+.menu-grupo-separado { border-top: 1px solid var(--borda, rgba(255, 255, 255, .08)); margin-top: 4px; padding-top: 4px; }
 .chip-ia.ativo { color: #c9a8ff; border-color: rgba(168, 128, 255, .55); background: linear-gradient(180deg, rgba(168, 128, 255, .18), rgba(168, 128, 255, .05)); }
 .tag-ia { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .tag-ia-quente { color: #ff9b6b; border-color: rgba(255, 128, 80, .45); background: rgba(255, 128, 80, .08); }

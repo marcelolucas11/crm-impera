@@ -5,7 +5,7 @@ import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { exigirLogin, exigirPermissao } from '../auth/middleware.js';
 import { normalizarTelefone, normalizarEmail, texto, idValido, ErroHttp } from '../../util.js';
-import { buscarLead, listarLeads, criarLead, registrarContatoLead, vincularConversasExistentes, alterarLeadsEmMassa, marcarNoShow, sairDoNoShow, noShowAoMoverAMao, TABELAS_DO_KANBAN } from './service.js';
+import { buscarLead, listarLeads, criarLead, registrarContatoLead, vincularConversasExistentes, alterarLeadsEmMassa, alternarMarcador, marcarLeadsEmMassa, marcarNoShow, sairDoNoShow, noShowAoMoverAMao, TABELAS_DO_KANBAN } from './service.js';
 import { responderJson } from '../../cache.js';
 
 const ROTULOS = { name: 'nome', phone: 'telefone', email: 'e-mail', company: 'empresa', notes: 'observações' };
@@ -88,6 +88,14 @@ export default {
       if (!Object.keys(dados).length) throw new ErroHttp(400, 'Nada para alterar');
       if (!Array.isArray(body.ids) || !body.ids.length) throw new ErroHttp(400, 'Selecione pelo menos um lead');
       res.json(tx(() => alterarLeadsEmMassa(body.ids, dados, req.user.id)));
+    });
+
+    // Cartões selecionados no kanban: liga/desliga um marcador em todos de uma vez
+    //  marcador: aguardando | fechando | noshow | followup     ativo: true (ligar/colocar) | false (tirar)
+    // Cada lead é feito à parte: um que não pode (ex.: follow-up sem telefone) é pulado e os outros seguem.
+    r.post('/em-massa/marcador', async (req, res) => {
+      const body = req.body || {};
+      res.json(await marcarLeadsEmMassa(body.ids, String(body.marcador || ''), Boolean(body.ativo), req.user.id));
     });
 
     r.get('/:id', (req, res) => {
@@ -191,51 +199,16 @@ export default {
       res.json({ lead: buscarLead(id) });
     });
 
-    // Liga/desliga o aviso "aguardando minha resposta"
-    r.post('/:id/aguardando', (req, res) => {
-      const id = idValido(req.params.id);
-      const ativo = Boolean(req.body?.ativo);
-      const nota = texto(req.body?.nota, 300);
-      const ok = tx(() => {
-        const lead = get('SELECT waiting_since FROM leads WHERE id = ?', [id]);
-        if (!lead) return false;
-        if (ativo) {
-          run('UPDATE leads SET waiting_since = COALESCE(waiting_since, ?), waiting_by = ?, waiting_note = ?, updated_at = ? WHERE id = ?', [
-            agora(), req.user.id, nota, agora(), id,
-          ]);
-          if (!lead.waiting_since) registrarEvento({ leadId: id, userId: req.user.id, type: 'waiting_on', data: { nota } });
-        } else if (lead.waiting_since) {
-          run('UPDATE leads SET waiting_since = NULL, waiting_by = NULL, waiting_note = NULL, updated_at = ? WHERE id = ?', [agora(), id]);
-          registrarEvento({ leadId: id, userId: req.user.id, type: 'waiting_off', data: {} });
-        }
-        return true;
+    // Liga/desliga o aviso "aguardando minha resposta" e o marcador "aguardando para fechar"
+    // (o lead vai fechar e estou esperando a decisão dele)
+    for (const [rota, tipo] of [['aguardando', 'aguardando'], ['fechando', 'fechando']]) {
+      r.post(`/:id/${rota}`, (req, res) => {
+        const id = idValido(req.params.id);
+        const ok = tx(() => alternarMarcador(tipo, id, Boolean(req.body?.ativo), { userId: req.user.id, nota: texto(req.body?.nota, 300) }));
+        if (!ok) return res.status(404).json({ erro: 'Lead não encontrado' });
+        res.json({ lead: buscarLead(id) });
       });
-      if (!ok) return res.status(404).json({ erro: 'Lead não encontrado' });
-      res.json({ lead: buscarLead(id) });
-    });
-
-    // Liga/desliga o marcador "aguardando para fechar" (o lead vai fechar e estou esperando a decisão dele)
-    r.post('/:id/fechando', (req, res) => {
-      const id = idValido(req.params.id);
-      const ativo = Boolean(req.body?.ativo);
-      const nota = texto(req.body?.nota, 300);
-      const ok = tx(() => {
-        const lead = get('SELECT closing_since FROM leads WHERE id = ?', [id]);
-        if (!lead) return false;
-        if (ativo) {
-          run('UPDATE leads SET closing_since = COALESCE(closing_since, ?), closing_by = ?, closing_note = ?, updated_at = ? WHERE id = ?', [
-            agora(), req.user.id, nota, agora(), id,
-          ]);
-          if (!lead.closing_since) registrarEvento({ leadId: id, userId: req.user.id, type: 'closing_on', data: { nota } });
-        } else if (lead.closing_since) {
-          run('UPDATE leads SET closing_since = NULL, closing_by = NULL, closing_note = NULL, updated_at = ? WHERE id = ?', [agora(), id]);
-          registrarEvento({ leadId: id, userId: req.user.id, type: 'closing_off', data: {} });
-        }
-        return true;
-      });
-      if (!ok) return res.status(404).json({ erro: 'Lead não encontrado' });
-      res.json({ lead: buscarLead(id) });
-    });
+    }
 
     // Liga/desliga o no-show: o lead agendou a reunião e não apareceu. Ligar leva o lead para a coluna "No-show";
     // desligar (marcado por engano) devolve o lead para a etapa de onde saiu.
