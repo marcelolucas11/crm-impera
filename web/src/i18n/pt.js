@@ -1729,4 +1729,18 @@ export default {
   'whatsapp.grupos.tagsExplica': 'Crie tags com nome e cor para marcar os grupos (ex.: VIP, Renovação, Atrasado). Clique na cor para trocar; o nome muda ao sair do campo.',
   'whatsapp.grupos.emNGrupos': 'em {n} grupo(s)',
   'whatsapp.grupos.apagarTagConfirmar': 'Apagar a tag "{nome}"? Ela sai dos {n} grupo(s) que a usam.',
+
+  // ---------- WhatsApp: números separados e apagar do CRM ----------
+  'whatsapp.numeros.titulo': 'Com qual WhatsApp atuar (cada um tem as suas conversas)',
+  'whatsapp.numeros.desconectado': 'O WhatsApp {nome} está desconectado: as mensagens não saem até ele voltar a "Conectado".',
+  'whatsapp.apagar.conversa': 'Apagar conversa do CRM',
+  'whatsapp.apagar.conversaDica': 'Apaga do CRM todas as mensagens desta conversa neste WhatsApp. Não apaga do celular.',
+  'whatsapp.apagar.estaConversa': 'esta conversa',
+  'whatsapp.apagar.confirmarConversa': 'Apagar do CRM toda a conversa com {nome} no WhatsApp {numero}?\n\nAs mensagens e mídias somem do CRM de vez (não dá para desfazer) e não voltam pela importação do histórico. No celular nada muda. Se chegar mensagem nova, a conversa aparece de novo só com ela.',
+  'whatsapp.apagar.doCrm': 'Apagar do CRM',
+  'whatsapp.apagar.mensagemDica': 'Apaga esta mensagem do CRM de vez. Não apaga do celular nem do WhatsApp do contato.',
+  'whatsapp.apagar.confirmarMensagem': 'Apagar esta mensagem do CRM de vez? Não dá para desfazer. No celular e no WhatsApp do contato nada muda.',
+  'whatsapp.apagar.confirmarVarias': 'Apagar {n} mensagem(ns) do CRM de vez? Não dá para desfazer. No celular e no WhatsApp do contato nada muda.',
+  'equipe.permissoes.whatsapp_apagar': 'Apagar conversas do CRM',
+  'equipe.permissoes.whatsapp_apagar.dica': 'Apagar de vez do CRM uma conversa inteira ou mensagens (não apaga do celular)',
 };

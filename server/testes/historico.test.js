@@ -29,13 +29,17 @@ test('importa só o que está dentro da janela de 90 dias', async () => {
   assert.deepEqual(db.all('SELECT body FROM wa_messages ORDER BY timestamp').map((m) => m.body), ['de 89 dias', 'de 10 dias']);
 });
 
-test('não duplica: o mesmo lote duas vezes (ou por dois números) grava uma vez só', async () => {
+test('não duplica: o mesmo lote duas vezes no mesmo número grava uma vez só; outro número guarda a sua cópia', async () => {
   const jid = '5511912345678@s.whatsapp.net';
   const messages = [1, 2, 3].map((d) => mensagem({ jid, diasAtras: d }));
   await hist.aoReceberHistorico(1, sock, lib, { messages, syncType: RECENT() });
   await hist.aoReceberHistorico(1, sock, lib, { messages, syncType: RECENT() });
-  await hist.aoReceberHistorico(2, sock, lib, { messages, syncType: RECENT() });
   assert.equal(contar('SELECT count(*) n FROM wa_messages'), 3);
+  // 0.41: os WhatsApps são separados — o número 2 (no mesmo grupo/conversa) tem a sua cópia
+  await hist.aoReceberHistorico(2, sock, lib, { messages, syncType: RECENT() });
+  await hist.aoReceberHistorico(2, sock, lib, { messages, syncType: RECENT() });
+  assert.equal(contar('SELECT count(*) n FROM wa_messages WHERE instance_id = 1'), 3);
+  assert.equal(contar('SELECT count(*) n FROM wa_messages WHERE instance_id = 2'), 3);
 });
 
 test('mensagens antigas entram como lidas (sem contador de mensagem nova)', async () => {

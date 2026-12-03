@@ -25,14 +25,21 @@ export function interpretarChave(chave) {
   throw new ErroHttp(400, 'Conversa inválida');
 }
 
-// Filtro SQL das mensagens de uma conversa
-function filtroMensagens(c) {
-  if (c.tipo === 'lead') return { where: 'm.lead_id = ?', params: [c.leadId] };
-  if (c.tipo === 'telefone') {
-    return { where: 'm.lead_id IS NULL AND m.chat_jid IN (SELECT jid FROM wa_contacts WHERE phone = ?)', params: [c.phone] };
-  }
-  if (c.tipo === 'grupo') return { where: 'm.chat_jid = ?', params: [c.jid] };
-  return { where: 'm.lead_id IS NULL AND m.chat_jid = ?', params: [c.jid] };
+// Filtro SQL das mensagens de uma conversa. Com o número (aba WhatsApp), só as mensagens daquele WhatsApp:
+// os números ficam separados (num grupo com os dois, cada um vê a sua conversa, sem mensagem repetida).
+// Sem o número (ficha do lead no kanban, IA), junta todos os números.
+export function filtroMensagens(c, numero = null) {
+  const n = idValido(numero);
+  const base = (() => {
+    if (c.tipo === 'lead') return { where: 'm.lead_id = ?', params: [c.leadId] };
+    if (c.tipo === 'telefone') {
+      return { where: 'm.lead_id IS NULL AND m.chat_jid IN (SELECT jid FROM wa_contacts WHERE phone = ?)', params: [c.phone] };
+    }
+    if (c.tipo === 'grupo') return { where: 'm.chat_jid = ?', params: [c.jid] };
+    return { where: 'm.lead_id IS NULL AND m.chat_jid = ?', params: [c.jid] };
+  })();
+  if (!n) return base;
+  return { where: `${base.where} AND m.instance_id = ?`, params: [...base.params, n] };
 }
 
 const ehGrupoJid = (jid) => /@g\.us$/.test(jid);
@@ -74,7 +81,7 @@ const ultimasMensagens = () => memoizar('wa|ultimas', ['wa_messages', 'wa_contac
 export function listarConversas({ busca = '', filtro = 'todas', numero = null, horasFollowup = config.followupHours, limite = 600 } = {}) {
   const numeroId = idValido(numero);
   const porJid = resumoPorJid(numeroId);
-  if (!porJid.length) return { conversas: [], arquivadas: 0, mensagens: [] };
+  if (!porJid.length) return { conversas: [], arquivadas: 0, mensagens: [], por_numero: naoLidasPorNumero() };
 
   const contatos = mapaContatos();
   const estados = mapaEstados();
@@ -208,14 +215,16 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
   // Última mensagem de cada conversa visível (prévia na lista)
   const ultimas = ultimasMensagens();
   for (const c of lista) {
-    if (!ultimas.has(c.jid_ultima)) {
-      ultimas.set(c.jid_ultima, get(
+    const chaveCache = `${numeroId || ''}|${c.jid_ultima}`;
+    if (!ultimas.has(chaveCache)) {
+      ultimas.set(chaveCache, get(
         `SELECT m.body, m.type, m.from_me, m.status, m.deleted_at, m.instance_id, m.participant_name, m.participant_jid, m.extra
-           FROM wa_messages m WHERE m.chat_jid = ? AND m.hidden_at IS NULL ORDER BY m.timestamp DESC, m.id DESC LIMIT 1`,
-        [c.jid_ultima]
+           FROM wa_messages m WHERE m.chat_jid = ? AND m.hidden_at IS NULL ${numeroId ? 'AND m.instance_id = ?' : ''}
+          ORDER BY m.timestamp DESC, m.id DESC LIMIT 1`,
+        numeroId ? [c.jid_ultima, numeroId] : [c.jid_ultima]
       ));
     }
-    const m = ultimas.get(c.jid_ultima);
+    const m = ultimas.get(chaveCache);
     c.ultima_mensagem = m?.body ?? null;
     c.ultimo_tipo = m?.type ?? null;
     c.ultima_minha = Boolean(m?.from_me);
@@ -228,7 +237,24 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
     delete c.jid_ultima;
   }
 
-  return { conversas: lista, arquivadas, mensagens: encontradasNoTexto };
+  return { conversas: lista, arquivadas, mensagens: encontradasNoTexto, por_numero: naoLidasPorNumero() };
+}
+
+/** Conversas com mensagem não lida em cada WhatsApp ({ id do número: quantidade }) — contador do seletor de número */
+export const naoLidasPorNumero = () => memoizar('wa|naolidas-numero', ['wa_messages'], VALIDADE_MS, () => Object.fromEntries(
+  all(`SELECT instance_id, COUNT(DISTINCT chat_jid) AS n FROM wa_messages
+        WHERE from_me = 0 AND read_at IS NULL AND hidden_at IS NULL AND instance_id IS NOT NULL GROUP BY instance_id`)
+    .map((r) => [r.instance_id, r.n])
+));
+
+/** Em quais WhatsApps a conversa tem mensagens (o mais recente primeiro) — para abrir no número certo */
+export function numerosDaConversa(chave) {
+  const { where, params } = filtroMensagens(interpretarChave(chave));
+  return all(
+    `SELECT m.instance_id AS id, MAX(m.timestamp) AS ultima_em FROM wa_messages m
+      WHERE ${where} AND m.hidden_at IS NULL AND m.instance_id IS NOT NULL GROUP BY m.instance_id ORDER BY ultima_em DESC`,
+    params
+  );
 }
 
 const POR_PAGINA = 80;
@@ -238,7 +264,7 @@ const COLUNAS_MENSAGEM = `m.id, m.from_me, m.type, m.body, m.legenda, m.timestam
        m.raw IS NOT NULL AS tem_original, m.wa_id,
        m.quoted_wa_id, m.quoted_body, m.quoted_from_me, m.reactions, m.edited_at, m.deleted_at, m.extra,
        m.participant_jid, m.participant_name, m.starred_at, m.delivered_at, m.seen_at,
-       (SELECT q.id FROM wa_messages q WHERE q.wa_id = m.quoted_wa_id ORDER BY q.id DESC LIMIT 1) AS quoted_id,
+       (SELECT q.id FROM wa_messages q WHERE q.wa_id = m.quoted_wa_id ORDER BY (COALESCE(q.instance_id, 0) = COALESCE(m.instance_id, 0)) DESC, q.id DESC LIMIT 1) AS quoted_id,
        i.name AS numero_nome, u.name AS enviado_por`;
 
 function mapearMensagem(m) {
@@ -260,9 +286,9 @@ function mapearMensagem(m) {
  *  antes: id da mensagem mais antiga já carregada (página anterior)
  *  aPartirDe: id de uma mensagem — devolve dela (com 20 antes) até a mais nova (para pular até um resultado de busca)
  */
-export function mensagensDaConversa(chave, { antes = null, aPartirDe = null, marcarLidas = true } = {}) {
+export function mensagensDaConversa(chave, { antes = null, aPartirDe = null, marcarLidas = true, numero = null } = {}) {
   const c = interpretarChave(chave);
-  const { where, params } = filtroMensagens(c);
+  const { where, params } = filtroMensagens(c, numero);
   const corte = idValido(antes);
   const ancora = idValido(aPartirDe);
   let linhas;
@@ -302,7 +328,7 @@ export function mensagensDaConversa(chave, { antes = null, aPartirDe = null, mar
   const mensagens = linhas.map(mapearMensagem);
 
   // Abrir a conversa marca como lidas (no CRM e, se configurado, no WhatsApp)
-  if (!corte && !ancora && marcarLidas) marcarConversaLida(chave);
+  if (!corte && !ancora && marcarLidas) marcarConversaLida(chave, numero);
 
   const ultimo = mensagens.at(-1);
   const jids = jidsDaChave(chave, { incluirTelefone: false });
@@ -312,7 +338,7 @@ export function mensagensDaConversa(chave, { antes = null, aPartirDe = null, mar
   return {
     mensagens,
     tem_mais: temMais,
-    ultimo_numero: ultimo?.instance_id || ultimoNumeroDaConversa(chave),
+    ultimo_numero: idValido(numero) || ultimo?.instance_id || ultimoNumeroDaConversa(chave),
     temporarias: estadoChat?.ephemeral_seconds || null,
     jids,
   };
@@ -327,9 +353,9 @@ function ultimoNumeroDaConversa(chave) {
   }
 }
 
-export function marcarConversaLida(chave) {
+export function marcarConversaLida(chave, numero = null) {
   const c = interpretarChave(chave);
-  const { where, params } = filtroMensagens(c);
+  const { where, params } = filtroMensagens(c, numero);
   const naoLidas = all(
     `SELECT m.id, m.wa_id, m.chat_jid, m.instance_id, m.participant_jid FROM wa_messages m WHERE ${where} AND m.from_me = 0 AND m.read_at IS NULL`,
     params
@@ -344,10 +370,10 @@ export function marcarConversaLida(chave) {
 }
 
 // Busca dentro de uma conversa
-export function buscarNaConversa(chave, q) {
+export function buscarNaConversa(chave, q, numero = null) {
   const termo = String(q || '').trim();
   if (termo.length < 2) return [];
-  const { where, params } = filtroMensagens(interpretarChave(chave));
+  const { where, params } = filtroMensagens(interpretarChave(chave), numero);
   const padrao = `%${termo.replace(/[%_\\]/g, '\\$&')}%`;
   return all(
     `SELECT m.id, m.body, m.legenda, m.timestamp, m.from_me FROM wa_messages m
@@ -358,13 +384,16 @@ export function buscarNaConversa(chave, q) {
 }
 
 // Mensagens favoritas (estrela) — de uma conversa ou de todas
-export function listarFavoritas(chave = null) {
+export function listarFavoritas(chave = null, numero = null) {
   let where = 'm.starred_at IS NOT NULL AND m.hidden_at IS NULL';
   let params = [];
   if (chave) {
-    const f = filtroMensagens(interpretarChave(chave));
+    const f = filtroMensagens(interpretarChave(chave), numero);
     where += ` AND ${f.where}`;
     params = f.params;
+  } else if (idValido(numero)) {
+    where += ' AND m.instance_id = ?';
+    params = [idValido(numero)];
   }
   const contatos = new Map(all('SELECT jid, phone, lead_id FROM wa_contacts').map((c) => [c.jid, c]));
   return all(
@@ -520,13 +549,13 @@ export function transformarEmLead(chave, userId) {
 }
 
 // Dados para o painel "Dados do contato"
-export function dadosDoContato(chave) {
+export function dadosDoContato(chave, numero = null) {
   const c = interpretarChave(chave);
   const jids = jidsDaChave(chave, { incluirTelefone: false });
   const contato = jids.length
     ? get(`SELECT name, push_name, phone FROM wa_contacts WHERE jid IN (${jids.map(() => '?').join(',')}) ORDER BY name IS NULL, push_name IS NULL LIMIT 1`, jids)
     : null;
-  const { where, params } = filtroMensagens(c);
+  const { where, params } = filtroMensagens(c, numero);
   const contagem = get(
     `SELECT count(*) AS total,
             sum(CASE WHEN m.type IN ('imagem','video') THEN 1 ELSE 0 END) AS midias,
@@ -546,8 +575,9 @@ export function dadosDoContato(chave) {
   if (c.tipo === 'grupo') {
     participantes = all(
       `SELECT m.participant_jid AS jid, max(m.participant_name) AS nome, count(*) AS mensagens FROM wa_messages m
-        WHERE m.chat_jid = ? AND m.participant_jid IS NOT NULL GROUP BY m.participant_jid ORDER BY mensagens DESC LIMIT 100`,
-      [c.jid]
+        WHERE m.chat_jid = ? AND m.participant_jid IS NOT NULL ${idValido(numero) ? 'AND m.instance_id = ?' : ''}
+        GROUP BY m.participant_jid ORDER BY mensagens DESC LIMIT 100`,
+      idValido(numero) ? [c.jid, idValido(numero)] : [c.jid]
     ).map((p) => ({ ...p, telefone: telefoneDoJid(p.jid) || get('SELECT phone FROM wa_contacts WHERE jid = ?', [p.jid])?.phone || null }));
   }
   return {

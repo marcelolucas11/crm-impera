@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { Search, Archive, ArchiveRestore, Pin, PinOff, BellOff, Bell, MailOpen, Mail, Heart, HeartOff, Tag, EyeOff, ExternalLink, ChevronDown, ArrowLeft, Users, Image as IconeImagem, Video, Mic, FileText, Sticker, MapPin, UserRound, BarChart3, Phone, Calendar, X, Ban } from 'lucide-react';
+import { Search, Archive, ArchiveRestore, Pin, PinOff, BellOff, Bell, MailOpen, Mail, Heart, HeartOff, Tag, EyeOff, ExternalLink, ChevronDown, ArrowLeft, Users, Image as IconeImagem, Video, Mic, FileText, Sticker, MapPin, UserRound, BarChart3, Phone, Calendar, X, Ban, Trash2 } from 'lucide-react';
 import Avatar from '../Avatar.jsx';
 import { Tique } from './Mensagem.jsx';
 import { realcar } from './formatacao.jsx';
@@ -41,7 +41,8 @@ const SILENCIAR = [
   ['Sempre', null],
 ];
 
-function MenuConversa({ c, etiquetas, onFechar, onEstado, onAbrirWeb }) {
+function MenuConversa({ c, etiquetas, onFechar, onEstado, onAbrirWeb, podeApagar }) {
+  const t = useT();
   const ref = useRef(null);
   const [sub, setSub] = useState(null);
   useEffect(() => {
@@ -88,13 +89,14 @@ function MenuConversa({ c, etiquetas, onFechar, onEstado, onAbrirWeb }) {
           <button type="button" onClick={() => setSub('etiquetas')}><Tag size={16} /> Etiquetar conversa</button>
           {c.telefone && !c.grupo && <button type="button" onClick={() => { onFechar(); onAbrirWeb(c); }}><ExternalLink size={16} /> Abrir no WhatsApp Web</button>}
           <button type="button" className="perigo" onClick={fazer({ oculta: true })} title="Some da lista até chegar mensagem nova. Nada é apagado."><EyeOff size={16} /> Ocultar conversa</button>
+          {podeApagar && <button type="button" className="perigo" onClick={fazer({ apagar_do_crm: true })} title={t('whatsapp.apagar.conversaDica')}><Trash2 size={16} /> {t('whatsapp.apagar.conversa')}</button>}
         </>
       )}
     </div>
   );
 }
 
-const ItemConversa = memo(function ItemConversa({ c, aberta, etiquetas, busca, onAbrir, onEstado, onAbrirWeb }) {
+const ItemConversa = memo(function ItemConversa({ c, aberta, etiquetas, busca, onAbrir, onEstado, onAbrirWeb, podeApagar }) {
   const [menu, setMenu] = useState(false);
   const Icone = ICONES_TIPO[c.ultimo_tipo];
   const naoLida = c.nao_lidas > 0 || c.marcada_nao_lida;
@@ -147,14 +149,14 @@ const ItemConversa = memo(function ItemConversa({ c, aberta, etiquetas, busca, o
           {c.atrasado && <span className="tag tag-atrasado"><i className="led led-vermelho" /> follow-up</span>}
         </span>
       </span>
-      {menu && <MenuConversa c={c} etiquetas={etiquetas} onFechar={() => setMenu(false)} onEstado={onEstado} onAbrirWeb={onAbrirWeb} />}
+      {menu && <MenuConversa c={c} etiquetas={etiquetas} onFechar={() => setMenu(false)} onEstado={onEstado} onAbrirWeb={onAbrirWeb} podeApagar={podeApagar} />}
     </div>
   );
 });
 
 export default function ListaConversas({
   conversas, arquivadas, mensagensBusca, carregou, aberta, busca, setBusca, filtro, setFiltro, etiquetas, numeros, user,
-  onAbrir, onAbrirMensagem, onEstado, onAbrirWeb, campoBusca, topo,
+  onAbrir, onAbrirMensagem, onEstado, onAbrirWeb, campoBusca, topo, podeApagar = false,
 }) {
   const t = useT();
   const vendoArquivadas = filtro === 'arquivadas';
@@ -206,7 +208,7 @@ export default function ListaConversas({
           <div className="vazio-conversas">{busca ? 'Nenhuma conversa encontrada.' : filtro !== 'todas' ? 'Nenhuma conversa com esse filtro.' : 'As conversas aparecem aqui assim que alguém mandar mensagem.'}</div>
         )}
         {conversas.map((c) => (
-          <ItemConversa key={c.chave} c={c} aberta={aberta === c.chave} etiquetas={etiquetas} busca={busca} onAbrir={onAbrir} onEstado={onEstado} onAbrirWeb={onAbrirWeb} />
+          <ItemConversa key={c.chave} c={c} aberta={aberta === c.chave} etiquetas={etiquetas} busca={busca} onAbrir={onAbrir} onEstado={onEstado} onAbrirWeb={onAbrirWeb} podeApagar={podeApagar} />
         ))}
         {busca && mensagensBusca?.length > 0 && (
           <>

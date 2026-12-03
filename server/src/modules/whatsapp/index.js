@@ -10,6 +10,7 @@ import { all, run, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
 import { idValido, texto, ErroHttp } from '../../util.js';
+import { apagarMensagensDoCrm, apagarConversaDoCrm } from './apagar.js';
 import { abrirCanal, fecharCanais } from '../../tempoReal.js';
 import { receberCorpo } from '../../upload.js';
 import { enviarArquivoSeguro } from '../../arquivos.js';
@@ -25,7 +26,7 @@ import { arquivoDaMidia } from './midia.js';
 import { importarHistorico, buscarMaisAntigas, progressoDe, verificarImportacao } from './historico.js';
 import {
   listarConversas, mensagensDaConversa, destinoDaConversa, transformarEmLead, jidsDaChave, jidPrincipal, definirEstado,
-  buscarNaConversa, listarFavoritas, listarEtiquetas, criarEtiqueta, editarEtiqueta, marcarConversaLida, dadosDoContato,
+  buscarNaConversa, listarFavoritas, listarEtiquetas, criarEtiqueta, editarEtiqueta, marcarConversaLida, dadosDoContato, numerosDaConversa,
 } from './conversas.js';
 import { presencaDe } from './presenca.js';
 import { chamadasAtivas, recusarChamada, criarLinkDeChamada } from './chamadas.js';
@@ -159,20 +160,26 @@ export default {
       }));
     });
 
+    // ?numero= : só aquele WhatsApp (aba WhatsApp, números separados). Sem ele, junta todos (ficha do lead).
     r.get('/conversas/:chave/mensagens', (req, res) => {
-      res.json(mensagensDaConversa(req.params.chave, { antes: req.query.antes, aPartirDe: req.query.a_partir }));
+      res.json(mensagensDaConversa(req.params.chave, { antes: req.query.antes, aPartirDe: req.query.a_partir, numero: req.query.numero }));
     });
 
     r.get('/conversas/:chave/buscar', (req, res) => {
-      res.json({ resultados: buscarNaConversa(req.params.chave, req.query.q) });
+      res.json({ resultados: buscarNaConversa(req.params.chave, req.query.q, req.query.numero) });
     });
 
     r.get('/conversas/:chave/contato', (req, res) => {
-      res.json(dadosDoContato(req.params.chave));
+      res.json(dadosDoContato(req.params.chave, req.query.numero));
     });
 
     r.get('/conversas/:chave/favoritas', (req, res) => {
-      res.json({ mensagens: listarFavoritas(req.params.chave) });
+      res.json({ mensagens: listarFavoritas(req.params.chave, req.query.numero) });
+    });
+
+    // Em quais WhatsApps a conversa existe (abrir de outra tela no número certo)
+    r.get('/conversas/:chave/numeros', (req, res) => {
+      res.json({ numeros: numerosDaConversa(req.params.chave) });
     });
 
     // Estado: { arquivada, fixada, silenciada_ate, nao_lida, favorita, oculta, etiquetas }
@@ -183,12 +190,12 @@ export default {
         return res.status(400).json({ erro: 'Data inválida' });
       }
       await definirEstado(req.params.chave, mudanca);
-      if (mudanca.nao_lida === false) marcarConversaLida(req.params.chave);
+      if (mudanca.nao_lida === false) marcarConversaLida(req.params.chave, req.query.numero ?? req.body?.numero_id);
       res.json({ ok: true });
     });
 
     r.post('/conversas/:chave/lida', (req, res) => {
-      res.json({ ok: true, marcadas: marcarConversaLida(req.params.chave) });
+      res.json({ ok: true, marcadas: marcarConversaLida(req.params.chave, req.query.numero ?? req.body?.numero_id) });
     });
 
     // Presença do contato (e assina para receber "digitando…")
@@ -352,6 +359,17 @@ export default {
       res.json({ ok: true });
     });
 
+    // Apagar do CRM de vez (não mexe no WhatsApp): uma ou várias mensagens, ou a conversa inteira de um número.
+    // Exige a permissão "apagar conversas do CRM" (administrador sempre pode).
+    const podeApagar = exigirPermissao('whatsapp_apagar');
+    r.post('/mensagens/apagar-do-crm', podeApagar, (req, res) => {
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids : [req.body?.id];
+      res.json({ ok: true, apagadas: apagarMensagensDoCrm(ids) });
+    });
+    r.post('/conversas/:chave/apagar-do-crm', podeApagar, (req, res) => {
+      res.json({ ok: true, apagadas: apagarConversaDoCrm(req.params.chave, req.body?.numero_id ?? null, req.user.id) });
+    });
+
     // Apagar para mim (só some do CRM; nada é apagado do banco). { ocultar: false } desfaz.
     r.post('/mensagens/:id/ocultar', (req, res) => {
       ocultarParaMim(idValido(req.params.id), req.body?.ocultar !== false);
@@ -384,7 +402,7 @@ export default {
     });
 
     r.get('/favoritas', (req, res) => {
-      res.json({ mensagens: listarFavoritas() });
+      res.json({ mensagens: listarFavoritas(null, req.query.numero) });
     });
 
     // ------------------------------------------------------------ etiquetas

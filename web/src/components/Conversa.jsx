@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import IaConversa from './ia/IaConversa.jsx';
 import { Virtuoso } from 'react-virtuoso';
-import { X, Forward, Star, EyeOff, Copy, ChevronDown, Music, FileText, Video, Lock } from 'lucide-react';
+import { X, Forward, Star, EyeOff, Copy, ChevronDown, Music, FileText, Video, Lock, Trash2 } from 'lucide-react';
+import { useT } from '../i18n/index.jsx';
 import { api } from '../api.js';
 import { useEvento, itensDoAviso, useAtualizacaoPeriodica } from '../tempoReal.js';
 import Avatar from './Avatar.jsx';
@@ -123,8 +124,11 @@ function PreviaArquivos({ selecao, onCancelar, onEnviar, onRemover }) {
  * pularPara: { id } — leva até essa mensagem (busca, favoritas)
  * painelPedido: { qual: 'emoji' | 'figurinhas' } — atalhos de teclado
  * numeroPreferido: id do WhatsApp escolhido na barra (kanban ou aba WhatsApp); vazio = o último número usado na conversa
+ * numeroFixo: aba WhatsApp — os números são separados: só as mensagens deste WhatsApp e o envio sai sempre por ele
+ * podeApagarDoCrm: mostra "Apagar do CRM" (mensagem a mensagem e em lote)
  */
-export default function Conversa({ chave, nome = '', onEnviado, cheia = false, pularPara = null, painelPedido = null, pedidoSelecao = null, onNumeroAtivo, numeroPreferido = '', jids: jidsDaConversa = [] }) {
+export default function Conversa({ chave, nome = '', onEnviado, cheia = false, pularPara = null, painelPedido = null, pedidoSelecao = null, onNumeroAtivo, numeroPreferido = '', numeroFixo = '', podeApagarDoCrm = false, jids: jidsDaConversa = [] }) {
+  const t = useT();
   const [mensagens, setMensagens] = useState([]);
   const [temMais, setTemMais] = useState(false);
   const [carregou, setCarregou] = useState(false);
@@ -167,11 +171,14 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
   preferido.current = numeroPreferido ? String(numeroPreferido) : '';
   const url = `/whatsapp/conversas/${encodeURIComponent(chave)}`;
   const grupo = chave.startsWith('g:');
+  // Número fixo (aba WhatsApp): todas as leituras vão com ?numero=
+  const fixo = numeroFixo ? String(numeroFixo) : '';
+  const comNumero = (caminho) => (fixo ? `${caminho}${caminho.includes('?') ? '&' : '?'}numero=${fixo}` : caminho);
 
   const carregar = useCallback(async () => {
     const pedida = chave;
     try {
-      const d = await api(`${url}/mensagens`);
+      const d = await api(comNumero(`${url}/mensagens`));
       if (chaveAtual.current !== pedida) return;
       setMensagens((atual) => {
         if (!atual.length) setTemMais(d.tem_mais);
@@ -180,7 +187,7 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
       setNumeroId((atual) => atual || preferido.current || (d.ultimo_numero ? String(d.ultimo_numero) : ''));
       setCarregou(true);
     } catch { /* tenta de novo no próximo aviso */ }
-  }, [url, chave]);
+  }, [url, chave, fixo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const carregarNumeros = useCallback(async () => {
     try { setNumeros((await api('/whatsapp/numeros')).numeros); } catch { /* idem */ }
@@ -211,8 +218,8 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
   // Participantes do grupo (para @menções)
   useEffect(() => {
     if (!grupo) return;
-    api(`${url}/contato`).then((d) => setParticipantes(d.participantes || [])).catch(() => {});
-  }, [grupo, url]);
+    api(comNumero(`${url}/contato`)).then((d) => setParticipantes(d.participantes || [])).catch(() => {});
+  }, [grupo, url, fixo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Só recarrega quando o aviso é desta conversa (antes, qualquer mensagem em qualquer conversa recarregava esta).
   // Avisos sem conversa definida (contatos, histórico...) continuam recarregando, por segurança.
@@ -234,8 +241,10 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
   // Trocou o WhatsApp na barra: a conversa aberta passa a enviar por ele
   useEffect(() => { if (numeroPreferido) setNumeroId(String(numeroPreferido)); }, [numeroPreferido]);
   useEffect(() => {
+    if (fixo) { if (numeroId !== fixo) setNumeroId(fixo); return; }
     if (conectados.length && !conectados.some((n) => String(n.id) === numeroId)) setNumeroId(String(conectados[0].id));
-  }, [conectados, numeroId]);
+  }, [conectados, numeroId, fixo]);
+  const fixoDesconectado = fixo && numeros.length > 0 && !conectados.some((n) => String(n.id) === fixo);
   useEffect(() => { onNumeroAtivo?.(numeroId); }, [numeroId, onNumeroAtivo]);
 
   // Mensagem nova chegou: desce se estava no fim; senão mostra o contador
@@ -256,7 +265,7 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
     if (!atuais.length || (!temMais && !forcar)) return;
     setCarregandoAntigas(true);
     try {
-      const d = await api(`${url}/mensagens?antes=${atuais[0].id}`);
+      const d = await api(comNumero(`${url}/mensagens?antes=${atuais[0].id}`));
       if (d.mensagens.length) {
         setMensagens((l) => mesclar(l, d.mensagens));
       }
@@ -276,7 +285,7 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
     let indice = lista.findIndex((m) => m.id === id);
     if (indice < 0) {
       try {
-        const d = await api(`${url}/mensagens?a_partir=${id}`);
+        const d = await api(comNumero(`${url}/mensagens?a_partir=${id}`));
         lista = mesclar([], d.mensagens);
         referencia.current = lista[0]?.id ?? null;
         setMensagens(lista);
@@ -413,6 +422,13 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
       if (!confirm('Apagar esta mensagem para todos? O contato vai ver "Mensagem apagada".')) return;
       try { await api(`/whatsapp/mensagens/${m.id}`, { method: 'DELETE' }); carregar(); } catch (e) { setErro(e.message); }
     },
+    apagarDoCrm: podeApagarDoCrm ? async (m) => {
+      if (!confirm(t('whatsapp.apagar.confirmarMensagem'))) return;
+      try {
+        await api('/whatsapp/mensagens/apagar-do-crm', { method: 'POST', body: { ids: [m.id] } });
+        setMensagens((l) => l.filter((x) => x.id !== m.id));
+      } catch (e) { setErro(e.message); }
+    } : null,
     apagarParaMim: async (m) => {
       try {
         await api(`/whatsapp/mensagens/${m.id}/ocultar`, { method: 'POST' });
@@ -444,9 +460,10 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
   };
   const acoes = useMemo(() => {
     const o = {};
-    for (const k of Object.keys(acoesRef.current)) o[k] = (...a) => acoesRef.current[k](...a);
+    // Ação desligada (ex.: apagar do CRM sem permissão) fica de fora: o menu da mensagem não mostra
+    for (const k of Object.keys(acoesRef.current)) if (acoesRef.current[k]) o[k] = (...a) => acoesRef.current[k](...a);
     return o;
-  }, []);
+  }, [podeApagarDoCrm]);
 
   // Seleção de várias mensagens
   const escolhidas = useMemo(() => (selecionadas ? mensagens.filter((m) => selecionadas.has(m.id)) : []), [selecionadas, mensagens]);
@@ -542,6 +559,19 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
             onClick={() => confirm(`Apagar ${escolhidas.length} mensagem(ns) só para vocês (some do CRM, continua guardada)?`) && emLote((m) => api(`/whatsapp/mensagens/${m.id}/ocultar`, { method: 'POST' }).catch(() => {})).then(() => setMensagens((l) => l.filter((x) => !escolhidas.some((e) => e.id === x.id))))}>
             <EyeOff size={20} />
           </button>
+          {podeApagarDoCrm && (
+            <button type="button" className="botao-icone perigo" title={t('whatsapp.apagar.doCrm')} disabled={!escolhidas.length}
+              onClick={async () => {
+                if (!confirm(t('whatsapp.apagar.confirmarVarias', { n: escolhidas.length }))) return;
+                try {
+                  await api('/whatsapp/mensagens/apagar-do-crm', { method: 'POST', body: { ids: escolhidas.map((m) => m.id) } });
+                  setMensagens((l) => l.filter((x) => !escolhidas.some((e) => e.id === x.id)));
+                  setSelecionadas(null);
+                } catch (e) { setErro(e.message); }
+              }}>
+              <Trash2 size={20} />
+            </button>
+          )}
           <button type="button" className="botao-icone" title="Encaminhar" disabled={!escolhidas.length || escolhidas.some((m) => m.type === 'chamada')}
             onClick={() => setJanela({ tipo: 'encaminhar', mensagens: escolhidas })}>
             <Forward size={20} />
@@ -601,6 +631,9 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
 
       {erro && <div className="erro conversa-erro" onClick={() => setErro('')}>{erro} <span><X size={14} /></span></div>}
 
+      {fixoDesconectado && conectados.length > 0 && (
+        <p className="suave pequeno aviso-sem-numero">{t('whatsapp.numeros.desconectado', { nome: numeros.find((n) => String(n.id) === fixo)?.name || '' })}</p>
+      )}
       {conectados.length === 0 ? (
         <p className="suave pequeno aviso-sem-numero">Nenhum WhatsApp conectado. Um administrador conecta em <b>Equipe e integrações</b>.</p>
       ) : (
@@ -609,6 +642,7 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
           conectados={conectados}
           numeroId={numeroId}
           setNumeroId={setNumeroId}
+          numeroTravado={Boolean(fixo)}
           respondendo={respondendo}
           nomeContato={nome || 'Contato'}
           onCancelarResposta={() => setRespondendo(null)}

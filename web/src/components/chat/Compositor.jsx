@@ -17,7 +17,7 @@ export const temRascunho = (chave) => Boolean(lerRascunho(chave));
 
 // Barra de digitação: emoji/figurinhas, anexos, texto (com rascunho por conversa), gravação de áudio e edição
 export default function Compositor({
-  chave, conectados, numeroId, setNumeroId, respondendo, nomeContato, onCancelarResposta,
+  chave, conectados, numeroId, setNumeroId, numeroTravado = false, respondendo, nomeContato, onCancelarResposta,
   onEnviarTexto, onSelecionarArquivos, onEnviarVoz, onEnviarFigurinha, onAbrirJanela, onDigitando, onErro,
   foco, painelPedido, editando, onSalvarEdicao, onCancelarEdicao, onEditarUltima, participantes = null,
 }) {
@@ -266,7 +266,8 @@ export default function Compositor({
         </div>
       ) : (
         <div className="barra-digitacao">
-          {conectados.length > 1 && !editando && (
+          {/* Aba WhatsApp: o número é o da tela (números separados), sem escolher aqui */}
+          {conectados.length > 1 && !editando && !numeroTravado && (
             <select className="seletor-numero" value={numeroId} onChange={(e) => setNumeroId(e.target.value)} title="Número que vai enviar">
               {conectados.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
             </select>

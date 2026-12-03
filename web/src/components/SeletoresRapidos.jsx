@@ -58,20 +58,25 @@ const conectado = (n) => n?.status === 'conectado';
 
 // Qual WhatsApp usar. valor: '' (automático / todos) ou o id do número em texto.
 // textoVazio: como chamar a opção sem número fixo ("Automático" no kanban, "Todos os números" na aba WhatsApp)
-export function ChipWhatsApp({ numeros, valor, aoMudar, textoVazio = 'Automático', detalheVazio = '', titulo = 'Escolher o WhatsApp' }) {
+// semVazio: sem a opção "todos/automático" (aba WhatsApp: os números são separados, sempre um escolhido).
+// contagens: { id do número: conversas não lidas } — aparece ao lado de cada número e um ponto no chip se outro tem.
+export function ChipWhatsApp({ numeros, valor, aoMudar, textoVazio = 'Automático', detalheVazio = '', titulo = 'Escolher o WhatsApp', semVazio = false, contagens = null }) {
   const lista = numeros || [];
   const atual = lista.find((n) => String(n.id) === String(valor)) || null;
   const rotulo = atual ? atual.name : lista.length ? textoVazio : 'Nenhum WhatsApp';
   const led = atual ? (conectado(atual) ? 'led-verde' : 'led-vermelho') : lista.some(conectado) ? 'led-verde' : 'led-apagado';
+  const outrosComNovas = contagens ? lista.filter((n) => String(n.id) !== String(valor) && contagens[n.id] > 0).reduce((s, n) => s + contagens[n.id], 0) : 0;
   return (
-    <ChipMenu ativo={Boolean(atual)} icone={<><Smartphone size={14} /><i className={`led ${led}`} /></>} rotulo={rotulo} titulo={titulo} className="chip-whatsapp" largura={280}>
+    <ChipMenu ativo={Boolean(atual)} icone={<><Smartphone size={14} /><i className={`led ${led}`} /></>}
+      rotulo={<>{rotulo}{outrosComNovas > 0 && <span className="chip-outros-novas" title={`${outrosComNovas} conversa(s) não lida(s) no(s) outro(s) WhatsApp(s)`}>{outrosComNovas}</span>}</>}
+      titulo={titulo} className="chip-whatsapp" largura={280}>
       {(fechar) => {
         const escolher = (v) => { aoMudar(v); fechar(); };
         return (
           <>
             <TituloMenu>WhatsApp</TituloMenu>
             {!lista.length && <p className="menu-vazio">Nenhum número conectado. Um administrador conecta em <b>Equipe e integrações</b>.</p>}
-            {lista.length > 0 && (
+            {lista.length > 0 && !semVazio && (
               <OpcaoMenu marcada={!atual} onClick={() => escolher('')} icone={<Smartphone size={16} />} detalhe={detalheVazio}>{textoVazio}</OpcaoMenu>
             )}
             {lista.map((n) => (
@@ -79,6 +84,7 @@ export function ChipWhatsApp({ numeros, valor, aoMudar, textoVazio = 'Automátic
                 icone={<i className={`led ${conectado(n) ? 'led-verde' : 'led-vermelho'}`} />}
                 detalhe={[n.phone ? formatarTelefone(n.phone) : null, conectado(n) ? null : 'desconectado'].filter(Boolean).join(' · ')}>
                 {n.name}
+                {contagens?.[n.id] > 0 && <span className="chip-outros-novas">{contagens[n.id]}</span>}
               </OpcaoMenu>
             ))}
           </>

@@ -50,15 +50,18 @@ function nomeDoContato(jid) {
 
 // ---------------------------------------------------------------- reações, apagadas, editadas, votos
 
+// Reação, edição e "apagada para todos" valem para todas as cópias da mensagem (cada número guarda a sua)
 export function aplicarReacao(alvoId, quem, emoji) {
   if (!alvoId) return false;
-  const linha = get('SELECT id, reactions FROM wa_messages WHERE wa_id = ? ORDER BY id DESC LIMIT 1', [alvoId]);
-  if (!linha) return false;
-  let reacoes = {};
-  try { reacoes = JSON.parse(linha.reactions || '{}'); } catch { /* recomeça */ }
-  if (emoji) reacoes[quem] = emoji;
-  else delete reacoes[quem];
-  run('UPDATE wa_messages SET reactions = ? WHERE id = ?', [Object.keys(reacoes).length ? JSON.stringify(reacoes) : null, linha.id]);
+  const linhas = all('SELECT id, reactions FROM wa_messages WHERE wa_id = ?', [alvoId]);
+  if (!linhas.length) return false;
+  for (const linha of linhas) {
+    let reacoes = {};
+    try { reacoes = JSON.parse(linha.reactions || '{}'); } catch { /* recomeça */ }
+    if (emoji) reacoes[quem] = emoji;
+    else delete reacoes[quem];
+    run('UPDATE wa_messages SET reactions = ? WHERE id = ?', [Object.keys(reacoes).length ? JSON.stringify(reacoes) : null, linha.id]);
+  }
   return true;
 }
 
@@ -73,10 +76,12 @@ export function aplicarEdicao(lib, waId, novoConteudo, horario = agora()) {
   const tipo = conteudo && lib.getContentType(conteudo);
   if (!tipo) return false;
   const info = analisarConteudo(conteudo, tipo);
-  const linha = get('SELECT id, type FROM wa_messages WHERE wa_id = ? ORDER BY id DESC LIMIT 1', [waId]);
-  if (!linha) return false;
-  if (linha.type === 'texto') run('UPDATE wa_messages SET body = ?, edited_at = ? WHERE id = ?', [info.texto, horario, linha.id]);
-  else if (info.legenda !== null) run('UPDATE wa_messages SET legenda = ?, edited_at = ? WHERE id = ?', [info.legenda, horario, linha.id]);
+  const linhas = all('SELECT id, type FROM wa_messages WHERE wa_id = ?', [waId]);
+  if (!linhas.length) return false;
+  for (const linha of linhas) {
+    if (linha.type === 'texto') run('UPDATE wa_messages SET body = ?, edited_at = ? WHERE id = ?', [info.texto, horario, linha.id]);
+    else if (info.legenda !== null) run('UPDATE wa_messages SET legenda = ?, edited_at = ? WHERE id = ?', [info.legenda, horario, linha.id]);
+  }
   return true;
 }
 
@@ -239,6 +244,13 @@ export async function prepararMensagem(id, sock, lib, msg, modo, cache = null) {
   };
 }
 
+// O que foi apagado do CRM fica anotado (wa_apagadas / wa_conversas_apagadas) para não voltar pelo histórico
+function apagadaDoCrm(numero, waId, fromMe, chatJid, horario) {
+  if (get('SELECT 1 AS x FROM wa_apagadas WHERE instance_id = ? AND wa_id = ? AND from_me = ?', [numero, waId, fromMe ? 1 : 0])) return true;
+  const conversa = get('SELECT ate FROM wa_conversas_apagadas WHERE instance_id = ? AND jid = ?', [numero, chatJid]);
+  return Boolean(conversa && horario <= conversa.ate);
+}
+
 function garantirChat(instanciaId, chatJid, grupo, aoVivo) {
   run(
     `INSERT INTO wa_chats (jid, instance_id, is_group, updated_at) VALUES (?, ?, ?, ?)
@@ -275,8 +287,10 @@ export function aplicarPreparada(instanciaId, p) {
   const { chatJid, fromMe, info, horario, modo } = p;
   const aoVivo = modo === 'ao_vivo';
 
-  // Já existe (ex.: eco de uma mensagem enviada pelo CRM): só completa o que faltar
-  const existente = get('SELECT id, lead_id, chat_jid, raw, delivered_at FROM wa_messages WHERE wa_id = ? AND from_me = ?', [p.waId, fromMe]);
+  // Já existe NESTE número (ex.: eco de uma mensagem enviada pelo CRM): só completa o que faltar.
+  // Cada número guarda a sua cópia: num grupo com os dois números, cada um vê a conversa do seu jeito.
+  const numero = Number(instanciaId) || 0;
+  const existente = get('SELECT id, lead_id, chat_jid, raw, delivered_at FROM wa_messages WHERE wa_id = ? AND from_me = ? AND COALESCE(instance_id, 0) = ?', [p.waId, fromMe, numero]);
   if (existente) {
     if (!existente.raw && p.raw) run('UPDATE wa_messages SET raw = ? WHERE id = ?', [p.raw, existente.id]);
     if (p.recibos?.entregue && !existente.delivered_at) {
@@ -293,6 +307,9 @@ export function aplicarPreparada(instanciaId, p) {
     }
     return null;
   }
+
+  // Apagada do CRM (a mensagem ou a conversa inteira até aquele momento): a importação do histórico não traz de volta
+  if (apagadaDoCrm(numero, p.waId, fromMe, chatJid, horario)) return null;
 
   let leadId = null;
   if (p.grupo) {
@@ -339,7 +356,7 @@ export function aplicarPreparada(instanciaId, p) {
   const linhaId = Number(r.lastInsertRowid);
   if (fromMe && info.tipo !== 'chamada') {
     if (leadId) registrarContatoDoLead(leadId, horario, aoVivo);
-    else if (aoVivo) run('UPDATE wa_messages SET read_at = ? WHERE lead_id IS NULL AND chat_jid = ? AND from_me = 0 AND read_at IS NULL', [agora(), chatJid]);
+    else if (aoVivo) run('UPDATE wa_messages SET read_at = ? WHERE lead_id IS NULL AND chat_jid = ? AND from_me = 0 AND read_at IS NULL AND COALESCE(instance_id, 0) = ?', [agora(), chatJid, numero]);
   }
   if (info.tipo === 'chamada') registrarChamadaNoLead(leadId, linhaId, p);
   return {
