@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Phone, Video, Search, MoreVertical, PanelRightOpen, PanelRightClose, ArrowLeft, Sun, Moon, Star, Tag, Keyboard, ExternalLink,
-  Archive, Pin, BellOff, Bell, CheckSquare, Info,
+  Archive, Pin, BellOff, Bell, CheckSquare, Info, SquareKanban,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { formatarTelefone } from '../utils.js';
@@ -15,6 +15,10 @@ import Visualizador from './chat/Visualizador.jsx';
 import { Ligar, Atalhos } from './chat/Modais.jsx';
 import { ChipWhatsApp } from './SeletoresRapidos.jsx';
 import logo from '../assets/logo-impera.png';
+import { useT } from '../i18n/index.jsx';
+
+// Kanban de grupos: baixado só quando alguém abre
+const GruposKanban = lazy(() => import('./grupos/GruposKanban.jsx'));
 
 const ler = (k, padrao) => { try { return localStorage.getItem(k) ?? padrao; } catch { return padrao; } };
 const gravar = (k, v) => { try { localStorage.setItem(k, v); } catch { /* sem armazenamento */ } };
@@ -97,6 +101,10 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
   const [numeroAtivo, setNumeroAtivo] = useState('');
   const [visualizar, setVisualizar] = useState(null);
   const [pedidoSelecao, setPedidoSelecao] = useState(null);
+  const t = useT();
+  // Kanban de grupos aberto (fica lembrado neste navegador ao trocar de aba)
+  const [modoGrupos, setModoGrupos] = useState(() => ler('wa-modo-grupos', '0') === '1');
+  useEffect(() => gravar('wa-modo-grupos', modoGrupos ? '1' : '0'), [modoGrupos]);
   const campoBusca = useRef(null);
   const menuTopoRef = useRef(null);
   const menuListaRef = useRef(null);
@@ -326,6 +334,9 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
   const topoLista = (
     <div className="lista-cabecalho">
       <b className="lista-titulo">Conversas</b>
+      <button type="button" className="botao-grupos-kanban" onClick={() => setModoGrupos(true)} title={t('whatsapp.grupos.botaoDica')}>
+        <SquareKanban size={15} /> <span>{t('whatsapp.grupos.botao')}</span>
+      </button>
       <span className="espaco" />
       {/* Com um WhatsApp escolhido, a lista mostra só as conversas dele e as mensagens saem por ele */}
       <ChipWhatsApp numeros={numeros} valor={numeroFiltro} aoMudar={setNumeroFiltro} textoVazio="Todos os números"
@@ -346,6 +357,20 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
       </div>
     </div>
   );
+
+  if (modoGrupos) {
+    return (
+      <div className="whatsapp-tela wa-tela modo-grupos" data-tema={tema}>
+        <Suspense fallback={<div className="gk-carregando"><div className="carregando" /></div>}>
+          <GruposKanban
+            user={user}
+            onVoltar={() => setModoGrupos(false)}
+            onAbrirConversa={(c) => { setModoGrupos(false); abrir(c); }}
+          />
+        </Suspense>
+      </div>
+    );
+  }
 
   return (
     <div className={`whatsapp-tela wa-tela ${conversa ? 'com-conversa' : ''} ${painel && (conversa || painel === 'favoritas') ? 'com-painel' : ''}`} data-tema={tema}>

@@ -1,0 +1,143 @@
+// Kanban de grupos: todo grupo aparece em "Novos grupos", colunas, mover com ordem, ocultar, tags e comentários.
+import { prepararBanco, limparBanco, mensagem } from './ajuda.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+
+await prepararBanco();
+const { run, all, exec } = await import('../src/db.js');
+const grupos = await import('../src/modules/grupos/index.js');
+
+const G1 = '120363000000000001@g.us';
+const G2 = '120363000000000002@g.us';
+const G3 = '120363000000000003@g.us';
+
+async function preparar() {
+  exec(`DELETE FROM wa_grupo_comentarios; DELETE FROM wa_grupo_card_tags; DELETE FROM wa_grupo_tags; DELETE FROM wa_grupo_cards;
+        DELETE FROM wa_grupo_colunas;`);
+  await limparBanco();
+  run("INSERT OR IGNORE INTO users (id, name, email, password_hash, role) VALUES (1, 'Marcelo', 'm@t.com', 'x', 'admin')");
+  run("INSERT OR IGNORE INTO users (id, name, email, password_hash, role, permissoes) VALUES (2, 'Ana', 'a@t.com', 'x', 'member', '{}')");
+  run("INSERT OR IGNORE INTO users (id, name, email, password_hash, role, permissoes) VALUES (3, 'Sem Zap', 's@t.com', 'x', 'member', '{\"whatsapp\":false}')");
+  const agora = Date.now();
+  const msg = (jid, minutos, texto, extra = {}) => {
+    const m = mensagem({ jid, texto, participante: '5511911112222@s.whatsapp.net' });
+    run(`INSERT INTO wa_messages (chat_jid, wa_id, from_me, type, body, timestamp, participant_jid, participant_name)
+         VALUES (?, ?, 0, 'texto', ?, ?, ?, ?)`, [jid, m.key.id, texto, new Date(agora - minutos * 60000).toISOString(), m.key.participant, extra.autor || 'Cliente']);
+  };
+  run("INSERT INTO wa_chats (jid, name, is_group) VALUES (?, 'Cliente Jaqueira', 1), (?, 'Cliente VF Prêmios', 1), (?, 'Família', 1)", [G1, G2, G3]);
+  msg(G1, 30, 'bom dia, como estão os anúncios?');
+  msg(G2, 5, 'pode subir o criativo novo');
+  // G3 sem mensagens: aparece mesmo assim
+}
+
+test('todo grupo aparece em "Novos grupos", o mais recente primeiro, com prévia e não lidas', async () => {
+  await preparar();
+  const k = grupos.montarKanban();
+  assert.deepEqual(k.colunas, []);
+  assert.deepEqual(k.cards.map((c) => c.jid), [G2, G1, G3]);
+  const g2 = k.cards[0];
+  assert.equal(g2.nome, 'Cliente VF Prêmios');
+  assert.equal(g2.coluna_id, null);
+  assert.equal(g2.chave, `g:${G2}`);
+  assert.equal(g2.nao_lidas, 1);
+  assert.equal(g2.ultima.texto, 'pode subir o criativo novo');
+  assert.equal(g2.ultima.autor, 'Cliente');
+});
+
+test('colunas: criar, mover grupos com ordem, excluir coluna devolve os grupos para "Novos grupos"', async () => {
+  await preparar();
+  const ativos = grupos.criarColuna('Clientes ativos', '#4FBF73');
+  const pausados = grupos.criarColuna('Pausados', 'cor-invalida');
+  let k = grupos.montarKanban();
+  assert.deepEqual(k.colunas.map((c) => [c.nome, c.cor]), [['Clientes ativos', '#4fbf73'], ['Pausados', '#d7b870']]);
+
+  grupos.moverGrupo(G1, ativos);
+  grupos.moverGrupo(G2, ativos);
+  grupos.moverGrupo(G3, ativos, G1); // antes do G1
+  k = grupos.montarKanban();
+  assert.deepEqual(k.cards.filter((c) => c.coluna_id === ativos).map((c) => c.jid), [G3, G1, G2]);
+
+  grupos.moverGrupo(G2, pausados);
+  grupos.moverGrupo(G2, null); // volta para Novos grupos
+  k = grupos.montarKanban();
+  assert.equal(k.cards.find((c) => c.jid === G2).coluna_id, null);
+
+  assert.throws(() => grupos.moverGrupo(G1, 9999), /Coluna não encontrada/);
+  assert.throws(() => grupos.criarColuna('  '), /Escreva o nome/);
+});
+
+test('tags: criar com cor, não repetir nome, pôr e tirar dos cartões; apagar a tag tira dos cartões', async () => {
+  await preparar();
+  const vip = grupos.criarTag('VIP', '#e5634b', 1);
+  const novo = grupos.criarTag('Contrato novo', '#3987e5', 1);
+  assert.throws(() => grupos.criarTag('vip', '#000000'), /Já existe uma tag/);
+  grupos.definirTags(G1, [vip, novo, vip, 999]);
+  let card = grupos.montarKanban().cards.find((c) => c.jid === G1);
+  assert.deepEqual(card.tags.sort(), [vip, novo].sort());
+  run('DELETE FROM wa_grupo_tags WHERE id = ?', [vip]);
+  card = grupos.montarKanban().cards.find((c) => c.jid === G1);
+  assert.deepEqual(card.tags, [novo]);
+});
+
+async function comServidor(fn) {
+  const app = express();
+  app.use(express.json());
+  let usuario = 1;
+  app.use((req, _res, next) => { req.session = { userId: usuario }; next(); });
+  grupos.default.register(app);
+  const servidor = app.listen(0);
+  await new Promise((r) => servidor.once('listening', r));
+  const base = `http://127.0.0.1:${servidor.address().port}/api/grupos`;
+  const pedir = async (caminho, metodo = 'GET', corpo) => {
+    const r = await fetch(`${base}${caminho}`, { method: metodo, headers: corpo ? { 'Content-Type': 'application/json' } : {}, body: corpo ? JSON.stringify(corpo) : undefined });
+    return { status: r.status, dados: await r.json() };
+  };
+  try { await fn(pedir, (u) => { usuario = u; }); } finally { servidor.close(); }
+}
+
+test('rotas: comentários que todos veem (só o autor ou admin edita), ocultar grupo, permissão do WhatsApp', async () => {
+  await preparar();
+  await comServidor(async (pedir, comoUsuario) => {
+    const col = await pedir('/colunas', 'POST', { nome: 'Onboarding', cor: '#7fb2ff' });
+    assert.equal(col.status, 201);
+    assert.equal((await pedir(`/cards/${G1}/mover`, 'PUT', { coluna_id: col.dados.id })).status, 200);
+
+    comoUsuario(2);
+    const c1 = await pedir(`/cards/${G1}/comentarios`, 'POST', { texto: 'Cliente pediu relatório toda segunda.' });
+    assert.equal(c1.status, 201);
+    assert.equal(c1.dados.comentarios[0].autor, 'Ana');
+
+    comoUsuario(1);
+    const k = (await pedir('/')).dados;
+    const card = k.cards.find((c) => c.jid === G1);
+    assert.equal(card.coluna_id, col.dados.id);
+    assert.equal(card.comentarios, 1);
+    assert.equal(card.ultimo_comentario.autor, 'Ana');
+    // Admin pode editar o comentário de outra pessoa
+    assert.equal((await pedir(`/comentarios/${c1.dados.id}`, 'PATCH', { texto: 'Relatório toda segunda às 10h.' })).status, 200);
+    const c2 = await pedir(`/cards/${G1}/comentarios`, 'POST', { texto: 'Combinado.' });
+
+    // Membro não mexe no comentário de outra pessoa
+    comoUsuario(2);
+    assert.equal((await pedir(`/comentarios/${c2.dados.id}`, 'DELETE')).status, 403);
+    const lista = (await pedir(`/cards/${G1}/comentarios`)).dados.comentarios;
+    assert.deepEqual(lista.map((c) => c.texto), ['Relatório toda segunda às 10h.', 'Combinado.']);
+    assert.ok(lista[0].editado_em);
+
+    // Ocultar grupo que não é de cliente
+    assert.equal((await pedir(`/cards/${G3}`, 'PATCH', { oculto: true })).status, 200);
+    assert.equal((await pedir('/')).dados.cards.find((c) => c.jid === G3).oculto, true);
+
+    // Excluir a coluna: o grupo volta para Novos grupos com tudo (comentários e tags)
+    assert.equal((await pedir(`/colunas/${col.dados.id}`, 'DELETE')).status, 200);
+    const depois = (await pedir('/')).dados.cards.find((c) => c.jid === G1);
+    assert.equal(depois.coluna_id, null);
+    assert.equal(depois.comentarios, 2);
+
+    // Grupo inválido e quem não tem o WhatsApp liberado
+    assert.equal((await pedir('/cards/5511999999999@s.whatsapp.net/comentarios')).status, 400);
+    comoUsuario(3);
+    assert.equal((await pedir('/')).status, 403);
+  });
+});

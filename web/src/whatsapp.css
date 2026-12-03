@@ -395,3 +395,14 @@ a.dados-bloco { border-radius: 0; }
 .reacao-seletor .seletor-emoji-mart em-emoji-picker { width: 352px; max-width: calc(100vw - 40px); }
 .dados-link { display: flex; align-items: center; gap: 8px; padding: 14px 20px; color: var(--wa-azul); text-decoration: none; font-size: 14px; }
 .dados-link:hover { background: var(--wa-hover); }
+
+/* ---------- Kanban de grupos: botão no topo da lista e a tela ocupando a largura toda ---------- */
+.whatsapp-tela.modo-grupos { grid-template-columns: minmax(0, 1fr); }
+.botao-grupos-kanban {
+  display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 5px 10px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 12px;
+  border: 1px solid rgba(224, 190, 108, .4); background: rgba(224, 190, 108, .08); color: var(--ouro); white-space: nowrap;
+}
+.botao-grupos-kanban:hover { background: rgba(224, 190, 108, .16); border-color: var(--ouro); }
+.wa-tela[data-tema='claro'] .botao-grupos-kanban { color: #8a6a1c; border-color: #c9a85a; background: #fbf5e6; }
+
+@media (max-width: 720px) { .botao-grupos-kanban span { display: none; } }
