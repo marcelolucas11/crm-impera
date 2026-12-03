@@ -12,12 +12,15 @@ import { quando } from './ListaConversas.jsx';
 
 const TEMPORARIAS = [[0, 'Desligado'], [86400, '24 horas'], [604800, '7 dias'], [7776000, '90 dias']];
 
-function DadosContato({ conversa, numeroId, onTransformar, transformando, onAbrirMidia }) {
+// numeroConversa: WhatsApp da aba (números separados) — dados, busca e favoritas só daquele número
+const doNumero = (numero, junto = '?') => (numero ? `${junto}numero=${numero}` : '');
+
+function DadosContato({ conversa, numeroId, numeroConversa = '', onTransformar, transformando, onAbrirMidia }) {
   const [dados, setDados] = useState(null);
   const [temporarias, setTemporarias] = useState(conversa.temporarias || 0);
   const [erro, setErro] = useState('');
   const url = `/whatsapp/conversas/${encodeURIComponent(conversa.chave)}`;
-  useEffect(() => { api(`${url}/contato`).then(setDados).catch((e) => setErro(e.message)); }, [url]);
+  useEffect(() => { api(`${url}/contato${doNumero(numeroConversa)}`).then(setDados).catch((e) => setErro(e.message)); }, [url, numeroConversa]);
   useEffect(() => setTemporarias(conversa.temporarias || 0), [conversa.temporarias]);
 
   const mudarTemporarias = async (s) => {
@@ -95,16 +98,16 @@ function DadosContato({ conversa, numeroId, onTransformar, transformando, onAbri
   );
 }
 
-function BuscaNaConversa({ chave, onIr }) {
+function BuscaNaConversa({ chave, onIr, numeroConversa = '' }) {
   const [q, setQ] = useState('');
   const [resultados, setResultados] = useState(null);
   useEffect(() => {
     if (q.trim().length < 2) { setResultados(null); return undefined; }
     const t = setTimeout(() => {
-      api(`/whatsapp/conversas/${encodeURIComponent(chave)}/buscar?q=${encodeURIComponent(q.trim())}`).then((d) => setResultados(d.resultados)).catch(() => {});
+      api(`/whatsapp/conversas/${encodeURIComponent(chave)}/buscar?q=${encodeURIComponent(q.trim())}${doNumero(numeroConversa, '&')}`).then((d) => setResultados(d.resultados)).catch(() => {});
     }, 200);
     return () => clearTimeout(t);
-  }, [q, chave]);
+  }, [q, chave, numeroConversa]);
   return (
     <div className="busca-conversa">
       <label className="campo-busca"><Search size={17} /><input autoFocus type="text" placeholder="Pesquisar mensagens…" value={q} onChange={(e) => setQ(e.target.value)} /></label>
@@ -120,10 +123,10 @@ function BuscaNaConversa({ chave, onIr }) {
   );
 }
 
-function Favoritas({ chave, onIr, jidsConversa }) {
+function Favoritas({ chave, onIr, jidsConversa, numeroConversa = '' }) {
   const [lista, setLista] = useState(null);
-  const carregar = () => api(chave ? `/whatsapp/conversas/${encodeURIComponent(chave)}/favoritas` : '/whatsapp/favoritas').then((d) => setLista(d.mensagens)).catch(() => {});
-  useEffect(() => { carregar(); }, [chave]); // eslint-disable-line react-hooks/exhaustive-deps
+  const carregar = () => api(`${chave ? `/whatsapp/conversas/${encodeURIComponent(chave)}/favoritas` : '/whatsapp/favoritas'}${doNumero(numeroConversa)}`).then((d) => setLista(d.mensagens)).catch(() => {});
+  useEffect(() => { carregar(); }, [chave, numeroConversa]); // eslint-disable-line react-hooks/exhaustive-deps
   // Só recarrega com aviso que pode mexer nas favoritas: desta conversa (ou de qualquer uma, na lista geral)
   useEvento('whatsapp', (d) => {
     if (d?.reconectou) { carregar(); return; }
@@ -148,7 +151,7 @@ function Favoritas({ chave, onIr, jidsConversa }) {
 }
 
 export default function PainelLateral({
-  modo, conversa, onFechar, stages, users, user, horas, onAtualizado, onTransformar, transformando, numeroId, onIrPara, onAbrirMidia, jids = [],
+  modo, conversa, onFechar, stages, users, user, horas, onAtualizado, onTransformar, transformando, numeroId, numeroConversa = '', onIrPara, onAbrirMidia, jids = [],
 }) {
   const titulos = { ficha: conversa?.lead_id ? 'Ficha do lead' : conversa?.grupo ? 'Dados do grupo' : 'Dados do contato', busca: 'Pesquisar mensagens', favoritas: 'Mensagens favoritas', contato: conversa?.grupo ? 'Dados do grupo' : 'Dados do contato' };
   return (
@@ -162,13 +165,13 @@ export default function PainelLateral({
           <LeadFicha key={conversa.lead_id} leadId={conversa.lead_id} stages={stages} users={users} user={user} horas={horas} onAtualizado={onAtualizado} />
         )}
         {modo === 'ficha' && conversa && !conversa.lead_id && (
-          <DadosContato conversa={conversa} numeroId={numeroId} onTransformar={onTransformar} transformando={transformando} onAbrirMidia={onAbrirMidia} />
+          <DadosContato conversa={conversa} numeroId={numeroId} numeroConversa={numeroConversa} onTransformar={onTransformar} transformando={transformando} onAbrirMidia={onAbrirMidia} />
         )}
         {modo === 'contato' && conversa && (
-          <DadosContato conversa={conversa} numeroId={numeroId} onTransformar={onTransformar} transformando={transformando} onAbrirMidia={onAbrirMidia} />
+          <DadosContato conversa={conversa} numeroId={numeroId} numeroConversa={numeroConversa} onTransformar={onTransformar} transformando={transformando} onAbrirMidia={onAbrirMidia} />
         )}
-        {modo === 'busca' && conversa && <BuscaNaConversa chave={conversa.chave} onIr={onIrPara} />}
-        {modo === 'favoritas' && <Favoritas chave={conversa?.chave || null} onIr={onIrPara} jidsConversa={jids} />}
+        {modo === 'busca' && conversa && <BuscaNaConversa chave={conversa.chave} onIr={onIrPara} numeroConversa={numeroConversa} />}
+        {modo === 'favoritas' && <Favoritas chave={conversa?.chave || null} onIr={onIrPara} jidsConversa={jids} numeroConversa={numeroConversa} />}
       </div>
     </aside>
   );

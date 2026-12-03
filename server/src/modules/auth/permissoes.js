@@ -23,6 +23,7 @@ export const PERMISSOES = [
   { chave: 'leads_editar', grupo: 'funcoes', padrao: true },
   { chave: 'leads_excluir', grupo: 'funcoes', padrao: false },
   { chave: 'whatsapp_enviar', grupo: 'funcoes', padrao: true },
+  { chave: 'whatsapp_apagar', grupo: 'funcoes', padrao: false },
   { chave: 'instagram_responder', grupo: 'funcoes', padrao: false },
   { chave: 'disparos_enviar', grupo: 'funcoes', padrao: true },
 ];

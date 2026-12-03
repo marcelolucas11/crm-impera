@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Phone, Video, Search, MoreVertical, PanelRightOpen, PanelRightClose, ArrowLeft, Sun, Moon, Star, Tag, Keyboard, ExternalLink,
-  Archive, Pin, BellOff, Bell, CheckSquare, Info, SquareKanban,
+  Archive, Pin, BellOff, Bell, CheckSquare, Info, SquareKanban, Trash2,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { formatarTelefone } from '../utils.js';
@@ -16,6 +16,7 @@ import { Ligar, Atalhos } from './chat/Modais.jsx';
 import { ChipWhatsApp } from './SeletoresRapidos.jsx';
 import logo from '../assets/logo-impera.png';
 import { useT } from '../i18n/index.jsx';
+import { pode } from '../permissoes.js';
 
 // Kanban de grupos: baixado só quando alguém abre
 const GruposKanban = lazy(() => import('./grupos/GruposKanban.jsx'));
@@ -82,7 +83,9 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
   const [mensagensBusca, setMensagensBusca] = useState([]);
   const [busca, setBusca] = useState('');
   const [filtro, setFiltro] = useState('todas');
+  // WhatsApp em que a tela está: os números são separados (cada um com as suas conversas), sempre um escolhido
   const [numeroFiltro, setNumeroFiltro] = useState(() => ler('wa-numero-filtro', ''));
+  const [porNumero, setPorNumero] = useState({});
   const [aberta, setAberta] = useState(null);
   const [numeros, setNumeros] = useState(null);
   const [etiquetas, setEtiquetas] = useState([]);
@@ -112,7 +115,10 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
   useEffect(() => gravar('wa-tema', tema), [tema]);
   useEffect(() => gravar('wa-numero-filtro', numeroFiltro), [numeroFiltro]);
 
+  // Só busca a lista depois de saber qual número está escolhido (sem número nenhum cadastrado, mostra tudo)
+  const numeroPronto = numeros !== null && (numeros.length === 0 || numeros.some((n) => String(n.id) === numeroFiltro));
   const carregar = useCallback(async () => {
+    if (!numeroPronto) return;
     try {
       const p = new URLSearchParams({ filtro });
       if (busca.trim()) p.set('q', busca.trim());
@@ -121,11 +127,12 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
       setConversas(d.conversas);
       setArquivadas(d.arquivadas || 0);
       setMensagensBusca(d.mensagens || []);
+      setPorNumero(d.por_numero || {});
       setCarregou(true);
     } catch (e) {
       setErro(e.message);
     }
-  }, [busca, filtro, numeroFiltro, setErro]);
+  }, [busca, filtro, numeroFiltro, numeroPronto, setErro]);
 
   useEffect(() => {
     const t = setTimeout(carregar, busca ? 250 : 0);
@@ -140,6 +147,12 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
     api('/whatsapp/etiquetas').then((d) => setEtiquetas(d.etiquetas)).catch(() => {});
   }, []);
   useEffect(() => { carregarNumeros(); carregarEtiquetas(); }, [carregarNumeros, carregarEtiquetas]);
+  // Número salvo que não existe mais (ou nenhum escolhido): vai para o primeiro conectado
+  useEffect(() => {
+    if (!numeros?.length || numeros.some((n) => String(n.id) === numeroFiltro)) return;
+    const primeiro = numeros.find((n) => n.status === 'conectado') || numeros[0];
+    setNumeroFiltro(String(primeiro.id));
+  }, [numeros, numeroFiltro]);
 
   // Atualizações em tempo real (agrupadas para não recarregar a lista a cada mensagem do histórico)
   const recarga = useRef(null);
@@ -218,6 +231,7 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
   }, [aberta]);
 
   const abrir = useCallback((c, mensagemId = null) => {
+    if (c.numero) setNumeroFiltro(String(c.numero));
     setAberta(c.chave);
     setUltimaAberta(c);
     if (estreita()) setPainel(null);
@@ -227,30 +241,60 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
     setTimeout(aoMudarAlgo, 800);
   }, [aoMudarAlgo]);
 
+  // Conversa aberta de outra tela (aviso de chamada, IA, kanban de grupos): abre no WhatsApp em que ela existe.
+  // Se o número da tela tem a conversa, fica nele; senão vai para o número com a mensagem mais recente.
+  const numeroAtual = useRef(numeroFiltro);
+  numeroAtual.current = numeroFiltro;
+  const abrirDeFora = useCallback(async (c) => {
+    try {
+      const d = await api(`/whatsapp/conversas/${encodeURIComponent(c.chave)}/numeros`);
+      const ids = (d.numeros || []).map((n) => String(n.id));
+      if (ids.length && !ids.includes(numeroAtual.current)) { abrir({ ...c, numero: ids[0] }); return; }
+    } catch { /* abre no número atual */ }
+    abrir(c);
+  }, [abrir]);
+
   // "Abrir conversa" no aviso de chamada (vem de outra tela)
   useEffect(() => {
-    const ir = (chave) => { if (chave) { abrir({ chave }); window.__waAbrir = null; } };
+    const ir = (chave) => { if (chave) { abrirDeFora({ chave }); window.__waAbrir = null; } };
     ir(window.__waAbrir);
     const ouvir = (e) => ir(e.detail);
     window.addEventListener('wa-abrir', ouvir);
     return () => window.removeEventListener('wa-abrir', ouvir);
-  }, [abrir]);
+  }, [abrirDeFora]);
 
   const abrirMensagem = (m) => {
     const c = conversas.find((x) => x.chave === m.chave) || { chave: m.chave };
     abrir(c, m.id);
   };
 
-  const mudarEstado = useCallback(async (c, mudanca) => {
+  // Apagar do CRM a conversa inteira deste WhatsApp (não apaga do celular)
+  const podeApagar = pode(user, 'whatsapp_apagar');
+  const apagarConversa = useCallback(async (c) => {
+    const numero = (numeros || []).find((n) => String(n.id) === numeroFiltro);
+    const nome = c.nome || formatarTelefone(c.telefone) || t('whatsapp.apagar.estaConversa');
+    if (!confirm(t('whatsapp.apagar.confirmarConversa', { nome, numero: numero?.name || '' }))) return;
     try {
-      await api(`/whatsapp/conversas/${encodeURIComponent(c.chave)}`, { method: 'PATCH', body: mudanca });
+      await api(`/whatsapp/conversas/${encodeURIComponent(c.chave)}/apagar-do-crm`, { method: 'POST', body: { numero_id: Number(numeroFiltro) || null } });
+      if (aberta === c.chave) setAberta(null);
+      carregar();
+      aoMudarAlgo();
+    } catch (e) {
+      setErro(e.message);
+    }
+  }, [numeros, numeroFiltro, aberta, carregar, aoMudarAlgo, setErro, t]);
+
+  const mudarEstado = useCallback(async (c, mudanca) => {
+    if (mudanca.apagar_do_crm) { apagarConversa(c); return; }
+    try {
+      await api(`/whatsapp/conversas/${encodeURIComponent(c.chave)}${numeroFiltro ? `?numero=${numeroFiltro}` : ''}`, { method: 'PATCH', body: mudanca });
       if (mudanca.oculta && aberta === c.chave) setAberta(null);
       carregar();
       if ('nao_lida' in mudanca) aoMudarAlgo();
     } catch (e) {
       setErro(e.message);
     }
-  }, [aberta, carregar, aoMudarAlgo, setErro]);
+  }, [aberta, carregar, aoMudarAlgo, setErro, numeroFiltro, apagarConversa]);
 
   const abrirWeb = (c) => window.open(`https://web.whatsapp.com/send?phone=${c.telefone}`, '_blank', 'noopener');
 
@@ -339,8 +383,8 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
       </button>
       <span className="espaco" />
       {/* Com um WhatsApp escolhido, a lista mostra só as conversas dele e as mensagens saem por ele */}
-      <ChipWhatsApp numeros={numeros} valor={numeroFiltro} aoMudar={setNumeroFiltro} textoVazio="Todos os números"
-        detalheVazio="Conversas de todos; responde pelo último número usado" titulo="Com qual WhatsApp atuar" />
+      <ChipWhatsApp numeros={numeros} valor={numeroFiltro} semVazio contagens={porNumero} titulo={t('whatsapp.numeros.titulo')}
+        aoMudar={(v) => { if (v && v !== numeroFiltro) { setNumeroFiltro(v); setAberta(null); setCarregou(false); } }} />
       <button type="button" className="botao-icone" title={tema === 'escuro' ? 'Tema claro' : 'Tema escuro'} onClick={() => setTema((t) => (t === 'escuro' ? 'claro' : 'escuro'))}>
         {tema === 'escuro' ? <Sun size={20} /> : <Moon size={20} />}
       </button>
@@ -365,7 +409,7 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
           <GruposKanban
             user={user}
             onVoltar={() => setModoGrupos(false)}
-            onAbrirConversa={(c) => { setModoGrupos(false); abrir(c); }}
+            onAbrirConversa={(c) => { setModoGrupos(false); abrirDeFora(c); }}
           />
         </Suspense>
       </div>
@@ -391,6 +435,7 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
         onAbrirMensagem={abrirMensagem}
         onEstado={mudarEstado}
         onAbrirWeb={abrirWeb}
+        podeApagar={podeApagar}
         campoBusca={campoBusca}
         topo={topoLista}
       />
@@ -438,6 +483,7 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
                     </button>
                     <button type="button" onClick={() => { setMenuTopo(false); mudarEstado(conversa, { fixada: !conversa.fixada }); }}><Pin size={16} /> {conversa.fixada ? 'Desafixar' : 'Fixar'} conversa</button>
                     <button type="button" onClick={() => { setMenuTopo(false); mudarEstado(conversa, { arquivada: !conversa.arquivada }); }}><Archive size={16} /> {conversa.arquivada ? 'Desarquivar' : 'Arquivar'} conversa</button>
+                    {podeApagar && <button type="button" className="perigo" onClick={() => { setMenuTopo(false); apagarConversa(conversa); }}><Trash2 size={16} /> {t('whatsapp.apagar.conversa')}</button>}
                     {conversa.telefone && !conversa.grupo && <button type="button" onClick={() => { setMenuTopo(false); abrirWeb(conversa); }}><ExternalLink size={16} /> Abrir no WhatsApp Web</button>}
                     <button type="button" onClick={() => { setMenuTopo(false); setAberta(null); }}>Fechar conversa</button>
                   </div>
@@ -453,6 +499,8 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
               pedidoSelecao={pedidoSelecao}
               onNumeroAtivo={setNumeroAtivo}
               numeroPreferido={numeroFiltro}
+              numeroFixo={numeroFiltro}
+              podeApagarDoCrm={podeApagar}
               jids={jidsAbertos}
               onEnviado={() => { carregar(); aoMudarAlgo(); }}
             />
@@ -470,6 +518,7 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
           user={user}
           horas={horas}
           numeroId={numeroAtivo}
+          numeroConversa={numeroFiltro}
           transformando={transformando}
           onTransformar={transformar}
           onAtualizado={() => { carregar(); aoMudarAlgo(); }}

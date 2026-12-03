@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Reply, Copy, Forward, Star, StarOff, Pencil, Info, Trash2, EyeOff, Download, CheckSquare, Plus, Phone, Video as IconeVideo, PhoneMissed, PhoneOff, Timer, Eye, Heart, ChevronDown, MapPin, UserRound, Smile, TriangleAlert, ExternalLink, Check, Ban } from 'lucide-react';
+import { useT } from '../../i18n/index.jsx';
 import { TextoFormatado } from './formatacao.jsx';
 import PlayerAudio from './PlayerAudio.jsx';
 import SeletorEmoji from './SeletorEmoji.jsx';
@@ -224,6 +225,7 @@ function PreviaLink({ previa }) {
 }
 
 function Menu({ m, paraCima, onFechar, acoes, podeEditar, onReagirMais }) {
+  const t = useT();
   const ref = useRef(null);
   useEffect(() => {
     const fora = (e) => { if (ref.current && !ref.current.contains(e.target)) onFechar(); };
@@ -255,7 +257,8 @@ function Menu({ m, paraCima, onFechar, acoes, podeEditar, onReagirMais }) {
       {TIPOS_MIDIA.has(m.type) && m.media_mime && !m.extra?.unica && <a href={rota(`/api/whatsapp/midia/${m.id}?download=1`)} onClick={onFechar}><Download size={16} /> Baixar</a>}
       {m.type === 'figurinha' && !m.from_me && <button type="button" onClick={fazer(() => acoes.favoritarFigurinha(m))}><Heart size={16} /> Favoritar figurinha</button>}
       <button type="button" onClick={fazer(() => acoes.selecionar(m))}><CheckSquare size={16} /> Selecionar</button>
-      <button type="button" onClick={fazer(() => acoes.apagarParaMim(m))}><EyeOff size={16} /> Apagar para mim</button>
+      <button type="button" onClick={fazer(() => acoes.apagarParaMim(m))} title="Esconde no CRM; a mensagem continua guardada"><EyeOff size={16} /> Apagar para mim</button>
+      {acoes.apagarDoCrm && <button type="button" className="perigo" onClick={fazer(() => acoes.apagarDoCrm(m))} title={t('whatsapp.apagar.mensagemDica')}><Trash2 size={16} /> {t('whatsapp.apagar.doCrm')}</button>}
       {m.from_me && !apagada && m.status !== 0 && m.type !== 'chamada' && <button type="button" className="perigo" onClick={fazer(() => acoes.apagarParaTodos(m))}><Trash2 size={16} /> Apagar para todos</button>}
     </div>
   );
