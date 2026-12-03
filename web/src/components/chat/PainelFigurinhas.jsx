@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Star, Plus, Clock, Heart, RefreshCw } from 'lucide-react';
 import { api } from '../../api.js';
 import { rota } from '../../base.js';
+import { erroDaResposta } from '../../erros.js';
 import { useEvento } from '../../tempoReal.js';
 
 // Figurinhas: favoritas (do celular e do CRM) e recentes (enviadas e recebidas).
@@ -34,7 +35,7 @@ export default function PainelFigurinhas({ onEnviar, onErro }) {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: a,
       });
       const d = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(d.erro || `Erro ${resp.status}`);
+      if (!resp.ok) throw erroDaResposta(resp.status, d, { rota: '/api/whatsapp/figurinhas', metodo: 'POST' });
       setAba('favoritas');
       carregar();
     } catch (e) {

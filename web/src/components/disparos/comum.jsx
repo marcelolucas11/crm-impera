@@ -2,6 +2,7 @@
 import { createContext, useCallback, useContext, useRef, useState } from 'react';
 import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 import { rota } from '../../base.js';
+import { erroDaResposta, erroDeRede } from '../../erros.js';
 
 const ContextoAvisos = createContext(() => {});
 export const useAviso = () => useContext(ContextoAvisos);
@@ -51,15 +52,19 @@ export function Interruptor({ ligado, aoMudar, rotulo, disabled = false, grande 
 // Manda um arquivo (ou gravação) para o servidor e devolve a mídia salva { id, nome, mime, tamanho }
 export async function enviarArquivo(arquivo, nome) {
   const params = new URLSearchParams({ nome: nome || arquivo.name || 'arquivo', mime: arquivo.type || 'application/octet-stream' });
-  const resp = await fetch(rota(`/api/disparos/midias?${params}`), {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/octet-stream' },
-    body: arquivo,
-  });
+  const url = rota(`/api/disparos/midias?${params}`);
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: arquivo,
+    });
+  } catch (err) { throw erroDeRede(err, { rota: url, metodo: 'POST' }); }
   let dados = null;
   try { dados = await resp.json(); } catch { /* sem corpo */ }
-  if (!resp.ok) throw new Error(dados?.erro || `Erro ${resp.status}`);
+  if (!resp.ok) throw erroDaResposta(resp.status, dados, { rota: url, metodo: 'POST' });
   return dados.midia;
 }
 

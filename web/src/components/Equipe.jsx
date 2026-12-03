@@ -14,8 +14,11 @@ import InstagramConexao from './instagram/InstagramConexao.jsx';
 import { ConfigModoLive } from './ModoLive.jsx';
 import { ConfigAparencia } from './ConfigAparencia.jsx';
 import { useT } from '../i18n/index.jsx';
-import { Camera, Trash2, KeyRound, ShieldCheck, Settings, BellRing } from 'lucide-react';
+import { Camera, Trash2, KeyRound, ShieldCheck, Settings, BellRing, ScrollText } from 'lucide-react';
 import NotificacoesApp from './notificacoes/NotificacoesApp.jsx';
+import LogsSistema, { ultimoVisto } from './logs/LogsSistema.jsx';
+import { pode } from '../permissoes.js';
+import { useEvento } from '../tempoReal.js';
 
 const NOVO_VAZIO = { name: '', email: '', senha: '', role: 'member', foto: '' };
 
@@ -88,17 +91,40 @@ function MinhaConta({ user, aoMudarFoto, aoMensagem, aoErro }) {
   );
 }
 
-// Aba pedida por outra tela (menu da conta → Notificações do app) ou pelo endereço #equipe/notificacoes
+// Aba pedida por outra tela (menu da conta → Notificações do app / Logs) ou pelo endereço #equipe/notificacoes, #equipe/logs
 function abaInicial() {
   const pedida = window.__crmEquipeAba;
   window.__crmEquipeAba = undefined;
   if (pedida) return pedida;
-  return window.location.hash.startsWith('#equipe/notificacoes') ? 'notificacoes' : 'geral';
+  const [, sub] = window.location.hash.replace('#', '').split('/');
+  return sub === 'notificacoes' || sub === 'logs' ? sub : 'geral';
+}
+
+// Bolinha na aba Logs: erros e quedas que chegaram depois da última vez que a pessoa abriu os logs
+function useLogsNovos(ligado) {
+  const [novos, setNovos] = useState(0);
+  const conferir = useCallback(() => {
+    if (!ligado) return;
+    const desde = ultimoVisto();
+    if (!desde) return;
+    api(`/logs/novos?desde=${desde}`).then((d) => setNovos(d.novos || 0)).catch(() => {});
+  }, [ligado]);
+  useEffect(() => { conferir(); }, [conferir]);
+  useEffect(() => {
+    const zerar = () => setNovos(0);
+    window.addEventListener('crm-logs-visto', zerar);
+    return () => window.removeEventListener('crm-logs-visto', zerar);
+  }, []);
+  useEvento('logs', () => conferir());
+  return novos;
 }
 
 export default function Equipe(props) {
   const t = useT();
-  const [aba, setAba] = useState(abaInicial);
+  const veLogs = pode(props.user, 'logs');
+  const [aba, setAbaEstado] = useState(() => { const a = abaInicial(); return a === 'logs' && !veLogs ? 'geral' : a; });
+  const setAba = (a) => setAbaEstado(a === 'logs' && !veLogs ? 'geral' : a);
+  const logsNovos = useLogsNovos(veLogs && aba !== 'logs');
   useEffect(() => {
     const ouvir = (e) => { window.__crmEquipeAba = undefined; setAba(e.detail || 'geral'); };
     window.addEventListener('crm-equipe-aba', ouvir);
@@ -108,13 +134,23 @@ export default function Equipe(props) {
     <>
       <div className="abas-pagina" role="tablist">
         <button type="button" role="tab" aria-selected={aba === 'geral'} className={aba === 'geral' ? 'ativa' : ''} onClick={() => setAba('geral')}>
-          <Settings size={15} /> {props.user?.role === 'admin' ? t('notif.aba.geral') : t('topo.minhaConta')}
+          <Settings size={15} /> {props.user?.role === 'admin'
+            ? <><span className="aba-pag-longo">{t('notif.aba.geral')}</span><span className="aba-pag-curto">{t('notif.aba.geralCurto')}</span></>
+            : t('topo.minhaConta')}
         </button>
         <button type="button" role="tab" aria-selected={aba === 'notificacoes'} className={aba === 'notificacoes' ? 'ativa' : ''} onClick={() => setAba('notificacoes')}>
-          <BellRing size={15} /> {t('notif.aba.notificacoes')}
+          <BellRing size={15} /> <span className="aba-pag-longo">{t('notif.aba.notificacoes')}</span><span className="aba-pag-curto">{t('notif.aba.notificacoesCurto')}</span>
         </button>
+        {veLogs && (
+          <button type="button" role="tab" aria-selected={aba === 'logs'} className={aba === 'logs' ? 'ativa' : ''} onClick={() => setAba('logs')}>
+            <ScrollText size={15} /> {t('notif.aba.logs')}
+            {logsNovos > 0 && aba !== 'logs' && <span className="lg-novos" title={t('notif.aba.logsNovos', { n: logsNovos })}>{logsNovos > 99 ? '99+' : logsNovos}</span>}
+          </button>
+        )}
       </div>
-      {aba === 'notificacoes' ? <div className="pagina"><NotificacoesApp user={props.user} /></div> : <EquipeGeral {...props} />}
+      {aba === 'notificacoes' ? <div className="pagina"><NotificacoesApp user={props.user} /></div>
+        : aba === 'logs' ? <div className="pagina"><LogsSistema user={props.user} /></div>
+          : <EquipeGeral {...props} />}
     </>
   );
 }

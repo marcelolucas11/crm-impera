@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FotoUsuario } from './FotoUsuario.jsx';
 import logo from '../assets/logo-impera.png';
-import { Users, UserRound, LogOut, Radio, SquareKanban, MessageCircle, Camera, Send, Bot, ChartColumn, BellRing, Download } from 'lucide-react';
+import { Users, UserRound, LogOut, Radio, SquareKanban, MessageCircle, Camera, Send, Bot, ChartColumn, BellRing, Download, ScrollText } from 'lucide-react';
 import { useInstalacao } from '../pwa.js';
 import { SeloModoLive } from './ModoLive.jsx';
 import { useModoLive, alternarModoLive } from '../modoLive.js';
@@ -86,6 +86,11 @@ export default function Topo({ user, pagina, setPagina, resumo, sair }) {
             <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'notificacoes'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'notificacoes' })); }}>
               <BellRing size={15} /> {t('topo.notificacoes')}
             </button>
+            {pode(user, 'logs') && (
+              <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'logs'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'logs' })); }}>
+                <ScrollText size={15} /> {t('topo.logs')}
+              </button>
+            )}
             {instalacao.podeInstalar && !instalacao.instalado && (
               <button onClick={() => { setMenu(false); instalacao.instalar(); }}><Download size={15} /> {t('topo.instalarApp')}</button>
             )}

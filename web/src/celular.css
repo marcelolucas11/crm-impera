@@ -126,6 +126,7 @@ button, a, .cartao, .chip { touch-action: manipulation; }
   display: inline-flex; align-items: center; gap: 7px; padding: 8px 16px; border: 0; border-radius: 11px; cursor: pointer;
   background: none; color: #c4c8d6; font-size: 13.5px; white-space: nowrap;
 }
+.abas-pagina .aba-pag-curto { display: none; }
 .abas-pagina button.ativa {
   color: #fff3d2; background: var(--lg-fill-forte, rgba(255, 255, 255, .1)), rgba(224, 190, 108, .16);
   box-shadow: var(--lg-borda, none), 0 4px 14px -2px rgba(0, 0, 0, .55), 0 0 18px -4px rgba(224, 190, 108, .45);
@@ -356,6 +357,9 @@ button, a, .cartao, .chip { touch-action: manipulation; }
   /* Equipe e integrações / Notificações */
   .abas-pagina { margin-top: 10px; }
   .abas-pagina button { padding: 8px 12px; font-size: 13px; }
+  /* Três abas (Equipe, Notificações, Logs) cabem no celular com o rótulo curto */
+  .abas-pagina .aba-pag-longo { display: none; }
+  .abas-pagina .aba-pag-curto { display: inline; }
   .notif-teste-form > .btn { justify-self: stretch; }
   .notif-pagina .acoes-linha { flex-wrap: wrap; }
   .notif-pagina .acoes-linha .btn, .notif-pagina section > .btn { flex: 1 1 100%; white-space: normal; text-align: center; }

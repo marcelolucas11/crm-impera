@@ -10,6 +10,7 @@ import Compositor from './chat/Compositor.jsx';
 import Visualizador from './chat/Visualizador.jsx';
 import { Encaminhar, InfoMensagem, NovaEnquete, EnviarContato, EnviarLocalizacao } from './chat/Modais.jsx';
 import { rota } from '../base.js';
+import { erroDaResposta, erroDeRede } from '../erros.js';
 import { formatarTelefone } from '../utils.js';
 
 const RESERVA_MS = 15000; // atualização de segurança caso o tempo real caia
@@ -57,9 +58,9 @@ function enviarArquivo(url, arquivo, aoProgredir) {
       let dados = null;
       try { dados = JSON.parse(xhr.responseText); } catch { /* sem corpo */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(dados);
-      else reject(new Error(dados?.erro || `Erro ${xhr.status}`));
+      else reject(erroDaResposta(xhr.status, dados, { rota: url, metodo: 'POST' }));
     };
-    xhr.onerror = () => reject(new Error('Falha de conexão com o CRM'));
+    xhr.onerror = () => reject(erroDeRede(new Error('Failed to fetch'), { rota: url, metodo: 'POST' }));
     xhr.send(arquivo);
   });
 }

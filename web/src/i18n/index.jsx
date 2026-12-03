@@ -30,6 +30,10 @@ function traduzir(idioma, chave, vars) {
   return texto;
 }
 
+// Idioma escolhido, para quem traduz fora de um componente (ex.: mensagens de erro em api.js)
+let idiomaAtual = idiomaInicial();
+export const traduzirAgora = (chave, vars) => traduzir(idiomaAtual, chave, vars);
+
 const Contexto = createContext({ idioma: 'pt', setIdioma: () => {}, t: (c, v) => traduzir('pt', c, v) });
 
 export function IdiomaProvider({ children }) {
@@ -39,6 +43,7 @@ export function IdiomaProvider({ children }) {
     setIdiomaEstado(novo);
     try { localStorage.setItem(CHAVE, novo); } catch { /* ignora */ }
   }, []);
+  idiomaAtual = idioma;
   useEffect(() => {
     document.documentElement.lang = IDIOMAS.find((i) => i.id === idioma)?.html || 'pt-BR';
   }, [idioma]);

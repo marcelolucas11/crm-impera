@@ -10,6 +10,10 @@ import { abrirBanco, fecharBanco, get } from './db.js';
 import { aplicarMigracoes } from './migrar.js';
 import { LojaSessoes } from './sessoes.js';
 import { modulos } from './modules/index.js';
+import { ErroHttp } from './util.js';
+import {
+  capturarConsole, ativarLogs, errosDaApi, logarErroDaRota, registrarDesligamento, registrarQueda, consoleOriginal,
+} from './logs.js';
 
 // Arquivos criados pelo CRM (banco, sessões do WhatsApp, mídias, backups) ficam legíveis só pelo usuário que roda o
 // CRM — outros usuários da máquina não leem conversas nem credenciais. Pastas que já existiam são ajustadas também.
@@ -101,10 +105,13 @@ function arquivosCompactados(pastaPublica) {
 }
 
 function iniciar() {
+  // Logs (Equipe e integrações → Logs): todo console.error/warn vira registro; o que chegar antes do banco abrir espera
+  capturarConsole();
   validarConfig();
   protegerArquivos();
   abrirBanco();
   aplicarMigracoes(path.join(RAIZ_APP, 'server', 'migrations'));
+  ativarLogs();
   fs.mkdirSync(config.filesDir, { recursive: true });
 
   const app = express();
@@ -151,6 +158,8 @@ function iniciar() {
       },
     })
   );
+  // Erros da API com nome em português (e guardados nos logs); 502/503/504 do CRM saem como 424 para o proxy não trocar
+  app.use('/api', errosDaApi);
   app.use('/api', mesmaOrigem);
   app.use(['/webhooks', '/publico'], limiteTentativas);
 
@@ -215,12 +224,16 @@ function iniciar() {
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, _next) => {
     const status = Number(err.status || err.statusCode) || 500;
-    if (status >= 500) console.error('[erro]', req.method, req.path, err);
+    // Guarda nos logs com a rota, o usuário e a pilha do erro
+    if (status >= 500) logarErroDaRota(err, req, res, { status });
     if (res.headersSent) return res.end();
     let mensagem = err.message;
     if (err.type === 'entity.too.large') mensagem = 'O conteúdo enviado é grande demais';
     else if (err.type === 'entity.parse.failed') mensagem = 'O conteúdo enviado não é um JSON válido';
-    res.status(status).json({ erro: status >= 500 ? 'Erro interno no servidor' : mensagem });
+    // ErroHttp foi escrito para a tela ("O WhatsApp não aceitou a mensagem: ...") e sai mesmo sendo 5xx;
+    // erros inesperados (banco, código) viram "Erro interno" e o detalhe fica só nos logs
+    const paraTela = status < 500 || err instanceof ErroHttp;
+    res.status(status).json({ erro: paraTela && mensagem ? mensagem : 'Erro interno no servidor' });
   });
 
   const servidor = app.listen(config.port, config.host, () => {
@@ -240,6 +253,7 @@ function iniciar() {
     if (encerrando) return;
     encerrando = true;
     console.log(`[crm] recebido ${sinal}, encerrando...`);
+    try { registrarDesligamento(sinal); } catch { /* ignora */ }
     for (const modulo of modulos) {
       try { modulo.stop?.(); } catch { /* ignora */ }
     }
@@ -259,7 +273,8 @@ function iniciar() {
   // Erro grave fora de promessa: o estado pode ter ficado inconsistente. Registra e sai;
   // o vigia (scripts/vigia.sh) religa o CRM em poucos segundos.
   process.on('uncaughtException', (err) => {
-    console.error('[crm] erro grave, reiniciando:', err?.stack || err);
+    consoleOriginal.error('[crm] erro grave, reiniciando:', err?.stack || err);
+    try { registrarQueda(err); } catch { /* ignora */ }
     try { fecharBanco(); } catch { /* ignora */ }
     process.exit(1);
   });
