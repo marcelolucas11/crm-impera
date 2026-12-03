@@ -18,6 +18,7 @@ const PERMISSAO_DO_TIPO = {
   importacao: 'whatsapp',
   instagram: ['instagram', 'instagram_desempenho', 'instagram_comentarios'],
   logs: 'logs',
+  grupos: 'whatsapp',
 };
 
 export function abrirCanal(req, res) {

@@ -55,7 +55,7 @@ function chaveDe(jid, leadId, phone) {
 // todas as abas abertas, e antes cada pedido lia todas as mensagens do banco para agrupar por conversa).
 // "leads" entra porque excluir um lead mexe nas mensagens sem passar por um UPDATE do CRM.
 const VALIDADE_MS = 60000;
-const resumoPorJid = (numeroId) => memoizar(`wa|porjid|${numeroId || ''}`, ['wa_messages', 'leads'], VALIDADE_MS, () => all(
+export const resumoPorJid = (numeroId) => memoizar(`wa|porjid|${numeroId || ''}`, ['wa_messages', 'leads'], VALIDADE_MS, () => all(
   `SELECT m.chat_jid, max(m.lead_id) AS lead_id, max(m.timestamp) AS ultima_em,
           sum(CASE WHEN m.from_me = 0 AND m.read_at IS NULL THEN 1 ELSE 0 END) AS nao_lidas,
           max(CASE WHEN m.from_me = 0 AND m.type <> 'chamada' THEN m.timestamp END) AS ultima_entrada,

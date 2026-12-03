@@ -555,7 +555,7 @@ export function origemDoTexto(texto) {
 export function origemDaRota(caminho = '') {
   const m = /^\/(?:api\/)?([\w-]+)/.exec(caminho);
   const parte = m?.[1] || '';
-  if (parte === 'whatsapp') return 'whatsapp';
+  if (parte === 'whatsapp' || parte === 'grupos') return 'whatsapp';
   if (['ia', 'agente', 'organizador'].includes(parte)) return 'ia';
   if (parte === 'instagram') return 'instagram';
   if (parte === 'calendly') return 'calendly';
