@@ -12,6 +12,7 @@ import { TextoFormatado } from '../chat/formatacao.jsx';
 import { Tique, hora, tamanhoArquivo } from '../chat/Mensagem.jsx';
 import SeletorEmoji from '../chat/SeletorEmoji.jsx';
 import { rotuloDia } from '../Conversa.jsx';
+import { erroDaResposta, erroDeRede } from '../../erros.js';
 import '../ia/ia.css';
 
 const RESERVA_MS = 15000;
@@ -39,9 +40,9 @@ function enviarComProgresso(url, arquivo, aoProgredir) {
       let dados = null;
       try { dados = JSON.parse(xhr.responseText); } catch { /* sem corpo */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(dados);
-      else reject(new Error(dados?.erro || `Erro ${xhr.status}`));
+      else reject(erroDaResposta(xhr.status, dados, { rota: url, metodo: 'POST' }));
     };
-    xhr.onerror = () => reject(new Error('Falha de conexão com o CRM'));
+    xhr.onerror = () => reject(erroDeRede(new Error('Failed to fetch'), { rota: url, metodo: 'POST' }));
     xhr.send(arquivo);
   });
 }

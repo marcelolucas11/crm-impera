@@ -1,5 +1,6 @@
 // Utilidades da aba Agente
 import { rota } from '../../../base.js';
+import { erroDaResposta } from '../../../erros.js';
 
 export const dinheiro = (v) => `US$ ${Number(v || 0).toFixed(Number(v || 0) < 0.1 && Number(v || 0) > 0 ? 4 : 2).replace('.', ',')}`;
 
@@ -20,6 +21,6 @@ export async function enviarAnexo(arquivo, nome = arquivo.name, mime = arquivo.t
   });
   let dados = null;
   try { dados = await resp.json(); } catch { /* sem corpo */ }
-  if (!resp.ok) throw new Error(dados?.erro || `Erro ${resp.status}`);
+  if (!resp.ok) throw erroDaResposta(resp.status, dados, { rota: '/api/agente/anexos', metodo: 'POST' });
   return dados.anexo;
 }

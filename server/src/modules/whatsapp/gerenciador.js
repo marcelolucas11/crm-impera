@@ -37,6 +37,8 @@ import { loggerComFigurinhas } from './figurinhas.js';
 import { enviadaRecente } from './envio.js';
 import { religarTudo } from './ligacao.js';
 import * as ff from './ffmpeg.js';
+import { registrarLog } from '../../logs.js';
+import { codigoDaDesconexao } from '../../catalogoErros.js';
 
 const pastaMidia = () => path.join(config.filesDir, 'whatsapp');
 const absoluto = (rel) => path.join(config.filesDir, rel);
@@ -214,6 +216,7 @@ function aoAtualizarConexao(id, sock, u, lib) {
   }
 
   if (u.connection === 'open') {
+    const voltouDeQueda = e.tentativas > 0 || Boolean(e.erro);
     e.abriu = true;
     e.status = 'conectado';
     e.qr = null;
@@ -222,6 +225,13 @@ function aoAtualizarConexao(id, sock, u, lib) {
     const telefone = lib.jidDecode(sock.user?.id)?.user;
     if (telefone) run('UPDATE wa_instances SET phone = ? WHERE id = ?', [telefone, id]);
     console.log(`[whatsapp #${id}] conectado${telefone ? ` (${telefone})` : ''}`);
+    // Logs: guarda quando o número voltou (com quantas tentativas), para ver quanto tempo ficou fora
+    registrarLog({
+      nivel: 'info', origem: 'whatsapp', codigo: 'WA_CONECTADO',
+      mensagem: `Número #${id}${telefone ? ` (${telefone})` : ''} conectado${voltouDeQueda ? ' de novo, depois de uma queda' : ''}.`,
+      contexto: { numero: id, telefone: telefone || null },
+      agrupar: id,
+    });
     // Conexão nova pelo QR code: depois que o celular mandar o histórico, o CRM completa os 90 dias
     aoConectar(id, { conexaoNova: Boolean(e.mostrouQr || e.conexaoNova) });
     e.conexaoNova = false;
@@ -241,6 +251,19 @@ function aoAtualizarConexao(id, sock, u, lib) {
       e.status = 'desconectado';
       return;
     }
+    // Logs: toda queda do número vira um registro com nome em português (o código do WhatsApp vai no detalhe).
+    // Quedas que o CRM resolve sozinho (reconecta) são aviso; as que pedem ação (QR code de novo, número recusado) são erro.
+    const textoQueda = u.lastDisconnect?.error?.message || (codigo ? `código ${codigo}` : 'sem resposta');
+    const exigeAcao = [motivos.loggedOut, motivos.forbidden, motivos.connectionReplaced, motivos.badSession, motivos.multideviceMismatch].includes(codigo);
+    const codigoLog = aguardavaQr && codigo !== motivos.restartRequired ? 'WA_QR_EXPIROU' : codigoDaDesconexao(codigo);
+    registrarLog({
+      origem: 'whatsapp',
+      nivel: exigeAcao || ['WA_QR_EXPIROU', 'WA_REINICIO_PEDIDO'].includes(codigoLog) ? null : 'aviso',
+      codigo: codigoLog,
+      mensagem: `Número #${id}: ${textoQueda}${codigo ? ` (código ${codigo})` : ''}`,
+      contexto: { numero: id, codigo_whatsapp: codigo ?? null, tentativa: e.tentativas + 1 },
+      agrupar: id,
+    });
     if (codigo === motivos.loggedOut) {
       apagarSessao(id);
       e.status = 'desconectado';
@@ -276,6 +299,7 @@ function aoAtualizarConexao(id, sock, u, lib) {
     if (!jaConectou && e.tentativas >= 5) {
       e.status = 'desconectado';
       e.erro = `Não foi possível falar com o WhatsApp (${motivo}). Verifique a internet e clique em Conectar.`;
+      registrarLog({ origem: 'whatsapp', codigo: 'WA_SEM_RESPOSTA', mensagem: `Número #${id}: ${e.erro}`, contexto: { numero: id, tentativas: e.tentativas }, agrupar: id });
       return;
     }
     const espera = codigo === motivos.restartRequired ? 0 : Math.min(60, 2 ** Math.min(e.tentativas, 6)) * 1000;

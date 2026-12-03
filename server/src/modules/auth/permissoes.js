@@ -18,6 +18,7 @@ export const PERMISSOES = [
   { chave: 'ia', grupo: 'telas', padrao: true },
   { chave: 'agente', grupo: 'telas', padrao: true },
   { chave: 'estatisticas', grupo: 'telas', padrao: true },
+  { chave: 'logs', grupo: 'telas', padrao: false },
   // funções
   { chave: 'leads_editar', grupo: 'funcoes', padrao: true },
   { chave: 'leads_excluir', grupo: 'funcoes', padrao: false },

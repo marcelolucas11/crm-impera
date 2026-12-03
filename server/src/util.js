@@ -1,5 +1,6 @@
 // Funções utilitárias compartilhadas pelos módulos
 import crypto from 'node:crypto';
+import { logarErroDaRota } from './logs.js';
 
 export class ErroHttp extends Error {
   constructor(status, mensagem) {
@@ -78,7 +79,7 @@ export function criarRota(modulo, conhecidos = [], { mensagemSimples = true, sta
       const conhecido = err instanceof ErroHttp || conhecidos.some((C) => err instanceof C);
       const simples = !conhecido && err?.constructor === Error && !err.code;
       const status = conhecido ? Number(err.status) || 400 : simples ? statusSimples : 500;
-      if (status >= 500) console.error(`[${modulo}]`, err);
+      if (status >= 500) logarErroDaRota(err, req, res, { status, modulo });
       if (res.headersSent) return;
       const mostrar = conhecido || (simples && mensagemSimples);
       res.status(status).json({ erro: mostrar && err?.message ? err.message : 'Erro interno' });

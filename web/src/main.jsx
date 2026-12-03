@@ -19,9 +19,12 @@ import App from './App.jsx';
 import { IdiomaProvider } from './i18n/index.jsx';
 import LiquidGlassFx from './components/LiquidGlassFx.jsx';
 import { registrarServiceWorker } from './pwa.js';
+import { instalarCapturaNavegador } from './erros.js';
 
 // App instalado (PWA): service worker das notificações e da página sem internet
 registrarServiceWorker();
+// Travamentos da tela e erros sem resposta do CRM vão para Equipe e integrações → Logs
+instalarCapturaNavegador();
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

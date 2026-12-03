@@ -18,5 +18,7 @@ import agente from './agente/index.js';
 import instagram from './instagram/index.js';
 import reunioes from './reunioes/index.js';
 import notificacoes from './notificacoes/index.js';
+import logs from './logs/index.js';
 
-export const modulos = [auth, users, stages, leads, followup, yayforms, calendly, whatsapp, instagram, disparos, estatisticas, ia, organizador, agente, reunioes, notificacoes, sistema];
+// logs vem primeiro: ao ligar, ele registra como terminou a execução anterior antes dos outros módulos começarem
+export const modulos = [logs, auth, users, stages, leads, followup, yayforms, calendly, whatsapp, instagram, disparos, estatisticas, ia, organizador, agente, reunioes, notificacoes, sistema];

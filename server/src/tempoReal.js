@@ -17,6 +17,7 @@ const PERMISSAO_DO_TIPO = {
   presenca: 'whatsapp',
   importacao: 'whatsapp',
   instagram: ['instagram', 'instagram_desempenho', 'instagram_comentarios'],
+  logs: 'logs',
 };
 
 export function abrirCanal(req, res) {
