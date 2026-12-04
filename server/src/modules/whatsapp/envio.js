@@ -194,10 +194,14 @@ async function prepararArquivo(arquivo, legenda) {
 
 const PREVIAS = { imagem: '📷 Foto', video: '🎥 Vídeo', documento: '📄', audio: '🎤 Mensagem de voz', figurinha: '🙂 Figurinha' };
 
-// Grava no banco a mensagem que está saindo (aparece na tela com o reloginho) e devolve o id
-// automatico = envio da fila de disparos: não marca como lidas as mensagens que o contato mandou (a equipe ainda precisa ver)
+// Grava no banco a mensagem que está saindo (aparece na tela com o reloginho) e devolve o id.
+// Visto só ao responder: abrir a conversa não marca como lida; quando a equipe envia, as mensagens recebidas DESTE
+// WhatsApp na conversa viram lidas e o contato recebe o ✓✓ azul por este número (os números são separados: o outro
+// número continua com as dele não lidas).
+// automatico = envio da fila de disparos, IA, lembretes: não marca como lidas (a equipe ainda precisa ver)
 function gravarSaindo({ numeroId, leadId, jid, waId, userId, horario, tipo, previa, legenda, midia, citada, extra, grupo, automatico = false }) {
   let linhaId;
+  let lidas = [];
   tx(() => {
     if (!grupo) {
       run(
@@ -234,12 +238,18 @@ function gravarSaindo({ numeroId, leadId, jid, waId, userId, horario, tipo, prev
          WHERE id = ?`,
         [horario, horario, horario, horario, leadId]
       );
-      if (!automatico) run('UPDATE wa_messages SET read_at = ? WHERE lead_id = ? AND from_me = 0 AND read_at IS NULL', [horario, leadId]);
-    } else if (!automatico) {
-      run('UPDATE wa_messages SET read_at = ? WHERE chat_jid = ? AND from_me = 0 AND read_at IS NULL', [horario, jid]);
     }
-    if (!automatico) run('UPDATE wa_chats SET marked_unread = 0 WHERE jid = ?', [jid]);
+    if (!automatico) {
+      lidas = all(
+        `SELECT id, wa_id, chat_jid, instance_id, participant_jid FROM wa_messages
+          WHERE ${leadId ? 'lead_id = ?' : 'chat_jid = ?'} AND (instance_id = ? OR instance_id IS NULL) AND from_me = 0 AND read_at IS NULL`,
+        [leadId || jid, numeroId]
+      );
+      if (lidas.length) run(`UPDATE wa_messages SET read_at = ? WHERE id IN (${lidas.map(() => '?').join(',')})`, [horario, ...lidas.map((l) => l.id)]);
+      run('UPDATE wa_chats SET marked_unread = 0 WHERE jid = ?', [jid]);
+    }
   });
+  confirmarLeitura(lidas);
   return linhaId;
 }
 
@@ -582,7 +592,8 @@ export function informacoes(linhaId) {
 
 // ---------------------------------------------------------------- conversa
 
-// Abrir a conversa no CRM: avisa o WhatsApp que as mensagens foram lidas (✓✓ azul para o contato)
+// Respondeu a conversa no CRM (ou "Marcar como lida"): avisa o WhatsApp que as mensagens foram lidas (✓✓ azul para o
+// contato). Só abrir a conversa não chama isto.
 export function confirmarLeitura(linhas) {
   if (!config.whatsapp.confirmarLeitura || !linhas?.length) return;
   const porNumero = new Map();

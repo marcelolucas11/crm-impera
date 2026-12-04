@@ -285,8 +285,10 @@ function mapearMensagem(m) {
  * Mensagens de uma conversa.
  *  antes: id da mensagem mais antiga já carregada (página anterior)
  *  aPartirDe: id de uma mensagem — devolve dela (com 20 antes) até a mais nova (para pular até um resultado de busca)
+ *  marcarLidas: abrir a conversa NÃO marca como lida (nem manda o ✓✓ azul): a equipe lê, ouve áudios e abre documentos
+ *    sem dar o visto. Vira lida quando alguém envia mensagem na conversa (whatsapp/index.js) ou em "Marcar como lida".
  */
-export function mensagensDaConversa(chave, { antes = null, aPartirDe = null, marcarLidas = true, numero = null } = {}) {
+export function mensagensDaConversa(chave, { antes = null, aPartirDe = null, marcarLidas = false, numero = null } = {}) {
   const c = interpretarChave(chave);
   const { where, params } = filtroMensagens(c, numero);
   const corte = idValido(antes);
@@ -327,7 +329,6 @@ export function mensagensDaConversa(chave, { antes = null, aPartirDe = null, mar
   }
   const mensagens = linhas.map(mapearMensagem);
 
-  // Abrir a conversa marca como lidas (no CRM e, se configurado, no WhatsApp)
   if (!corte && !ancora && marcarLidas) marcarConversaLida(chave, numero);
 
   const ultimo = mensagens.at(-1);

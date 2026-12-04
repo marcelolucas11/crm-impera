@@ -1656,7 +1656,7 @@ export default {
 
   // ---------- WhatsApp → Kanban de grupos ----------
   'whatsapp.grupos.botao': 'Grupos',
-  'whatsapp.grupos.botaoDica': 'Kanban de grupos: organizar os grupos de clientes em colunas, com tags e comentários',
+  'whatsapp.grupos.botaoDica': 'Kanban de grupos: organizar os grupos de clientes em colunas, com a conversa, tags e comentários',
   'whatsapp.grupos.titulo': 'Kanban de grupos',
   'whatsapp.grupos.voltar': 'Conversas',
   'whatsapp.grupos.total': '{n} grupo(s)',
@@ -1726,9 +1726,20 @@ export default {
   'whatsapp.grupos.mostrarNoKanban': 'Mostrar no kanban de novo',
   'whatsapp.grupos.ocultarDica': 'Para grupos que não são de clientes. Nada muda no WhatsApp; volta pelo botão "ocultos" no topo.',
   'whatsapp.grupos.tagsTitulo': 'Tags dos grupos',
-  'whatsapp.grupos.tagsExplica': 'Crie tags com nome e cor para marcar os grupos (ex.: VIP, Renovação, Atrasado). Clique na cor para trocar; o nome muda ao sair do campo.',
+  'whatsapp.grupos.tagsExplica': 'Suas tags: só você vê (cada usuário cria as dele). Crie com nome e cor para marcar os grupos (ex.: VIP, Renovação, Atrasado). Clique na cor para trocar; o nome muda ao sair do campo.',
   'whatsapp.grupos.emNGrupos': 'em {n} grupo(s)',
   'whatsapp.grupos.apagarTagConfirmar': 'Apagar a tag "{nome}"? Ela sai dos {n} grupo(s) que a usam.',
+  'whatsapp.grupos.soSeu': 'Só seu',
+  'whatsapp.grupos.soSeuDica': 'Este kanban é só seu: colunas, tags, a ordem dos grupos e os ocultos são do seu usuário (cada pessoa organiza do seu jeito). Os comentários são da equipe: todos veem.',
+  'whatsapp.grupos.numeroDica': 'Com qual WhatsApp atuar: as não lidas dos cartões e as respostas na conversa do grupo são deste número',
+  'whatsapp.grupos.ficha': 'Ficha do grupo',
+  'whatsapp.grupos.mostrarFicha': 'Mostrar a ficha do grupo (coluna, tags e comentários)',
+  'whatsapp.grupos.recolherFicha': 'Recolher a ficha',
+  'whatsapp.grupos.telaCheia': 'Abrir na tela de conversas',
+  'whatsapp.grupos.respondendoPor': 'Respondendo pelo {nome}',
+  'whatsapp.grupos.responderPor': 'Responder por qual WhatsApp',
+  'whatsapp.grupos.vistoCurto': 'ler não dá o visto',
+  'whatsapp.grupos.vistoDica': 'Ler a conversa, ouvir áudios e abrir documentos não dá o visto: o grupo só fica como lido quando você envia uma mensagem.',
 
   // ---------- WhatsApp: números separados e apagar do CRM ----------
   'whatsapp.numeros.titulo': 'Com qual WhatsApp atuar (cada um tem as suas conversas)',

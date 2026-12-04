@@ -1,20 +1,40 @@
-// Kanban de grupos (WhatsApp → botão "Grupos"): organiza os grupos de clientes em colunas criadas pela equipe.
-// Todo grupo do WhatsApp entra sozinho em "Novos grupos"; arrastar leva para uma coluna (e na ordem que quiser).
-// Clicar no cartão abre a ficha do grupo: coluna, tags coloridas (criadas aqui, com nome e cor) e comentários que
-// todos da equipe veem, além do botão para abrir a conversa do grupo.
+// Kanban de grupos (WhatsApp → botão "Grupos"): organiza os grupos de clientes em colunas.
+// Cada usuário tem o SEU kanban: colunas, tags, a ordem dos grupos e os ocultos são dele (servidor: migração 028).
+// Os comentários são da equipe (todos veem). Todo grupo do WhatsApp entra sozinho em "Novos grupos"; arrastar leva
+// para uma coluna (e na ordem que quiser).
+// Clicar no cartão abre o painel do grupo: a conversa do grupo (ler e responder sem sair do kanban) e, ao lado, a
+// ficha com coluna, tags e comentários. Ler não dá o visto: o grupo só fica como lido quando alguém envia mensagem.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, SquareKanban, Search, Plus, MoreHorizontal, Pencil, Trash2, ChevronLeft, ChevronRight, MessageSquare, X,
-  EyeOff, Eye, Tags, MessageCircle, Check, Send,
+  EyeOff, Eye, Tags, Check, Send, ExternalLink, PanelRightOpen, PanelRightClose, UserRound,
 } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
 import { useEvento, itensDoAviso } from '../../tempoReal.js';
 import { tempoDesde, dataHora } from '../../utils.js';
+import { pode } from '../../permissoes.js';
 import Avatar from '../Avatar.jsx';
 import Modal from '../Modal.jsx';
+import Conversa from '../Conversa.jsx';
 import { FotoUsuario } from '../FotoUsuario.jsx';
+import { ChipWhatsApp } from '../SeletoresRapidos.jsx';
 import './grupos.css';
+
+const ler = (k, padrao) => { try { return localStorage.getItem(k) ?? padrao; } catch { return padrao; } };
+const gravar = (k, v) => { try { localStorage.setItem(k, v); } catch { /* sem armazenamento */ } };
+
+// Os WhatsApps são separados: cada número guarda a sua cópia das mensagens do grupo. As não lidas do cartão são as do
+// WhatsApp escolhido no topo; se o grupo não está nesse número, as do número em que ele está.
+function numerosDoCard(card) {
+  return Object.entries(card.numeros || {}).sort((a, b) => String(b[1].ultima_em || '').localeCompare(String(a[1].ultima_em || ''))).map(([id]) => id);
+}
+function naoLidasDoCard(card, numero) {
+  const porNumero = card.numeros || {};
+  if (numero && porNumero[numero]) return porNumero[numero].nao_lidas || 0;
+  const valores = Object.values(porNumero);
+  return valores.length ? Math.max(...valores.map((n) => n.nao_lidas || 0)) : card.nao_lidas || 0;
+}
 
 export const CORES = ['#d7b870', '#e5634b', '#e0a050', '#4fbf73', '#2bb48a', '#3987e5', '#7fb2ff', '#b07cf0', '#ff6b8b', '#9a9aa3'];
 const NOVOS = 'novos'; // coluna fixa "Novos grupos" (coluna_id = null no servidor)
@@ -58,10 +78,11 @@ function textoUltima(u, t) {
   return `${u.minha ? t('whatsapp.grupos.voce') : u.autor || ''}${u.minha || u.autor ? ': ' : ''}${corpo}`;
 }
 
-function Cartao({ card, tagsPorId, onAbrir, onArrastar, onSobre, marcaAntes, t }) {
+function Cartao({ card, tagsPorId, naoLidas, aberto, onAbrir, onArrastar, onSobre, marcaAntes, t }) {
   return (
     <article
-      className={`cartao gk-cartao ${card.oculto ? 'gk-oculto' : ''} ${marcaAntes ? 'gk-antes' : ''}`}
+      className={`cartao gk-cartao ${card.oculto ? 'gk-oculto' : ''} ${marcaAntes ? 'gk-antes' : ''} ${aberto ? 'gk-aberto' : ''}`}
+      aria-current={aberto || undefined}
       draggable
       onDragStart={(e) => { e.dataTransfer.setData('text/plain', card.jid); e.dataTransfer.effectAllowed = 'move'; onArrastar(card.jid); }}
       onDragEnd={() => onArrastar(null)}
@@ -73,7 +94,7 @@ function Cartao({ card, tagsPorId, onAbrir, onArrastar, onSobre, marcaAntes, t }
       <div className="gk-cartao-topo">
         <Avatar chave={card.chave} nome={card.nome} tamanho={34} grupo />
         <b className="gk-cartao-nome">{card.nome}</b>
-        {card.nao_lidas > 0 && <span className="gk-nao-lidas" title={t('whatsapp.grupos.naoLidas', { n: card.nao_lidas })}>{card.nao_lidas}</span>}
+        {naoLidas > 0 && <span className="gk-nao-lidas" title={t('whatsapp.grupos.naoLidas', { n: naoLidas })}>{naoLidas}</span>}
       </div>
       {card.tags.length > 0 && (
         <div className="gk-tags">{card.tags.map((id) => <ChipTag key={id} tag={tagsPorId.get(id)} t={t} />)}</div>
@@ -265,29 +286,16 @@ function SeletorTags({ card, tags, aoMudar, aoCriar, t }) {
   );
 }
 
-function FichaGrupo({ card, colunas, tags, tagsPorId, user, versaoComentarios, onFechar, onMover, onTags, onCriarTag, onOcultar, onAbrirConversa, aoErro, t }) {
-  useEffect(() => {
-    const esc = (e) => { if (e.key === 'Escape' && !document.querySelector('.gk-menu, .fundo-modal')) onFechar(); };
-    window.addEventListener('keydown', esc);
-    return () => window.removeEventListener('keydown', esc);
-  }, [onFechar]);
+function FichaGrupo({ card, colunas, tags, tagsPorId, user, versaoComentarios, onRecolher, onMover, onTags, onCriarTag, onOcultar, aoErro, t }) {
   return (
     <aside className="gk-ficha" aria-label={t('whatsapp.grupos.fichaDe', { nome: card.nome })}>
       <header className="gk-ficha-topo">
-        <Avatar chave={card.chave} nome={card.nome} tamanho={52} grupo />
-        <div className="gk-ficha-nome">
-          <b>{card.nome}</b>
-          <small>{card.ultima_em ? t('whatsapp.grupos.ultimaMensagem', { quando: tempoDesde(card.ultima_em) }) : t('whatsapp.grupos.semMensagens')}
-            {card.nao_lidas > 0 ? ` · ${t('whatsapp.grupos.naoLidas', { n: card.nao_lidas })}` : ''}</small>
-        </div>
-        <button type="button" className="botao-icone" onClick={onFechar} aria-label={t('whatsapp.grupos.fechar')}><X size={18} /></button>
+        <b>{t('whatsapp.grupos.ficha')}</b>
+        <button type="button" className="botao-icone" onClick={onRecolher} aria-label={t('whatsapp.grupos.recolherFicha')} title={t('whatsapp.grupos.recolherFicha')}>
+          <PanelRightClose size={17} />
+        </button>
       </header>
       <div className="gk-ficha-corpo">
-        <button type="button" className="btn btn-whats gk-abrir-conversa" onClick={() => onAbrirConversa({ chave: card.chave, nome: card.nome, grupo: true })}>
-          <MessageCircle size={15} /> {t('whatsapp.grupos.abrirConversa')}
-        </button>
-        {card.ultima && <p className="gk-ficha-ultima">{textoUltima(card.ultima, t)}</p>}
-
         <label className="gk-campo">
           <span>{t('whatsapp.grupos.coluna')}</span>
           <select value={chaveColuna(card.coluna_id)} onChange={(e) => onMover(card.jid, e.target.value === NOVOS ? null : Number(e.target.value))}>
@@ -312,6 +320,86 @@ function FichaGrupo({ card, colunas, tags, tagsPorId, user, versaoComentarios, o
         <small className="gk-dica">{t('whatsapp.grupos.ocultarDica')}</small>
       </div>
     </aside>
+  );
+}
+
+// Conversa do grupo dentro do kanban: lê e responde sem voltar para a tela de conversas.
+// Responde pelo WhatsApp escolhido no topo (se ele está no grupo); com o grupo em mais de um número, dá para trocar aqui.
+function ChatGrupo({ card, user, numeros, numeroTopo, fichaAberta, onFicha, onFechar, onTelaCheia, onEnviado, t }) {
+  const doGrupo = numerosDoCard(card);
+  const [escolhido, setEscolhido] = useState('');
+  useEffect(() => setEscolhido(''), [card.jid]);
+  const numero = (escolhido && doGrupo.includes(escolhido) ? escolhido : '')
+    || (doGrupo.includes(String(numeroTopo)) ? String(numeroTopo) : doGrupo[0] || String(numeroTopo || ''));
+  const nomeNumero = (id) => (numeros || []).find((n) => String(n.id) === String(id))?.name || '';
+  const opcoes = doGrupo.filter((id) => (numeros || []).some((n) => String(n.id) === id));
+
+  return (
+    <section className="gk-chat" aria-label={card.nome}>
+      <header className="gk-chat-topo">
+        <button type="button" className="botao-icone gk-chat-voltar" onClick={onFechar} aria-label={t('whatsapp.grupos.fechar')}><ArrowLeft size={19} /></button>
+        <Avatar chave={card.chave} nome={card.nome} tamanho={38} grupo />
+        <div className="gk-chat-nome">
+          <b title={card.nome}>{card.nome}</b>
+          <small title={t('whatsapp.grupos.vistoDica')}>
+            {/* Com o seletor de número ao lado, o nome do número já aparece nele */}
+            {opcoes.length > 1 ? '' : `${numero ? t('whatsapp.grupos.respondendoPor', { nome: nomeNumero(numero) }) : t('whatsapp.grupos.semMensagens')} · `}
+            <EyeOff size={11} className="gk-icone-visto" /> {t('whatsapp.grupos.vistoCurto')}
+          </small>
+        </div>
+        {opcoes.length > 1 && (
+          <div className="gk-chat-numeros" role="radiogroup" aria-label={t('whatsapp.grupos.responderPor')} title={t('whatsapp.grupos.responderPor')}>
+            {opcoes.map((id) => (
+              <button type="button" key={id} role="radio" aria-checked={id === numero} className={id === numero ? 'ativo' : ''} onClick={() => setEscolhido(id)}>
+                {nomeNumero(id)}
+                {card.numeros?.[id]?.nao_lidas > 0 && <span className="gk-nao-lidas gk-nao-lidas-mini">{card.numeros[id].nao_lidas}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+        <button type="button" className="botao-icone" onClick={() => onTelaCheia(numero)} title={t('whatsapp.grupos.telaCheia')} aria-label={t('whatsapp.grupos.telaCheia')}>
+          <ExternalLink size={18} />
+        </button>
+        <button type="button" className={`botao-icone ${fichaAberta ? 'ativo' : ''}`} onClick={onFicha}
+          title={fichaAberta ? t('whatsapp.grupos.recolherFicha') : t('whatsapp.grupos.mostrarFicha')} aria-label={fichaAberta ? t('whatsapp.grupos.recolherFicha') : t('whatsapp.grupos.mostrarFicha')}>
+          {fichaAberta ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
+        </button>
+        <button type="button" className="botao-icone gk-chat-fechar" onClick={onFechar} aria-label={t('whatsapp.grupos.fechar')} title={t('whatsapp.grupos.fechar')}><X size={18} /></button>
+      </header>
+      <Conversa
+        chave={card.chave}
+        nome={card.nome}
+        cheia
+        numeroPreferido={numero}
+        numeroFixo={numero}
+        podeApagarDoCrm={pode(user, 'whatsapp_apagar')}
+        jids={[card.jid]}
+        onEnviado={onEnviado}
+      />
+    </section>
+  );
+}
+
+// Painel do grupo aberto: conversa + ficha (lado a lado em tela larga; em tela estreita a ficha abre por cima)
+function PainelGrupo({ card, fichaAberta, setFichaAberta, onFechar, ...props }) {
+  const { t } = props;
+  // Esc fecha o painel, mas não quando está digitando ou com algo aberto por cima (menu, emoji, prévia, imagem...)
+  useEffect(() => {
+    const esc = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (e.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (document.querySelector('.gk-menu, .fundo-modal, .menu-mensagem, .menu-conversa, .painel-expressoes, .visualizador, .previa-arquivos, .seletor-emoji-mart, .barra-selecao')) return;
+      onFechar();
+    };
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [onFechar]);
+  return (
+    <div className={`gk-painel ${fichaAberta ? 'com-ficha' : ''}`}>
+      <ChatGrupo card={card} fichaAberta={fichaAberta} onFicha={() => setFichaAberta(!fichaAberta)} onFechar={onFechar}
+        user={props.user} numeros={props.numeros} numeroTopo={props.numeroTopo} onTelaCheia={props.onTelaCheia} onEnviado={props.onEnviado} t={t} />
+      {fichaAberta && <FichaGrupo card={card} onRecolher={() => setFichaAberta(false)} {...props} />}
+    </div>
   );
 }
 
@@ -359,8 +447,16 @@ function GerenciarTags({ tags, uso, onFechar, onMudou, aoErro, t }) {
 
 // ------------------------------------------------------------------ tela
 
-export default function GruposKanban({ user, onVoltar, onAbrirConversa }) {
+/**
+ * numeros / numeroFiltro / aoMudarNumero / porNumero: o WhatsApp em que a pessoa está atuando (o mesmo da tela de
+ * conversas). Vale para as não lidas dos cartões e para o número que responde na conversa do grupo.
+ * onAbrirConversa({ chave, nome, grupo, numero }): abre o grupo na tela de conversas (tela cheia).
+ */
+export default function GruposKanban({ user, onVoltar, onAbrirConversa, numeros = null, numeroFiltro = '', aoMudarNumero, porNumero = null }) {
   const t = useT();
+  // Ficha ao lado da conversa (lembrada neste navegador); em tela estreita começa recolhida
+  const [fichaAberta, setFichaAbertaEstado] = useState(() => ler('gk-ficha', typeof window !== 'undefined' && window.innerWidth < 1100 ? '0' : '1') === '1');
+  const setFichaAberta = (v) => { setFichaAbertaEstado(v); gravar('gk-ficha', v ? '1' : '0'); };
   const [dados, setDados] = useState(null);
   const [erro, setErro] = useState('');
   const [busca, setBusca] = useState('');
@@ -382,8 +478,10 @@ export default function GruposKanban({ user, onVoltar, onAbrirConversa }) {
   const recarregarLogo = (ms) => { clearTimeout(espera.current); espera.current = setTimeout(carregar, ms); };
   useEffect(() => () => clearTimeout(espera.current), []);
   useEvento('grupos', (d) => {
-    recarregarLogo(250);
-    if (itensDoAviso(d).some((x) => x?.comentario && x?.jid === aberto)) setVersaoComentarios((v) => v + 1);
+    const itens = itensDoAviso(d);
+    // Colunas, tags e posições são de cada usuário: mudança de outra pessoa só importa se for comentário (da equipe)
+    if (itens.some((x) => !x?.usuario || x.usuario === user?.id)) recarregarLogo(250);
+    if (itens.some((x) => x?.comentario && x?.jid === aberto)) setVersaoComentarios((v) => v + 1);
   });
   useEvento('whatsapp', (d) => {
     if (d?.historico || itensDoAviso(d).some((x) => String(x?.chat || '').endsWith('@g.us'))) recarregarLogo(1500);
@@ -411,6 +509,7 @@ export default function GruposKanban({ user, onVoltar, onAbrirConversa }) {
     return m;
   }, [dados, visiveis]);
   const cardAberto = dados?.cards.find((c) => c.jid === aberto) || null;
+  const fecharPainel = useCallback(() => setAberto(null), []);
 
   const agir = async (fn, recarregar = true) => {
     try { await fn(); if (recarregar) await carregar(); } catch (e) { setErro(e.message); carregar(); }
@@ -504,8 +603,13 @@ export default function GruposKanban({ user, onVoltar, onAbrirConversa }) {
       <header className="gk-topo">
         <button type="button" className="btn btn-pequeno gk-voltar" onClick={onVoltar}><ArrowLeft size={15} /> {t('whatsapp.grupos.voltar')}</button>
         <h2><SquareKanban size={19} /> {t('whatsapp.grupos.titulo')}</h2>
+        <span className="gk-so-seu" title={t('whatsapp.grupos.soSeuDica')} tabIndex={0}><UserRound size={12} /> {t('whatsapp.grupos.soSeu')}</span>
         {dados && <span className="gk-total">{t('whatsapp.grupos.total', { n: dados.cards.length - ocultos })}</span>}
         <span className="espaco" />
+        {numeros?.length > 0 && (
+          <ChipWhatsApp numeros={numeros} valor={numeroFiltro} semVazio contagens={porNumero} titulo={t('whatsapp.grupos.numeroDica')}
+            aoMudar={(v) => v && v !== numeroFiltro && aoMudarNumero?.(v)} />
+        )}
         <label className="gk-busca">
           <Search size={14} />
           <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder={t('whatsapp.grupos.buscar')} />
@@ -531,7 +635,7 @@ export default function GruposKanban({ user, onVoltar, onAbrirConversa }) {
       )}
       {erro && <div className="erro gk-erro">{erro} <button type="button" onClick={() => setErro('')} aria-label={t('whatsapp.grupos.fechar')}><X size={13} /></button></div>}
 
-      <div className={`gk-corpo ${cardAberto ? 'com-ficha' : ''}`}>
+      <div className={`gk-corpo ${cardAberto ? 'com-painel' : ''}`}>
         {!dados ? <div className="gk-carregando"><div className="carregando" /></div> : (
           <main className="kanban gk-kanban">
             {colunasTela.map((col, idx) => {
@@ -567,6 +671,7 @@ export default function GruposKanban({ user, onVoltar, onAbrirConversa }) {
                   <div className="coluna-cartoes">
                     {lista.map((card) => (
                       <Cartao key={card.jid} card={card} tagsPorId={tagsPorId} t={t}
+                        naoLidas={naoLidasDoCard(card, numeroFiltro)} aberto={card.jid === aberto}
                         marcaAntes={arrastando && arrastando !== card.jid && alvo?.coluna === col.id && alvo?.antesDe === card.jid && !col.fixa}
                         onAbrir={setAberto} onArrastar={(j) => { setArrastando(j); if (!j) setAlvo(null); }}
                         onSobre={(e, c) => sobreCartao(e, c, lista)} />
@@ -590,10 +695,12 @@ export default function GruposKanban({ user, onVoltar, onAbrirConversa }) {
           </main>
         )}
         {cardAberto && (
-          <FichaGrupo card={cardAberto} colunas={dados.colunas} tags={dados.tags} tagsPorId={tagsPorId} user={user} t={t}
-            versaoComentarios={versaoComentarios} onFechar={() => setAberto(null)} aoErro={setErro}
+          <PainelGrupo card={cardAberto} colunas={dados.colunas} tags={dados.tags} tagsPorId={tagsPorId} user={user} t={t}
+            fichaAberta={fichaAberta} setFichaAberta={setFichaAberta}
+            versaoComentarios={versaoComentarios} onFechar={fecharPainel} aoErro={setErro}
             onMover={(jid, colunaId) => mover(jid, colunaId)} onTags={definirTags} onCriarTag={criarTag} onOcultar={ocultar}
-            onAbrirConversa={onAbrirConversa} />
+            numeros={numeros} numeroTopo={numeroFiltro} onEnviado={() => recarregarLogo(400)}
+            onTelaCheia={(numero) => onAbrirConversa({ chave: cardAberto.chave, nome: cardAberto.nome, grupo: true, numero: numero || undefined })} />
         )}
       </div>
 

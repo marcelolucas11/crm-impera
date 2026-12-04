@@ -103,18 +103,45 @@
 .gk-linha-tag input:not([type=color]) { flex: 1; padding: 6px 9px; }
 .gk-linha-tag small { white-space: nowrap; font-size: 11.5px; }
 
-/* Ficha do grupo */
-.gk-ficha {
-  width: 380px; flex: 0 0 380px; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid rgba(255, 255, 255, .08);
+/* Painel do grupo aberto: conversa do grupo + ficha ao lado */
+.gk-painel {
+  flex: 0 0 auto; width: min(640px, 48%); min-width: 0; min-height: 0; display: flex; border-left: 1px solid rgba(255, 255, 255, .08);
   background: rgba(10, 12, 18, .55); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
 }
-.gk-ficha-topo { display: flex; align-items: center; gap: 12px; padding: 14px 14px 12px 16px; border-bottom: 1px solid rgba(255, 255, 255, .07); }
-.gk-ficha-nome { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.gk-ficha-nome b { font-size: 15px; line-height: 1.3; }
-.gk-ficha-nome small { color: var(--suave); font-size: 11.5px; }
+.gk-painel.com-ficha { width: min(1000px, 64%); }
+.gk-chat { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--wa-fundo); }
+.gk-chat-topo {
+  position: relative; z-index: 8; display: flex; align-items: center; gap: 8px; min-height: 58px; padding: 8px 8px 8px 12px;
+  background: var(--wa-barra); color: var(--wa-texto); border-bottom: 1px solid var(--wa-linha);
+}
+.gk-chat-voltar { display: none; }
+.gk-chat-nome { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.gk-chat-nome b { font-size: 15px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gk-chat-nome small { font-size: 12px; color: var(--wa-suave); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gk-icone-visto { vertical-align: -1px; }
+.gk-chat-numeros { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: rgba(0, 0, 0, .25); border: 1px solid var(--borda); flex: none; }
+.gk-chat-numeros button {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 0; border-radius: 8px; background: none; cursor: pointer;
+  color: var(--wa-suave); font: inherit; font-size: 11.5px; white-space: nowrap;
+}
+.gk-chat-numeros button.ativo { background: rgba(224, 190, 108, .16); color: var(--ouro); }
+.gk-nao-lidas-mini { min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px; }
+.gk-chat .conversa { flex: 1; min-height: 0; }
+.gk-chat .lista-virtual [data-testid='virtuoso-item-list'] { padding: 0 4%; }
+.gk-cartao.gk-aberto { box-shadow: 0 0 0 1.5px var(--ouro), var(--vidro-sombra, none); }
+
+/* Ficha do grupo */
+.gk-ficha {
+  width: 340px; flex: 0 0 340px; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid rgba(255, 255, 255, .08);
+  background: rgba(10, 12, 18, .55);
+}
+.gk-ficha-topo { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 58px; padding: 8px 8px 8px 16px; border-bottom: 1px solid rgba(255, 255, 255, .07); }
+.gk-ficha-topo b { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--ouro); }
 .gk-ficha-corpo { flex: 1; overflow-y: auto; padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 14px; }
-.gk-abrir-conversa { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
-.gk-ficha-ultima { margin: -4px 0 0; font-size: 12px; color: var(--suave); line-height: 1.45; word-break: break-word; }
+.gk-so-seu {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; cursor: help;
+  color: var(--suave); border: 1px solid rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .03);
+}
 .gk-campo { display: flex; flex-direction: column; gap: 6px; }
 .gk-campo > span, .gk-comentarios h4 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--ouro); font-weight: 600; margin: 0; }
 .gk-tags-ficha { gap: 6px; }
@@ -136,14 +163,29 @@
 .gk-novo-comentario .btn { align-self: flex-end; display: inline-flex; align-items: center; gap: 5px; }
 .gk-ocultar { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; }
 
-/* Celular e telas estreitas: a ficha cobre o kanban */
-@media (max-width: 1100px) {
-  .gk-ficha { position: absolute; inset: 0 0 0 auto; width: min(400px, 100%); z-index: 20; box-shadow: -20px 0 40px rgba(0, 0, 0, .5); background: rgba(12, 14, 20, .96); }
+/* Telas médias: o painel do grupo cobre o kanban (fica por cima, à direita) */
+@media (max-width: 1400px) {
+  .gk-painel, .gk-painel.com-ficha { position: absolute; inset: 0 0 0 auto; z-index: 20; width: min(1000px, 100%); box-shadow: -20px 0 40px rgba(0, 0, 0, .5); background: rgba(12, 14, 20, .96); }
+  .gk-painel:not(.com-ficha) { width: min(680px, 100%); }
+}
+/* Telas estreitas: a ficha abre por cima da conversa */
+@media (max-width: 900px) {
+  .gk-painel .gk-ficha { position: absolute; inset: 0 0 0 auto; width: min(380px, 100%); z-index: 12; box-shadow: -16px 0 32px rgba(0, 0, 0, .5); background: rgba(12, 14, 20, .98); }
+  .gk-chat-numeros button { padding: 4px 7px; }
 }
 @media (max-width: 720px) {
   .gk-topo { padding: 10px 12px; gap: 8px; }
   .gk-topo h2 { font-size: 16px; }
   .gk-busca { width: 100%; order: 10; }
   .gk-coluna { width: 82vw; flex-basis: 82vw; }
-  .gk-ficha { width: 100%; }
+  .gk-painel, .gk-painel.com-ficha, .gk-painel:not(.com-ficha) { width: 100%; }
+  .gk-painel .gk-ficha { width: 100%; }
+  /* Grupo aberto no celular: a conversa ocupa a tela (o topo do kanban sai do caminho) */
+  .gk-tela:has(.gk-painel) .gk-topo, .gk-tela:has(.gk-painel) .gk-filtro-tags { display: none; }
+  .gk-chat-voltar { display: inline-flex; }
+  .gk-chat-fechar { display: none; }
+  .gk-chat-topo { padding: 6px 4px; gap: 4px; flex-wrap: wrap; }
+  .gk-chat-numeros { order: 10; flex: 1 0 100%; justify-content: center; margin: 2px 4px 2px; }
+  .gk-chat-numeros button { flex: 1; justify-content: center; }
+  .gk-chat .lista-virtual [data-testid='virtuoso-item-list'] { padding: 0 8px; }
 }

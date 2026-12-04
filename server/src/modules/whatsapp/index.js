@@ -6,7 +6,7 @@ import QRCode from 'qrcode';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { all, run, agora } from '../../db.js';
+import { all, run } from '../../db.js';
 import { config } from '../../config.js';
 import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
 import { idValido, texto, ErroHttp } from '../../util.js';
@@ -88,6 +88,7 @@ export default {
         || (/^\/mensagens\/[^/]+$/.test(req.path) && (req.method === 'DELETE' || req.method === 'PATCH'));
       return envia ? precisaEnviar(req, res, next) : next();
     });
+
 
     // ------------------------------------------------------------ números
     r.get('/numeros', async (req, res) => {
@@ -478,8 +479,7 @@ export default {
          ) ORDER BY timestamp ASC, id ASC`,
         [id]
       ).map((m) => ({ ...m, from_me: Boolean(m.from_me) }));
-      // Abrir a conversa marca as mensagens recebidas como lidas
-      run('UPDATE wa_messages SET read_at = ? WHERE lead_id = ? AND from_me = 0 AND read_at IS NULL', [agora(), id]);
+      // Abrir não marca como lida: vira lida quando a equipe responde (envio.js)
       const ultimoNumero = mensagens.length ? mensagens[mensagens.length - 1].instance_id : null;
       res.json({ mensagens, ultimo_numero: ultimoNumero });
     });
