@@ -3,6 +3,7 @@
 //  propor(tipo, dados, ctx)  → valida, monta o resumo e grava como "pendente"
 //  aprovar(id, userId, edicao) → executa (com o que o usuário editou no cartão)
 //  recusar(id) · desfazer(id) (quando dá: mover lead, responsável, nota)
+import { ambienteParaGravar } from '../../ambiente.js';
 import { get, all, run, tx, agora } from '../../db.js';
 import { lerJson } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
@@ -56,7 +57,7 @@ const textoLimpo = (v, max = MAX_TEXTO) => String(v ?? '').replace(/\r\n?/g, '\n
 function numeroParaEnviar(numeroId, chave) {
   const pedido = idValido(numeroId);
   if (pedido) {
-    if (!get('SELECT 1 AS ok FROM wa_instances WHERE id = ?', [pedido])) throw new Error(`Número de WhatsApp ${pedido} não existe`);
+    if (!get('SELECT 1 AS ok FROM wa_instances WHERE id = ? AND num_ok(id)', [pedido])) throw new Error(`Número de WhatsApp ${pedido} não existe neste ambiente`);
     return pedido;
   }
   // O último número usado nesta conversa; senão o primeiro conectado
@@ -64,18 +65,18 @@ function numeroParaEnviar(numeroId, chave) {
     const c = interpretarConversa(chave);
     if (c) {
       const ultimo = c.tipo === 'lead'
-        ? get('SELECT instance_id FROM wa_messages WHERE lead_id = ? AND instance_id IS NOT NULL ORDER BY timestamp DESC LIMIT 1', [c.leadId])
-        : get('SELECT instance_id FROM wa_messages WHERE chat_jid = ? AND instance_id IS NOT NULL ORDER BY timestamp DESC LIMIT 1', [c.jid || '']);
+        ? get('SELECT instance_id FROM wa_messages WHERE lead_id = ? AND instance_id IS NOT NULL AND num_ok(instance_id) ORDER BY timestamp DESC LIMIT 1', [c.leadId])
+        : get('SELECT instance_id FROM wa_messages WHERE chat_jid = ? AND instance_id IS NOT NULL AND num_ok(instance_id) ORDER BY timestamp DESC LIMIT 1', [c.jid || '']);
       if (ultimo?.instance_id) return ultimo.instance_id;
     }
   }
-  const conectado = all('SELECT id FROM wa_instances ORDER BY id').find((n) => socketConectado(n.id));
-  return conectado?.id || get('SELECT id FROM wa_instances ORDER BY id LIMIT 1')?.id || null;
+  const conectado = all('SELECT id FROM wa_instances WHERE num_ok(id) ORDER BY id').find((n) => socketConectado(n.id));
+  return conectado?.id || get('SELECT id FROM wa_instances WHERE num_ok(id) ORDER BY id LIMIT 1')?.id || null;
 }
 
 function destinoDe(dados) {
   if (dados.lead_id) {
-    const lead = get('SELECT id, name, phone FROM leads WHERE id = ?', [idValido(dados.lead_id)]);
+    const lead = get('SELECT id, name, phone FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [idValido(dados.lead_id)]);
     if (!lead) throw new Error(`Lead ${dados.lead_id} não existe`);
     return { chave: `l:${lead.id}`, nome: lead.name || `Lead ${lead.id}`, destino: { leadId: lead.id } };
   }
@@ -94,7 +95,7 @@ function destinoDe(dados) {
   if (dados.telefone) {
     const t = normalizarTelefone(dados.telefone);
     if (!t) throw new Error('Telefone inválido');
-    const lead = get('SELECT id, name FROM leads WHERE phone = ? LIMIT 1', [t]);
+    const lead = get('SELECT id, name FROM leads WHERE phone = ? AND amb_ok(ambiente_id) LIMIT 1', [t]);
     if (lead) return { chave: `l:${lead.id}`, nome: lead.name || `+${t}`, destino: { leadId: lead.id } };
     return { chave: `t:${t}`, nome: `+${t}`, destino: { jid: `${t}@s.whatsapp.net` } };
   }
@@ -103,8 +104,8 @@ function destinoDe(dados) {
 
 function etapaPorIdOuNome(v) {
   const id = idValido(v);
-  const e = id ? get('SELECT id, name, kind FROM stages WHERE id = ?', [id]) : get('SELECT id, name, kind FROM stages WHERE lower(name) = lower(?)', [String(v || '').trim()]);
-  if (!e) throw new Error(`Etapa "${v}" não existe. Etapas: ${all('SELECT id, name FROM stages ORDER BY position').map((s) => `${s.id}=${s.name}`).join(', ')}`);
+  const e = id ? get('SELECT id, name, kind FROM stages WHERE id = ? AND amb_ok(ambiente_id)', [id]) : get('SELECT id, name, kind FROM stages WHERE lower(name) = lower(?) AND amb_ok(ambiente_id)', [String(v || '').trim()]);
+  if (!e) throw new Error(`Etapa "${v}" não existe. Etapas: ${all('SELECT id, name FROM stages WHERE amb_ok(ambiente_id) ORDER BY position').map((s) => `${s.id}=${s.name}`).join(', ')}`);
   return e;
 }
 
@@ -114,7 +115,7 @@ function leadsDe(ids) {
   const linhas = [];
   for (let i = 0; i < lista.length; i += 500) {
     const pedaco = lista.slice(i, i + 500);
-    linhas.push(...all(`SELECT id, name, phone FROM leads WHERE id IN (${pedaco.map(() => '?').join(',')})`, pedaco));
+    linhas.push(...all(`SELECT id, name, phone FROM leads WHERE id IN (${pedaco.map(() => '?').join(',')}) AND amb_ok(ambiente_id)`, pedaco));
   }
   return linhas;
 }
@@ -139,14 +140,14 @@ const VALIDAR = {
     };
   },
   mover_lead(d) {
-    const lead = get('SELECT l.id, l.name, l.stage_id, s.name AS etapa FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [idValido(d.lead_id)]);
+    const lead = get('SELECT l.id, l.name, l.stage_id, s.name AS etapa FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ? AND amb_ok(l.ambiente_id)', [idValido(d.lead_id)]);
     if (!lead) throw new Error(`Lead ${d.lead_id} não existe`);
     const etapa = etapaPorIdOuNome(d.etapa_id ?? d.etapa);
     if (etapa.id === lead.stage_id) throw new Error(`${lead.name || 'O lead'} já está em "${etapa.name}"`);
     return { dados: { lead_id: lead.id, etapa_id: etapa.id, motivo: textoLimpo(d.motivo, 500) }, resumo: `Mover ${lead.name || `lead ${lead.id}`}: "${lead.etapa}" → "${etapa.name}"` };
   },
   atualizar_lead(d) {
-    const lead = get('SELECT id, name FROM leads WHERE id = ?', [idValido(d.lead_id)]);
+    const lead = get('SELECT id, name FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [idValido(d.lead_id)]);
     if (!lead) throw new Error(`Lead ${d.lead_id} não existe`);
     const partes = [];
     const dados = { lead_id: lead.id };
@@ -184,7 +185,7 @@ const VALIDAR = {
     const nome = textoLimpo(d.nome, 120) || `Disparo da assistente ${new Date().toLocaleDateString('pt-BR')}`;
     const blocos = validarBlocos(blocosDeTexto(d.blocos), { exigirConteudo: true });
     const listas = (Array.isArray(d.lista_ids) ? d.lista_ids : []).map(idValido).filter(Boolean)
-      .filter((id) => get('SELECT 1 AS ok FROM disparo_listas WHERE id = ?', [id]));
+      .filter((id) => get('SELECT 1 AS ok FROM disparo_listas WHERE id = ? AND amb_ok(ambiente_id)', [id]));
     const leads = Array.isArray(d.contatos) && !d.lead_ids
       ? d.contatos.map((c) => ({ phone: c.telefone, id: c.lead_id, name: c.nome })).filter((l) => l.phone)
       : leadsDe(d.lead_ids).filter((l) => l.phone);
@@ -234,13 +235,13 @@ const EXECUTAR = {
     return { mensagem_id: r.id, conversa: alvo.chave };
   },
   mover_lead(d, userId) {
-    const antes = get('SELECT stage_id FROM leads WHERE id = ?', [d.lead_id]);
+    const antes = get('SELECT stage_id FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [d.lead_id]);
     if (!antes) throw new ErroHttp(404, 'O lead não existe mais');
     tx(() => alterarLeadsEmMassa([d.lead_id], { stage_id: d.etapa_id }, userId));
     return { etapa_anterior_id: antes.stage_id };
   },
   atualizar_lead(d, userId) {
-    const antes = get('SELECT owner_id, notes FROM leads WHERE id = ?', [d.lead_id]);
+    const antes = get('SELECT owner_id, notes FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [d.lead_id]);
     if (!antes) throw new ErroHttp(404, 'O lead não existe mais');
     tx(() => {
       if (d.responsavel_id) alterarLeadsEmMassa([d.lead_id], { owner_id: d.responsavel_id }, userId);
@@ -262,8 +263,8 @@ const EXECUTAR = {
   criar_disparo(d, userId) {
     const config = { ...d.config, rascunho: { listas: d.lista_ids || [], contatos: d.contatos || [] } };
     const id = Number(run(
-      "INSERT INTO disparo_campanhas (nome, tipo, status, numero_id, blocos, config, criado_por) VALUES (?, 'campanha', 'rascunho', ?, ?, ?, ?)",
-      [d.nome, d.numero_id || null, JSON.stringify(d.blocos), JSON.stringify(config), userId]
+      "INSERT INTO disparo_campanhas (nome, tipo, status, numero_id, blocos, config, criado_por, ambiente_id) VALUES (?, 'campanha', 'rascunho', ?, ?, ?, ?, ?)",
+      [d.nome, d.numero_id || null, JSON.stringify(d.blocos), JSON.stringify(config), userId, ambienteParaGravar()]
     ).lastInsertRowid);
     emitir('disparos', { rascunhos: true });
     return { rascunho_id: id };

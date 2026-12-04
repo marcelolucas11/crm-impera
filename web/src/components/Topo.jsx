@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FotoUsuario } from './FotoUsuario.jsx';
 import logo from '../assets/logo-impera.png';
-import { Users, UserRound, LogOut, Radio, SquareKanban, MessageCircle, Camera, Send, Bot, ChartColumn, BellRing, Download, ScrollText } from 'lucide-react';
+import { Users, UserRound, LogOut, Radio, SquareKanban, MessageCircle, Camera, Send, Bot, ChartColumn, BellRing, Download, ScrollText, Building2 } from 'lucide-react';
 import { useInstalacao } from '../pwa.js';
 import { SeloModoLive } from './ModoLive.jsx';
 import { useModoLive, alternarModoLive } from '../modoLive.js';
@@ -10,11 +10,12 @@ import { api } from '../api.js';
 import { useEvento, useAtualizacaoPeriodica } from '../tempoReal.js';
 import { ORDEM_TELAS, podeVer, pode } from '../permissoes.js';
 import SeletorIdioma from './SeletorIdioma.jsx';
+import SeletorAmbiente from './ambientes/SeletorAmbiente.jsx';
 
 // Ícones das abas (aparecem na barra de baixo do celular)
 const ICONES = { kanban: SquareKanban, whatsapp: MessageCircle, instagram: Camera, disparos: Send, ia: Bot, estatisticas: ChartColumn };
 
-export default function Topo({ user, pagina, setPagina, resumo, sair }) {
+export default function Topo({ user, ambiente, pagina, setPagina, resumo, sair }) {
   const [menu, setMenu] = useState(false);
   const { ativo: live } = useModoLive();
   const [instagram, setInstagram] = useState(null);
@@ -71,6 +72,7 @@ export default function Topo({ user, pagina, setPagina, resumo, sair }) {
         ))}
       </nav>
 
+      <SeletorAmbiente ambiente={ambiente} />
       <SeloModoLive />
       <div className="usuario">
         <button className={`avatar ${user.foto ? 'avatar-com-foto' : ''}`} onClick={() => setMenu(!menu)} title={user.name}>
@@ -78,11 +80,16 @@ export default function Topo({ user, pagina, setPagina, resumo, sair }) {
         </button>
         {menu && (
           <div className="menu menu-conta" onMouseLeave={() => setMenu(false)}>
-            <div className="menu-nome">{user.name}<small>{user.email}</small></div>
+            <div className="menu-nome">{user.name}<small>{user.email}</small>{user.cargo && <small>{t(`ambientes.cargo.${user.cargo}`)}</small>}</div>
             {/* Foto e senha ficam na aba Equipe e integrações (seção "Minha conta"); quem não é admin vê só essa seção */}
-            <button onClick={() => { setMenu(false); setPagina('equipe'); }}>
-              {user.role === 'admin' ? <><Users size={15} /> {t('topo.equipe')}</> : <><UserRound size={15} /> {t('topo.minhaConta')}</>}
+            <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'geral'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'geral' })); }}>
+              {user.role === 'admin' || pode(user, 'configurar') ? <><Users size={15} /> {t('topo.equipe')}</> : <><UserRound size={15} /> {t('topo.minhaConta')}</>}
             </button>
+            {(user.role === 'admin' || user.cargo === 'gerente') && (
+              <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'admin'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'admin' })); }}>
+                <Building2 size={15} /> {t('ambientes.admin.titulo')}
+              </button>
+            )}
             <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'notificacoes'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'notificacoes' })); }}>
               <BellRing size={15} /> {t('topo.notificacoes')}
             </button>

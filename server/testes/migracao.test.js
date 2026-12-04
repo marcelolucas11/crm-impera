@@ -15,8 +15,14 @@ test('banco da versão 0.5: as migrações novas rodam sem perder nada', async (
   console.log = () => {};
   const { MIGRACOES } = await import('./ajuda.js');
   try { aplicarMigracoes(MIGRACOES); } finally { console.log = log; }
-  // Nenhuma tabela perde linhas (a 014 acrescenta a etapa "Aguardando proposta" e a 021 a etapa "No-show")
-  for (const [t, n] of Object.entries(antes)) assert.equal(contar(t), t === 'stages' ? n + 2 : n, `tabela ${t} perdeu linhas`);
+  // Nenhuma tabela perde linhas (a 014 acrescenta a etapa "Aguardando proposta", a 021 a etapa "No-show" e a 029 o
+  // estado "ambientes")
+  const ganho = { stages: 2, integration_state: 1 };
+  for (const [t, n] of Object.entries(antes)) assert.equal(contar(t), n + (ganho[t] || 0), `tabela ${t} perdeu linhas`);
+  // 029: um ambiente por pessoa; o principal fica com tudo; o número fica com o principal (sem a Alice: nome não bate)
+  assert.equal(contar('ambientes'), 1);
+  assert.equal(db.get('SELECT count(*) n FROM leads WHERE ambiente_id IS NULL').n, 0);
+  assert.equal(db.get('SELECT ambiente_id FROM wa_instances WHERE id = 1').ambiente_id, 1);
   assert.ok(db.get("SELECT 1 AS ok FROM stages WHERE name = 'No-show' AND role = 'no_show'"));
   assert.ok(db.get("SELECT 1 AS ok FROM stages WHERE name = 'Aguardando proposta' AND role = 'aguardando_proposta'"));
   assert.ok(db.get("SELECT 1 AS ok FROM schema_migrations WHERE name = '006_whatsapp_web.sql'"));

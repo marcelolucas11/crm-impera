@@ -11,13 +11,17 @@ import { config } from '../../config.js';
 import { all } from '../../db.js';
 
 // Tabelas e colunas que a Alice nunca lê
-export const PROIBIDAS = ['integration_state', 'sessions', 'password_hash', 'sess', 'schema_migrations', 'ig_credenciais', 'ig_envios_publicos'];
+export const PROIBIDAS = ['integration_state', 'sessions', 'password_hash', 'sess', 'schema_migrations', 'ig_credenciais', 'ig_envios_publicos',
+  'ambiente_acessos', 'ambiente_numeros', 'ambiente_ig_perfis', 'ambiente_auditoria'];
 const PROIBIDAS_SET = new Set(PROIBIDAS);
 // Tabelas da assistente de cada usuário (conversas, memória, ações): são particulares de cada pessoa
-const PREFIXOS_PROIBIDOS = ['agente_'];
+const PREFIXOS_PROIBIDOS = ['agente_', '_ambientes_'];
 const COLUNAS_RETIRADAS = new Set(['password_hash', 'raw', 'thumb', 'sess']);
+// "main" e "temp": a consulta roda com as tabelas filtradas pelo ambiente (visões temporárias com o mesmo nome);
+// "main.leads" passaria por cima do filtro, por isso esses nomes não podem aparecer
 const PALAVRAS_PROIBIDAS = new Set(['pragma', 'attach', 'detach', 'load_extension', 'readfile', 'writefile', 'fts3_tokenizer', 'vacuum',
-  'insert', 'update', 'delete', 'drop', 'create', 'alter', 'reindex', 'analyze', 'edit', 'zipfile', 'sqlar', 'sqlite_dbpage']);
+  'insert', 'update', 'delete', 'drop', 'create', 'alter', 'reindex', 'analyze', 'edit', 'zipfile', 'sqlar', 'sqlite_dbpage',
+  'main', 'temp', 'sqlite_temp_master', 'sqlite_temp_schema']);
 export const MAX_LINHAS = 200;
 const MAX_CELULA = 1500;
 const TEMPO_MS = 8000;
@@ -105,7 +109,8 @@ export function validarConsulta(sql) {
 
 const PROCESSO = fileURLToPath(new URL('./consulta-processo.js', import.meta.url));
 
-export function consultar(sql, { arquivo = config.dbFile, max = MAX_LINHAS, tempoMs = TEMPO_MS } = {}) {
+// ambiente: { id, principal, numeros: [ids], perfis: [ids] } — só os dados desse ambiente aparecem (null = tudo)
+export function consultar(sql, { arquivo = config.dbFile, max = MAX_LINHAS, tempoMs = TEMPO_MS, ambiente = null } = {}) {
   let limpo;
   try { limpo = validarConsulta(sql); } catch (e) { return Promise.resolve({ erro: e.message }); }
   return new Promise((resolve) => {
@@ -122,7 +127,7 @@ export function consultar(sql, { arquivo = config.dbFile, max = MAX_LINHAS, temp
     });
     p.once('error', (e) => fim({ erro: e.message }));
     p.once('exit', (codigo) => fim({ erro: `A consulta parou (código ${codigo})` }));
-    p.send({ arquivo, sql: limpo, max });
+    p.send({ arquivo, sql: limpo, max, ambiente });
   });
 }
 

@@ -199,6 +199,8 @@ export default function NotificacoesApp({ user }) {
 
       {admin && cfg?.lembretes && <LembretesEquipe cfg={cfg} aoAtualizar={setCfg} />}
 
+      <AvisosDeOutrosAmbientes t={t} />
+
       <section className="cartao-secao">
         <h2><Send size={17} /> {t('notif.teste.titulo')}</h2>
         <p className="suave pequeno">{t('notif.teste.explica')}</p>
@@ -305,5 +307,34 @@ export default function NotificacoesApp({ user }) {
         </section>
       )}
     </div>
+  );
+}
+
+// ADM e gerente: além dos avisos do próprio ambiente, escolhem de quais outros ambientes querem receber
+function AvisosDeOutrosAmbientes({ t }) {
+  const [dados, setDados] = useState(null);
+  const [erro, setErro] = useState('');
+  useEffect(() => { api('/notificacoes/ambientes').then(setDados).catch(() => setDados(null)); }, []);
+  if (!dados?.pode || !dados.ambientes.length) return null;
+  const alternar = async (id, ligado) => {
+    const lista = dados.ambientes.map((a) => (a.id === id ? { ...a, ligado } : a));
+    setDados({ ...dados, ambientes: lista });
+    setErro('');
+    try {
+      await api('/notificacoes/ambientes', { method: 'PUT', body: { ambientes: lista.filter((a) => a.ligado).map((a) => a.id) } });
+    } catch (e) { setErro(e.message); }
+  };
+  return (
+    <section className="cartao-secao">
+      <h2><BellRing size={17} /> {t('ambientes.notif.titulo')}</h2>
+      <p className="suave pequeno">{t('ambientes.notif.explica')}</p>
+      {erro && <div className="erro">{erro}</div>}
+      {dados.ambientes.map((a) => (
+        <label key={a.id} className="notif-interruptor">
+          <input type="checkbox" checked={a.ligado} onChange={(e) => alternar(a.id, e.target.checked)} />
+          <span>{t('ambientes.notif.de', { nome: a.nome })}</span>
+        </label>
+      ))}
+    </section>
   );
 }

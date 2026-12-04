@@ -257,7 +257,7 @@ export async function conferirAcessos() {
       ]);
     }
   }
-  for (const p of all('SELECT * FROM ig_perfis WHERE ativo = 1')) {
+  for (const p of all('SELECT * FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)')) {
     if (!lerCredencial(`pagina:${p.page_id}`)) continue;
     try {
       await chamar(p.page_id, { token: tokenDoPerfil(p), params: { fields: 'id' } });

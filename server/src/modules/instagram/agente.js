@@ -24,8 +24,8 @@ const PERIODO = {
 function perfilPorTexto(texto) {
   const t = String(texto || '').replace(/^@/, '').trim().toLowerCase();
   if (!t) return null;
-  const p = get('SELECT id, username FROM ig_perfis WHERE lower(username) = ? OR CAST(id AS TEXT) = ?', [t, t]);
-  if (!p) throw new Error(`Perfil "${texto}" não está conectado. Perfis: ${all('SELECT username FROM ig_perfis WHERE ativo = 1').map((x) => `@${x.username}`).join(', ') || 'nenhum'}`);
+  const p = get('SELECT id, username FROM ig_perfis WHERE (lower(username) = ? OR CAST(id AS TEXT) = ?) AND perfil_ok(id)', [t, t]);
+  if (!p) throw new Error(`Perfil "${texto}" não está conectado. Perfis: ${all('SELECT username FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)').map((x) => `@${x.username}`).join(', ') || 'nenhum'}`);
   return p.id;
 }
 
@@ -33,11 +33,11 @@ function perfilPorTexto(texto) {
 function conversaPorTexto(texto) {
   const t = String(texto || '').trim();
   const m = t.match(/^(?:ig:)?(\d+)$/);
-  if (m && get('SELECT 1 AS ok FROM ig_conversas WHERE id = ?', [Number(m[1])])) return Number(m[1]);
+  if (m && get('SELECT 1 AS ok FROM ig_conversas WHERE id = ? AND perfil_ok(perfil_id)', [Number(m[1])])) return Number(m[1]);
   const u = t.replace(/^@/, '').toLowerCase();
   const achadas = all(
     `SELECT c.id, k.username, p.username AS perfil FROM ig_conversas c JOIN ig_contatos k ON k.perfil_id = c.perfil_id AND k.igsid = c.igsid
-       JOIN ig_perfis p ON p.id = c.perfil_id WHERE lower(k.username) = ? OR lower(k.nome) LIKE ? ORDER BY c.ultima_em DESC LIMIT 5`,
+       JOIN ig_perfis p ON p.id = c.perfil_id WHERE (lower(k.username) = ? OR lower(k.nome) LIKE ?) AND perfil_ok(p.id) ORDER BY c.ultima_em DESC LIMIT 5`,
     [u, `%${u}%`]
   );
   if (achadas.length === 1) return achadas[0].id;
@@ -67,7 +67,7 @@ export function registrarFerramentasInstagram() {
     permitido: pode('instagram', 'instagram_desempenho', 'instagram_comentarios'),
     descrever: () => 'Olhando o Instagram',
     impl(e, ctx) {
-      const perfis = all('SELECT * FROM ig_perfis WHERE ativo = 1 ORDER BY id').map((p) => {
+      const perfis = all('SELECT * FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id) ORDER BY id').map((p) => {
         const n = painel({ perfilId: p.id, dias: 7 }).atual;
         return {
           perfil: `@${p.username}`, seguidores: p.seguidores, alice_no_direct: Boolean(p.alice_ativa), ultima_coleta: dataHora(p.sync_conta_em, ctx.fuso),
@@ -78,11 +78,11 @@ export function registrarFerramentasInstagram() {
       return json({
         agora: dataHora(new Date().toISOString(), ctx.fuso), perfis,
         direct: {
-          nao_lidas: get("SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND c.arquivada = 0 AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)").n,
-          aguardando: get("SELECT count(*) AS n FROM ig_conversas c LEFT JOIN ig_ia ia ON ia.conversa_id = c.id WHERE c.aguardando_desde IS NOT NULL OR ia.status = 'aguardando_humano'").n,
+          nao_lidas: get("SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.arquivada = 0 AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)").n,
+          aguardando: get("SELECT count(*) AS n FROM ig_conversas c LEFT JOIN ig_ia ia ON ia.conversa_id = c.id WHERE (c.aguardando_desde IS NOT NULL OR ia.status = 'aguardando_humano') AND perfil_ok(c.perfil_id)").n,
           alice_atendendo: get("SELECT count(*) AS n FROM ig_ia WHERE status = 'ativa'").n,
         },
-        comentarios_nao_lidos: get('SELECT count(*) AS n FROM ig_comentarios WHERE lido = 0 AND de_mim = 0 AND pai_id IS NULL').n,
+        comentarios_nao_lidos: get('SELECT count(*) AS n FROM ig_comentarios WHERE lido = 0 AND de_mim = 0 AND pai_id IS NULL AND perfil_ok(perfil_id)').n,
         relatorios_recentes: listarRelatorios({ limite: 3 }).map((r) => ({ id: r.id, titulo: r.titulo, status: r.status })),
       });
     },
@@ -246,7 +246,7 @@ export function registrarFerramentasInstagram() {
       if (!texto) throw new Error('Escreva o texto da mensagem');
       const id = conversaPorTexto(d.conversa);
       const c = conversaCompleta(id);
-      const j = janelaDaConversa(get('SELECT * FROM ig_conversas WHERE id = ?', [id]));
+      const j = janelaDaConversa(get('SELECT * FROM ig_conversas WHERE id = ? AND perfil_ok(perfil_id)', [id]));
       if (!j.aberta) throw new Error('A janela de 24 h desta conversa está fechada: o Instagram só deixa responder quando a pessoa escrever de novo.');
       return {
         dados: { conversa: `ig:${id}`, conversa_id: id, texto },
@@ -273,8 +273,8 @@ export function registrarFerramentasInstagram() {
 /** Contagem de pendências do Instagram para o topo (aba Instagram) */
 export function contadores() {
   return {
-    nao_lidas: get("SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND c.arquivada = 0 AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)").n,
-    comentarios: get('SELECT count(*) AS n FROM ig_comentarios c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND c.lido = 0 AND c.de_mim = 0 AND c.pai_id IS NULL').n,
+    nao_lidas: get("SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.arquivada = 0 AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)").n,
+    comentarios: get('SELECT count(*) AS n FROM ig_comentarios c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.lido = 0 AND c.de_mim = 0 AND c.pai_id IS NULL').n,
     dia: diaNoFuso(),
   };
 }

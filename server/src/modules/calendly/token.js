@@ -2,19 +2,22 @@
 // O token nunca sai do servidor: nenhuma resposta da API devolve o valor, só os 4 últimos caracteres.
 import { config } from '../../config.js';
 import { get } from '../../db.js';
+import { ambienteAtual, ambientePrincipal } from '../../ambiente.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { ErroCalendly } from './cliente.js';
 
 const FORMATO = /^[A-Za-z0-9._~+/=-]{20,4000}$/;
 
 // O que foi colado na tela tem prioridade sobre o .env
+// Ambientes: cada ambiente cola o token do Calendly dele. O token do .env vale só para o ambiente principal.
+const usaTokenDoEnv = () => !ambientePrincipal() || (ambienteAtual() ?? ambientePrincipal()) === ambientePrincipal();
 export function tokenCalendly() {
-  return lerEstado('calendly').token_painel || config.calendly.token || '';
+  return lerEstado('calendly').token_painel || (usaTokenDoEnv() ? config.calendly.token : '') || '';
 }
 
 export function origemToken() {
   if (lerEstado('calendly').token_painel) return 'painel';
-  return config.calendly.token ? 'env' : null;
+  return config.calendly.token && usaTokenDoEnv() ? 'env' : null;
 }
 
 const final = (t) => (t ? `••••${t.slice(-4)}` : null);
@@ -67,7 +70,7 @@ export function montarStatus() {
   const estado = lerEstado('calendly');
   const token = tokenCalendly();
   const futuras = get(
-    "SELECT count(*) AS n FROM calendly_events WHERE status = 'active' AND start_time > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+    "SELECT count(*) AS n FROM calendly_events WHERE status = 'active' AND start_time > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND amb_ok(ambiente_id)"
   ).n;
   return {
     configurado: Boolean(token),

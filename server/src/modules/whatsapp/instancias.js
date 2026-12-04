@@ -1,6 +1,7 @@
 // Estado em memória dos números conectados (um socket do Baileys por número) e utilidades comuns
 // aos arquivos do módulo de WhatsApp (biblioteca, logger, avisos para a tela).
 import { emitir } from '../../tempoReal.js';
+import { numeroNoContexto } from '../../ambiente.js';
 
 export const instancias = new Map();
 
@@ -22,9 +23,11 @@ export function socketConectado(id) {
   return null;
 }
 
-// Um número conectado (o pedido, se estiver conectado; senão qualquer um)
+// Um número conectado (o pedido, se estiver conectado; senão qualquer um DO AMBIENTE atual ou liberado para ele).
+// Nunca use isto para envio automático: a IA usa só os números dela (autorizacao.js → numerosDaIa).
 export function algumConectado(preferido) {
-  return socketConectado(preferido) || [...instancias.values()].find((e) => e.status === 'conectado' && e.sock) || null;
+  return socketConectado(preferido)
+    || [...instancias.values()].find((e) => e.status === 'conectado' && e.sock && numeroNoContexto(e.id)) || null;
 }
 
 export const avisar = (dados = {}) => emitir('whatsapp', dados);

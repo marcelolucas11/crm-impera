@@ -20,6 +20,9 @@ import reunioes from './reunioes/index.js';
 import notificacoes from './notificacoes/index.js';
 import logs from './logs/index.js';
 import grupos from './grupos/index.js';
+import ambientes from './ambientes/index.js';
 
+// ambientes vem logo depois dos logs: prepara os ambientes (configurações antigas → ambiente principal) antes de os
+// outros módulos lerem configuração ou ligarem os relógios.
 // logs vem primeiro: ao ligar, ele registra como terminou a execução anterior antes dos outros módulos começarem
-export const modulos = [logs, auth, users, stages, leads, followup, yayforms, calendly, whatsapp, grupos, instagram, disparos, estatisticas, ia, organizador, agente, reunioes, notificacoes, sistema];
+export const modulos = [logs, ambientes, auth, users, stages, leads, followup, yayforms, calendly, whatsapp, grupos, instagram, disparos, estatisticas, ia, organizador, agente, reunioes, notificacoes, sistema];

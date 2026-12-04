@@ -2,7 +2,8 @@
 // Não precisa de endereço público nem de plano pago: o CRM consulta a API com o token pessoal.
 import { all, get } from '../../db.js';
 import { config } from '../../config.js';
-import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
+import { exigirLogin, exigirConfigAmbiente as exigirAdmin } from '../auth/middleware.js';
+import { paraCadaAmbiente, estadoPorAmbiente } from '../../ambiente.js';
 import { idValido } from '../../util.js';
 import { sincronizarCalendly } from './sincronizar.js';
 import { tokenCalendly, conectarComToken, removerToken, montarStatus } from './token.js';
@@ -47,7 +48,7 @@ export default {
       res.json({
         reunioes: all(
           `SELECT uri, event_name, start_time, end_time, status, join_url, booked_at, no_show FROM calendly_events
-            WHERE lead_id = ? ORDER BY start_time DESC LIMIT 20`,
+            WHERE lead_id = ? AND lead_id IN (SELECT id FROM leads WHERE amb_ok(ambiente_id)) ORDER BY start_time DESC LIMIT 20`,
           [id]
         ),
       });
@@ -58,21 +59,22 @@ export default {
     // O token pode ser colado na tela depois que o CRM já está ligado: o relógio roda sempre e só trabalha com token
     // Roda a cada CALENDLY_INTERVALO_MIN; enquanto a IA estiver segurando a 1ª mensagem de algum lead do formulário
     // (esperando ele agendar), olha a cada minuto para a reunião aparecer no CRM o quanto antes.
-    let ultimaVolta = 0;
+    // Cada ambiente sincroniza o Calendly dele (o token é de cada um)
+    const ULTIMA_VOLTA = estadoPorAmbiente(0);
     const iaEsperandoAgendamento = () => {
       try {
-        return Boolean(get("SELECT 1 AS ok FROM ia_conversas WHERE status = 'ativa' AND espera_formulario_ate > ? LIMIT 1", [new Date().toISOString()]));
+        return Boolean(get("SELECT 1 AS ok FROM ia_conversas WHERE status = 'ativa' AND espera_formulario_ate > ? AND amb_ok(ambiente_id) LIMIT 1", [new Date().toISOString()]));
       } catch {
         return false;
       }
     };
-    const rodar = (forcar = false) => {
+    const rodar = (forcar = false) => paraCadaAmbiente(() => {
       if (!tokenCalendly()) return;
-      const venceu = Date.now() - ultimaVolta >= config.calendly.intervaloMin * 60 * 1000 - 5000;
+      const venceu = Date.now() - ULTIMA_VOLTA.get() >= config.calendly.intervaloMin * 60 * 1000 - 5000;
       if (!forcar && !venceu && !iaEsperandoAgendamento()) return;
-      ultimaVolta = Date.now();
+      ULTIMA_VOLTA.set(Date.now());
       sincronizarCalendly().catch(() => {});
-    };
+    }).catch(() => {});
     setTimeout(() => rodar(true), 5000).unref();
     timer = setInterval(() => rodar(), 60 * 1000);
     timer.unref();

@@ -1,6 +1,9 @@
 // Envio de notificações para os aparelhos (Web Push, o mesmo padrão do iPhone, Android e computador).
 // Funciona com o CRM instalado como app (PWA). As chaves VAPID que assinam os envios são criadas sozinhas na 1ª vez
 // e ficam só no servidor. Aparelho que o serviço de push diz que não existe mais (404/410) é removido da lista.
+import { ambienteAtual, ambientePrincipal, ambienteDoUsuario } from '../../ambiente.js';
+import { permissoesNoAmbiente } from '../auth/permissoes.js';
+import { lerJson } from '../../events.js';
 import webpush from 'web-push';
 import { get, all, run, agora } from '../../db.js';
 import { config } from '../../config.js';
@@ -61,17 +64,26 @@ export function validarInscricao(entrada) {
   return { endpoint, p256dh, auth };
 }
 
-/** Aparelhos que recebem os avisos: pessoas ativas que podem ver o kanban (ou só os ids pedidos) */
-export function destinatarios({ ids = null, userId = null } = {}) {
+/**
+ * Aparelhos que recebem os avisos (ou só os ids pedidos). Ambientes: cada pessoa recebe só os do PRÓPRIO ambiente; ADM e
+ * gerente recebem também os dos ambientes que ligaram em "Notificações de outros ambientes" (e a que têm acesso).
+ * Sem ambiente (rotina interna antiga / banco sem ambientes): todas as pessoas que podem ver o kanban, como antes.
+ */
+export function destinatarios({ ids = null, userId = null, ambienteId = ambienteAtual() } = {}) {
   const linhas = all(
-    `SELECT p.*, u.name AS usuario, u.role, u.permissoes, u.active
+    `SELECT p.*, u.name AS usuario, u.role, u.cargo, u.permissoes, u.active, u.notif_ambientes
        FROM push_inscricoes p JOIN users u ON u.id = p.user_id
       WHERE u.active = 1 ORDER BY p.id`
   );
   return linhas.filter((p) => {
     if (ids && !ids.includes(p.id)) return false;
     if (userId && p.user_id !== userId) return false;
-    return temPermissao({ id: p.user_id, role: p.role, permissoes: p.permissoes, active: p.active }, 'kanban');
+    const user = { id: p.user_id, name: p.usuario, role: p.role, cargo: p.cargo, permissoes: p.permissoes, active: p.active };
+    if (!ambienteId || !ambientePrincipal()) return temPermissao(user, 'kanban');
+    if (ambienteDoUsuario(p.user_id) === ambienteId) return temPermissao(user, 'kanban');
+    const extras = lerJson(p.notif_ambientes, []);
+    if (!Array.isArray(extras) || !extras.map(Number).includes(Number(ambienteId))) return false;
+    return Boolean(permissoesNoAmbiente(user, ambienteId)?.kanban);
   });
 }
 

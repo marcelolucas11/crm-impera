@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { useT } from '../i18n/index.jsx';
+import './ambientes/ambientes.css';
 import { formatarTelefone, dataHora } from '../utils.js';
 import { useEvento } from '../tempoReal.js';
 import { CircleCheck } from 'lucide-react';
@@ -61,6 +63,7 @@ function ProgressoHistorico({ h, dias }) {
 }
 
 export default function WhatsAppNumeros({ aoMensagem, aoErro }) {
+  const t = useT();
   const [numeros, setNumeros] = useState([]);
   const [dias, setDias] = useState(90);
   const [nome, setNome] = useState('');
@@ -120,9 +123,18 @@ export default function WhatsAppNumeros({ aoMensagem, aoErro }) {
                 <div>
                   <b>{n.name}</b>
                   {n.phone && <span className="suave"> · {formatarTelefone(n.phone)}</span>}
+                  {n.dono === false && <span className="amb-selo azul" title={t('ambientes.numero.compartilhadoDica')}> {t('ambientes.numero.compartilhado', { nome: n.ambiente_nome || '' })}</span>}
                 </div>
                 <span className={`status status-${classe}`}>{rotulo}</span>
               </div>
+              {n.dono !== false && (
+                <label className="dp-check pequeno" title={t('ambientes.numero.aliceDica')}>
+                  <input type="checkbox" checked={Boolean(n.ia_atende)} disabled={ocupado}
+                    onChange={(e) => acao(() => api(`/whatsapp/numeros/${n.id}`, { method: 'PATCH', body: { ia_atende: e.target.checked } }),
+                      e.target.checked ? t('ambientes.numero.aliceLigada', { nome: n.name }) : t('ambientes.numero.aliceDesligada', { nome: n.name }))} />
+                  <span>{t('ambientes.numero.alice')}</span>
+                </label>
+              )}
               {n.erro && <div className="erro pequeno">{n.erro}</div>}
               {n.status === 'conectado' && <ProgressoHistorico h={n.historico} dias={dias} />}
               {n.status === 'conectado' && !n.historico && (
@@ -143,7 +155,7 @@ export default function WhatsAppNumeros({ aoMensagem, aoErro }) {
                 </div>
               )}
 
-              <div className="acoes-linha">
+              {n.dono !== false && <div className="acoes-linha">
                 {n.status === 'conectado' && dias > 0 && (
                   <button className="btn btn-pequeno btn-ouro" disabled={ocupado || ['completando', 'aguardando_celular'].includes(n.historico?.fase)}
                     title="Pede ao celular, conversa por conversa, as mensagens que faltam até completar a janela de dias. Não desconecta o número."
@@ -179,7 +191,7 @@ export default function WhatsAppNumeros({ aoMensagem, aoErro }) {
                   onClick={() => confirm(`Remover ${n.name} do CRM? As conversas já gravadas continuam nos leads.`) && acao(() => api(`/whatsapp/numeros/${n.id}`, { method: 'DELETE' }), 'Número removido.')}>
                   Remover
                 </button>
-              </div>
+              </div>}
             </div>
           );
         })}

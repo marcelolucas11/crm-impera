@@ -9,6 +9,7 @@
 //    retoma ao reconectar; e a cada 6 h (WHATSAPP_HISTORICO_REVISAO_MS) completa o que faltar.
 //    (O passo 1 só acontece numa conexão nova: conversas que o CRM nunca viu só chegam reconectando.)
 // O progresso vai para a tela em tempo real (evento "importacao").
+import { paraCadaAmbienteSync, noAmbiente, donoDoNumero } from '../../ambiente.js';
 import { get, all, run, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { emitir } from '../../tempoReal.js';
@@ -55,7 +56,8 @@ export function agendarReligar() {
   religarTimer = setTimeout(() => {
     religarTimer = null;
     try {
-      const n = religarTudo();
+      // Cada ambiente liga as conversas dos números dele com os leads dele
+      const n = paraCadaAmbienteSync(() => religarTudo()).reduce((a, b) => a + (b || 0), 0);
       if (n) avisar({ historico: true });
     } catch (err) {
       console.error('[whatsapp] erro ao religar conversas e leads:', err.message);
@@ -330,7 +332,7 @@ export async function importarHistorico(id, { automatico = false } = {}) {
       feitas++;
       atualizarProgresso(id, { feitas }, { gravar: feitas % 5 === 0 });
     }
-    religarTudo();
+    noAmbiente(donoDoNumero(id), () => religarTudo());
     atualizarProgresso(id, { fase: 'concluido', feitas, retoma_em: null, concluido_em: agora() }, { gravar: true });
     avisar({ historico: true });
   } catch (err) {

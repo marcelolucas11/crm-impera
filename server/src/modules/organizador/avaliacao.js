@@ -1,6 +1,7 @@
 // Leitura da conversa de um lead pela IA: devolve sinais (reunião combinada, reunião feita, proposta por escrito),
 // quais critérios ele atende, temperatura, resumo e objeção. Quem decide a etapa é o código (etapas.js), nunca o modelo:
 // a IA só aponta os sinais, sempre com o trecho da conversa que prova cada um.
+import { ambienteParaGravar } from '../../ambiente.js';
 import { get, all, run } from '../../db.js';
 import { perguntarModelo } from '../ia/cliente.js';
 import { dadosDoFormulario } from '../ia/formulario.js';
@@ -47,6 +48,7 @@ export function conversaEmTexto(leadId, fuso = fusoDoDia()) {
   const msgs = all(
     `SELECT id, from_me, type, body, legenda, media_name, media_mime, transcricao, texto_extraido, extra, timestamp FROM wa_messages
       WHERE lead_id = ? AND type <> 'chamada' AND deleted_at IS NULL AND hidden_at IS NULL AND chat_jid NOT LIKE '%@g.us'
+        AND num_dono(instance_id)
       ORDER BY timestamp DESC, id DESC LIMIT ?`, [leadId, MAX_MENSAGENS]
   );
   const linhas = [];
@@ -65,7 +67,7 @@ export function conversaEmTexto(leadId, fuso = fusoDoDia()) {
  * equipe/Alice, se a última mensagem é dele e quando respondeu pela última vez. Mensagens dos Disparos não contam.
  */
 export function engajamentoDoLead(leadId) {
-  const filtro = "lead_id = ? AND type <> 'chamada' AND deleted_at IS NULL AND chat_jid NOT LIKE '%@g.us'";
+  const filtro = "lead_id = ? AND type <> 'chamada' AND deleted_at IS NULL AND chat_jid NOT LIKE '%@g.us' AND num_dono(instance_id)";
   const disparo = "COALESCE(CASE WHEN json_valid(extra) THEN json_extract(extra, '$.origem') END, '') = 'disparo'";
   const r = get(
     `SELECT sum(CASE WHEN from_me = 0 THEN 1 ELSE 0 END) AS msgs_lead,
@@ -219,8 +221,9 @@ export async function avaliarLead(leadId, { cfg, modo = 'varredura' }) {
 }
 
 function registrarUso(leadId, modelo, modo, uso, custo) {
-  run(`INSERT INTO organizador_uso (lead_id, modelo, modo, tokens_entrada, tokens_saida, tokens_cache_leitura, tokens_cache_escrita, custo_usd)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
+  run(`INSERT INTO organizador_uso (lead_id, modelo, modo, tokens_entrada, tokens_saida, tokens_cache_leitura, tokens_cache_escrita, custo_usd, ambiente_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
     leadId, modelo, modo, uso?.input_tokens || 0, uso?.output_tokens || 0, uso?.cache_read_input_tokens || 0, uso?.cache_creation_input_tokens || 0, custo,
+    ambienteParaGravar(),
   ]);
 }

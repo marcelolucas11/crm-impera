@@ -10,6 +10,8 @@
 //  - Nunca fora do horário comercial (padrão: o mesmo horário da aba Primeiro contato; dá para usar uma janela própria).
 //    Um lembrete que cairia de madrugada ou à noite (ex.: "12 h antes" de uma reunião às 15h = 3h da manhã) é
 //    adiantado ou atrasado para dentro do horário, sem passar do lembrete seguinte; se não couber, é pulado.
+import { ambienteAtual, ambientePrincipal, paraCadaAmbiente } from '../../ambiente.js';
+import { numerosDaIa } from '../whatsapp/autorizacao.js';
 import { get, all, run, agora } from '../../db.js';
 import { registrarEvento } from '../../events.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
@@ -153,14 +155,15 @@ const deps = {
     const { avisarDigitando } = await import('../whatsapp/envio.js');
     return avisarDigitando(numeroId, jid, estado);
   },
+  // Só os números em que a Alice deste ambiente atende (nunca "qualquer número conectado")
   async numeroDisponivel(preferidos) {
-    const { socketConectado, algumConectado } = await import('../whatsapp/instancias.js');
+    const { socketConectado } = await import('../whatsapp/instancias.js');
     for (const id of preferidos) if (socketConectado(id)) return Number(id);
-    return algumConectado()?.id || null;
+    return null;
   },
   async emAtendimentoAlice() {
-    const { emAtendimento } = await import('./motor.js');
-    return emAtendimento().length > 0;
+    const { atendendoNoAmbiente } = await import('./motor.js');
+    return atendendoNoAmbiente();
   },
   esperar: (t) => new Promise((r) => setTimeout(r, t)),
   aleatorio: Math.random,
@@ -231,6 +234,7 @@ export function lembretesVencidos(cfg = lerConfigLembretes(), agoraMs = deps.ago
        FROM calendly_events e JOIN leads l ON l.id = e.lead_id
       WHERE e.status = 'active' AND COALESCE(e.no_show, 0) = 0 AND e.start_time > ? AND e.start_time <= ?
         AND l.phone IS NOT NULL AND trim(l.phone) <> ''
+        AND amb_ok(e.ambiente_id) AND amb_ok(l.ambiente_id)
       ORDER BY e.start_time`,
     [new Date(agoraMs).toISOString(), new Date(agoraMs + (maior + 60) * MIN).toISOString()]
   );
@@ -281,11 +285,12 @@ export async function enviarLembrete(item, cfg = lerConfigLembretes()) {
   if (e.pausa_falhas_ate && Date.parse(e.pausa_falhas_ate) > agoraMs) return { feito: 'pausa_falhas' };
   // Conversa acontecendo neste minuto (mensagem há menos de 60 s): espera um pouco para não cortar ninguém,
   // até metade da tolerância — depois disso manda de qualquer jeito
-  const ultima = get('SELECT max(timestamp) AS t FROM wa_messages WHERE lead_id = ? AND type <> \'chamada\'', [lead.id])?.t;
+  const ultima = get('SELECT max(timestamp) AS t FROM wa_messages WHERE lead_id = ? AND type <> \'chamada\' AND num_dono(instance_id)', [lead.id])?.t;
   const momento = item.momento ?? Date.parse(evento.start_time) - marco.minutos * MIN;
   if (ultima && agoraMs - Date.parse(ultima) < 60000 && agoraMs < momento + (marco.tolerancia * MIN) / 2) return { feito: 'conversa_em_andamento' };
 
-  const numeroId = await deps.numeroDisponivel(ia.numero_ids || []);
+  // Números da Alice deste ambiente (dono do Calendly): nunca o número de outra pessoa
+  const numeroId = await deps.numeroDisponivel(ambientePrincipal() ? numerosDaIa() : (ia.numero_ids || []));
   if (!numeroId) return { feito: 'sem_numero' };
   const texto = montarTexto(cfg.marcos[marco.id].texto, { evento, lead, ia, agoraMs });
   if (!texto) {
@@ -307,6 +312,11 @@ export async function enviarLembrete(item, cfg = lerConfigLembretes()) {
       new Promise((_, rej) => setTimeout(() => rej(new ErroIA('O WhatsApp não respondeu ao envio a tempo', { temporario: true })), 90000).unref?.()),
     ]);
   } catch (err) {
+    if (err?.bloqueado) {
+      // Trava dos ambientes: não insiste (fica registrado como pulado, com o motivo)
+      run("UPDATE ia_lembretes SET status = 'pulado', detalhe = ? WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [err.message.slice(0, 300), evento.uri, evento.start_time, marco.id]);
+      return { feito: 'bloqueado', motivo: err.message };
+    }
     falhaDeEnvio();
     // Libera para tentar de novo no próximo ciclo (ainda dentro da tolerância)
     run("DELETE FROM ia_lembretes WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [evento.uri, evento.start_time, marco.id]);
@@ -338,7 +348,8 @@ export function painelLembretes() {
   const faixas = faixasDosLembretes(cfg, ia);
   const proximas = all(
     `SELECT e.uri, e.lead_id, e.event_name, e.start_time, e.booked_at, e.created_at, l.name FROM calendly_events e JOIN leads l ON l.id = e.lead_id
-      WHERE e.status = 'active' AND COALESCE(e.no_show, 0) = 0 AND e.start_time > ? AND l.phone IS NOT NULL AND trim(l.phone) <> '' ORDER BY e.start_time LIMIT 30`,
+      WHERE e.status = 'active' AND COALESCE(e.no_show, 0) = 0 AND e.start_time > ? AND l.phone IS NOT NULL AND trim(l.phone) <> ''
+        AND amb_ok(e.ambiente_id) AND amb_ok(l.ambiente_id) ORDER BY e.start_time LIMIT 30`,
     [new Date(agoraMs).toISOString()]
   ).map((ev) => {
     const feitos = Object.fromEntries(all('SELECT marco, status FROM ia_lembretes WHERE evento_uri = ? AND inicio = ?', [ev.uri, ev.start_time]).map((r) => [r.marco, r.status]));
@@ -357,7 +368,7 @@ export function painelLembretes() {
   });
   const enviados = all(
     `SELECT b.marco, b.status, b.texto, b.detalhe, b.inicio, b.created_at, b.lead_id, l.name AS nome FROM ia_lembretes b LEFT JOIN leads l ON l.id = b.lead_id
-      WHERE b.status IN ('enviado', 'erro') ORDER BY b.created_at DESC LIMIT 30`
+      WHERE b.status IN ('enviado', 'erro') AND amb_ok(l.ambiente_id) ORDER BY b.created_at DESC LIMIT 30`
   );
   return { config: cfg, marcos: MARCOS, fuso: ia.fuso, horario_comercial: ia.horario, proximas, enviados };
 }
@@ -365,13 +376,19 @@ export function painelLembretes() {
 // ------------------------------------------------------------------ relógio
 
 let relogio = null;
-let rodando = false;
+const rodando = new Set();
 
+// Cada ambiente manda os lembretes das reuniões do Calendly dele, pelos números dele
 export async function verificarLembretes() {
-  if (rodando) return;
+  await paraCadaAmbiente(() => verificarLembretesDoAmbiente());
+}
+
+async function verificarLembretesDoAmbiente() {
+  const amb = ambienteAtual() || 0;
+  if (rodando.has(amb)) return;
   const cfg = lerConfigLembretes();
   if (!cfg.ativo) return;
-  rodando = true;
+  rodando.add(amb);
   try {
     limparPresos();
     const lista = lembretesVencidos(cfg);
@@ -388,7 +405,7 @@ export async function verificarLembretes() {
   } catch (err) {
     console.error('[lembretes]', err.message);
   } finally {
-    rodando = false;
+    rodando.delete(amb);
   }
 }
 

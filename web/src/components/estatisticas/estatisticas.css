@@ -146,3 +146,6 @@
   .utm-cobertura { margin-left: 0; flex-basis: 100%; }
 }
 .graficos > * { min-width: 0; }
+
+/* Ambientes: escolha do ambiente das estatísticas (este, todos, de outra pessoa) */
+.estatisticas .estat-visao { width: auto; min-width: 220px; max-width: 320px; }

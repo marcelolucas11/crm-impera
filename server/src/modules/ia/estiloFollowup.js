@@ -14,6 +14,7 @@
 // Tudo é anonimizado antes de ir ao modelo (nomes, telefones, e-mails, links e valores viram marcadores) e roda em
 // segundo plano (pode levar alguns minutos): a tela acompanha pelo estado da tarefa.
 import { all } from '../../db.js';
+import { estadoPorAmbiente } from '../../ambiente.js';
 import { ErroHttp } from '../../util.js';
 import { emitir } from '../../tempoReal.js';
 import { anonimizar } from './seguranca.js';
@@ -122,8 +123,8 @@ export function coletarFollowups({ dias = DIAS_PADRAO, novosDesde = null, limite
     `SELECT * FROM (SELECT l.id, l.name, l.company, l.notes, s.kind, s.role, s.name AS etapa,
             (SELECT max(m.timestamp) FROM wa_messages m WHERE m.lead_id = l.id AND m.from_me = 1 AND m.timestamp >= ?
                AND m.chat_jid NOT LIKE '%@g.us' AND m.deleted_at IS NULL AND m.type <> 'chamada'
-               AND ${origemMsg} NOT IN ('ia', 'disparo', 'followup', 'lembrete')) AS ultima_humana
-       FROM leads l JOIN stages s ON s.id = l.stage_id)
+               AND ${origemMsg} NOT IN ('ia', 'disparo', 'followup', 'lembrete') AND num_dono(m.instance_id)) AS ultima_humana
+       FROM leads l JOIN stages s ON s.id = l.stage_id WHERE amb_ok(l.ambiente_id))
       WHERE ultima_humana IS NOT NULL
       ORDER BY ultima_humana DESC`,
     [corte]
@@ -140,6 +141,7 @@ export function coletarFollowups({ dias = DIAS_PADRAO, novosDesde = null, limite
     const msgs = all(
       `SELECT id, from_me, type, body, legenda, media_name, transcricao, texto_extraido, extra, timestamp FROM wa_messages
         WHERE lead_id = ? AND timestamp >= ? AND chat_jid NOT LIKE '%@g.us' AND type <> 'chamada' AND deleted_at IS NULL AND hidden_at IS NULL
+          AND num_dono(instance_id)
         ORDER BY timestamp, id`,
       [l.id, new Date(ms(desde) - 30 * 24 * HORA).toISOString()]
     ).map((m) => ({ ...m, origem: origemDe(m.extra) })).filter((m) => m.origem !== 'disparo');
@@ -314,30 +316,31 @@ export async function atualizar({ atual, lidoAte, dias = DIAS_PADRAO, modelo } =
 
 // ------------------------------------------------------------------ tarefa em segundo plano
 
-let tarefa = { status: 'parada' };
-export const estadoEstudo = () => tarefa;
+// Cada ambiente estuda o jeito de fazer follow-up de quem é o dono
+const TAREFA = estadoPorAmbiente(() => ({ status: 'parada' }));
+export const estadoEstudo = () => TAREFA.get();
 
 /**
  * tipo: 'estudar' | 'atualizar'. O resultado NÃO é salvo sozinho: vai para a tela, que coloca no campo
  * "Seu jeito de fazer follow-up" para revisar e salvar.
  */
 export function iniciarEstudo(tipo, { dias = DIAS_PADRAO, modelo = '', atual = '', lidoAte = null, usuario = null } = {}) {
-  if (tarefa.status === 'rodando') throw new ErroHttp(409, 'Já há um estudo do follow-up em andamento. Aguarde terminar.');
+  if (TAREFA.get().status === 'rodando') throw new ErroHttp(409, 'Já há um estudo do follow-up em andamento. Aguarde terminar.');
   if (!chaveApi()) throw new ErroHttp(400, 'Cole a chave da API da Anthropic primeiro (aba Primeiro contato)');
   const m = modelo || MODELO_PLAYBOOK_PADRAO;
   if (!MODELOS.some((x) => x.id === m)) throw new ErroHttp(400, `Modelo desconhecido: ${m}`);
   const d = Math.min(365, Math.max(7, Math.round(Number(dias) || DIAS_PADRAO)));
   const t = tipo === 'atualizar' ? 'atualizar' : 'estudar';
-  tarefa = { status: 'rodando', tipo: t, usuario, dias: d, modelo: nomeDoModelo(m), iniciada_em: new Date().toISOString() };
+  const tarefa = TAREFA.set({ status: 'rodando', tipo: t, usuario, dias: d, modelo: nomeDoModelo(m), iniciada_em: new Date().toISOString() });
   const id = tarefa.iniciada_em;
   const avisar = () => emitir('ia', { followup: true, estudo: true });
   (async () => {
     try {
       const resultado = t === 'atualizar' ? await atualizar({ atual, lidoAte, dias: d, modelo: m }) : await estudar({ dias: d, modelo: m });
-      if (tarefa.iniciada_em === id) tarefa = { ...tarefa, status: 'concluida', terminada_em: new Date().toISOString(), resultado };
+      if (TAREFA.get().iniciada_em === id) TAREFA.set({ ...TAREFA.get(), status: 'concluida', terminada_em: new Date().toISOString(), resultado });
     } catch (err) {
       if (!(err instanceof ErroIA) && !(err instanceof ErroHttp)) console.error('[follow-up] estudo:', err);
-      if (tarefa.iniciada_em === id) tarefa = { ...tarefa, status: 'erro', terminada_em: new Date().toISOString(), erro: err.message || 'Erro ao estudar as conversas' };
+      if (TAREFA.get().iniciada_em === id) TAREFA.set({ ...TAREFA.get(), status: 'erro', terminada_em: new Date().toISOString(), erro: err.message || 'Erro ao estudar as conversas' });
     }
     avisar();
   })();
@@ -346,9 +349,9 @@ export function iniciarEstudo(tipo, { dias = DIAS_PADRAO, modelo = '', atual = '
 }
 
 export function dispensarEstudo() {
-  if (tarefa.status !== 'rodando') tarefa = { status: 'parada' };
+  if (TAREFA.get().status !== 'rodando') TAREFA.set({ status: 'parada' });
   emitir('ia', { followup: true, estudo: true });
-  return tarefa;
+  return TAREFA.get();
 }
 
 /** Quantos follow-ups da equipe existem no período (para a tela mostrar antes de gastar com o estudo). */
@@ -357,4 +360,4 @@ export function previaDoEstudo(dias = DIAS_PADRAO) {
   return estatisticas;
 }
 
-export const _paraTeste = { reiniciar: () => { tarefa = { status: 'parada' }; }, semObservacoes };
+export const _paraTeste = { reiniciar: () => { TAREFA.limpar(); }, semObservacoes };

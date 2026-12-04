@@ -1,6 +1,7 @@
 // Ferramentas da Alice: funções que o modelo chama para ler o CRM ao vivo (livre) ou propor ações (com aprovação).
 // Cada ferramenta recebe (entrada, ctx) e devolve texto ou blocos (imagem/PDF). ctx: { userId, papel, cfg, fuso,
 // conversaId, origem, fonte(obj), progresso(texto) }.
+import { ambienteAtual, ambientePrincipal, numerosDoAmbiente, perfisDoAmbiente } from '../../ambiente.js';
 import fs from 'node:fs';
 import { get, all, run } from '../../db.js';
 import { config } from '../../config.js';
@@ -318,24 +319,24 @@ function periodo(e, ctx, padraoDesde = null) {
 }
 
 function nomesDosNumeros() {
-  return Object.fromEntries(all('SELECT id, name, phone FROM wa_instances').map((n) => [n.id, n.name || n.phone || `Número ${n.id}`]));
+  return Object.fromEntries(all('SELECT id, name, phone FROM wa_instances WHERE num_ok(id)').map((n) => [n.id, n.name || n.phone || `Número ${n.id}`]));
 }
 
 const IMPL = {
   visao_do_crm(e, ctx) {
     const etapas = all(
       `SELECT s.id, s.name, s.kind, s.role, s.position, (SELECT count(*) FROM leads l WHERE l.stage_id = s.id) AS leads
-         FROM stages s ORDER BY s.position`
+         FROM stages s WHERE amb_ok(s.ambiente_id) ORDER BY s.position`
     );
-    const numeros = all('SELECT id, name, phone FROM wa_instances ORDER BY id').map((n) => ({ ...n, status: estadoNumero(n.id).status }));
+    const numeros = all('SELECT id, name, phone FROM wa_instances WHERE num_ok(id) ORDER BY id').map((n) => ({ ...n, status: estadoNumero(n.id).status }));
     const org = lerConfigOrganizador();
     const ia = lerConfigIa();
     const desde7 = new Date(Date.now() - 7 * 86400000).toISOString();
-    const grupos = get('SELECT count(DISTINCT chat_jid) AS n FROM wa_messages WHERE chat_jid LIKE ? AND timestamp >= ?', ['%@g.us', desde7]).n;
+    const grupos = get('SELECT count(DISTINCT chat_jid) AS n FROM wa_messages WHERE chat_jid LIKE ? AND timestamp >= ? AND num_ok(instance_id)', ['%@g.us', desde7]).n;
     const forms = all(
       `SELECT json_extract(extra, '$.form_id') AS id, max(json_extract(extra, '$.formulario')) AS nome, count(*) AS leads,
               sum(CASE WHEN json_extract(extra, '$.parcial') THEN 1 ELSE 0 END) AS parciais
-         FROM leads WHERE json_extract(extra, '$.form_id') IS NOT NULL OR json_extract(extra, '$.formulario') IS NOT NULL
+         FROM leads WHERE (json_extract(extra, '$.form_id') IS NOT NULL OR json_extract(extra, '$.formulario') IS NOT NULL) AND amb_ok(ambiente_id)
         GROUP BY 1 ORDER BY leads DESC LIMIT 30`
     ).map((f) => ({ formulario: rotuloFormulario(f.id, f.nome), leads: f.leads, parciais: f.parciais }));
     return json({
@@ -346,10 +347,10 @@ const IMPL = {
       organizador: { ligado: org.ativo, criterios: org.criterios.map((c) => ({ titulo: c.titulo, etapa_id: c.etapa_id || c.papel, ativo: c.ativo })) },
       ia_primeiro_contato: { ligada: ia.ativo, atendente: ia.nome_atendente, modo: ia.modo },
       formularios_yay: forms,
-      publicos: all('SELECT l.id, l.nome, (SELECT count(*) FROM disparo_lista_membros m WHERE m.lista_id = l.id) AS contatos FROM disparo_listas l ORDER BY l.updated_at DESC LIMIT 30'),
-      campanhas_recentes: all("SELECT id, nome, status, tipo, created_at FROM disparo_campanhas WHERE status <> 'usado' ORDER BY id DESC LIMIT 10"),
+      publicos: all('SELECT l.id, l.nome, (SELECT count(*) FROM disparo_lista_membros m WHERE m.lista_id = l.id) AS contatos FROM disparo_listas l WHERE amb_ok(l.ambiente_id) ORDER BY l.updated_at DESC LIMIT 30'),
+      campanhas_recentes: all("SELECT id, nome, status, tipo, created_at FROM disparo_campanhas WHERE status <> 'usado' AND amb_ok(ambiente_id) ORDER BY id DESC LIMIT 10"),
       grupos_ativos_7_dias: grupos,
-      leads_total: get('SELECT count(*) AS n FROM leads').n,
+      leads_total: get('SELECT count(*) AS n FROM leads WHERE amb_ok(ambiente_id)').n,
       followup_horas: config.followupHours,
       transcricao_de_audio: transcricao.lerConfig().ativo && transcricao.instalada() ? 'ligada' : 'desligada',
     });
@@ -358,7 +359,7 @@ const IMPL = {
   buscar_conversas(e, ctx) {
     const { desde, ate } = periodo(e, ctx, '7d');
     const limite = limiteEntre(e.limite, 1, 200, 40);
-    const filtros = ['m.timestamp >= ?', 'm.hidden_at IS NULL'];
+    const filtros = ['m.timestamp >= ?', 'm.hidden_at IS NULL', 'num_ok(m.instance_id)'];
     const valores = [desde];
     if (ate) { filtros.push('m.timestamp <= ?'); valores.push(ate); }
     if (e.numero_id) { filtros.push('m.instance_id = ?'); valores.push(idValido(e.numero_id)); }
@@ -398,9 +399,9 @@ const IMPL = {
     const limite = limiteEntre(e.limite, 1, 100, 40);
     const busca = `%${String(e.busca || '').replace(/[%_]/g, '')}%`;
     const grupos = all(
-      `SELECT c.jid, c.name, c.archived, (SELECT count(*) FROM wa_messages m WHERE m.chat_jid = c.jid AND m.timestamp >= ? ${ate ? 'AND m.timestamp <= ?' : ''}) AS mensagens,
-              (SELECT max(timestamp) FROM wa_messages m WHERE m.chat_jid = c.jid) AS ultima,
-              (SELECT max(m.instance_id) FROM wa_messages m WHERE m.chat_jid = c.jid) AS numero_id
+      `SELECT c.jid, c.name, c.archived, (SELECT count(*) FROM wa_messages m WHERE m.chat_jid = c.jid AND num_ok(m.instance_id) AND m.timestamp >= ? ${ate ? 'AND m.timestamp <= ?' : ''}) AS mensagens,
+              (SELECT max(timestamp) FROM wa_messages m WHERE m.chat_jid = c.jid AND num_ok(m.instance_id)) AS ultima,
+              (SELECT max(m.instance_id) FROM wa_messages m WHERE m.chat_jid = c.jid AND num_ok(m.instance_id)) AS numero_id
          FROM wa_chats c WHERE c.is_group = 1 AND COALESCE(c.name, '') LIKE ?
         ORDER BY ultima DESC LIMIT ?`,
       ate ? [desde, ate, busca, limite] : [desde, busca, limite]
@@ -437,7 +438,7 @@ const IMPL = {
       `Período: ${desde ? dataHora(desde, ctx.fuso) : 'início'} até ${ate ? dataHora(ate, ctx.fuso) : 'agora'} · ${mensagens.length} mensagem(ns)${cortada ? ' (há mais antigas: aumente max_mensagens ou use desde)' : ''}`,
     ];
     if (c.tipo === 'lead') {
-      const l = get('SELECT l.name, s.name AS etapa FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [c.leadId]);
+      const l = get('SELECT l.name, s.name AS etapa FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ? AND amb_ok(l.ambiente_id)', [c.leadId]);
       if (l) cabecalho.push(`Lead ${c.leadId}: ${l.name || ''} · etapa "${l.etapa}"`);
     }
     if (!mensagens.length) return `${cabecalho.join('\n')}\n(nenhuma mensagem no período)`;
@@ -449,7 +450,7 @@ const IMPL = {
     if (termo.length < 2) throw new Error('Texto de busca curto demais');
     const { desde, ate } = periodo(e, ctx, '90d');
     const like = `%${termo.replace(/[%_]/g, '')}%`;
-    const filtros = ['m.timestamp >= ?', '(m.body LIKE ? OR m.legenda LIKE ? OR m.transcricao LIKE ? OR m.texto_extraido LIKE ? OR m.media_name LIKE ?)'];
+    const filtros = ['m.timestamp >= ?', 'num_ok(m.instance_id)', '(m.body LIKE ? OR m.legenda LIKE ? OR m.transcricao LIKE ? OR m.texto_extraido LIKE ? OR m.media_name LIKE ?)'];
     const valores = [desde, like, like, like, like, like];
     if (ate) { filtros.push('m.timestamp <= ?'); valores.push(ate); }
     if (e.conversa) {
@@ -469,7 +470,7 @@ const IMPL = {
   },
 
   buscar_leads(e, ctx) {
-    const f = [];
+    const f = ['amb_ok(l.ambiente_id)'];
     const v = [];
     if (e.busca) { f.push('(l.name LIKE ? OR l.phone LIKE ? OR l.email LIKE ? OR l.company LIKE ?)'); const b = `%${e.busca}%`; v.push(b, `%${String(e.busca).replace(/\D/g, '') || '§'}%`, b, b); }
     if (e.etapa) {
@@ -544,7 +545,7 @@ const IMPL = {
   ficha_lead(e, ctx) {
     const id = idValido(e.lead_id);
     const l = get(
-      `SELECT l.*, s.name AS etapa, s.kind, u.name AS responsavel FROM leads l JOIN stages s ON s.id = l.stage_id LEFT JOIN users u ON u.id = l.owner_id WHERE l.id = ?`,
+      `SELECT l.*, s.name AS etapa, s.kind, u.name AS responsavel FROM leads l JOIN stages s ON s.id = l.stage_id LEFT JOIN users u ON u.id = l.owner_id WHERE l.id = ? AND amb_ok(l.ambiente_id)`,
       [id]
     );
     if (!l) throw new Error(`Lead ${e.lead_id} não existe`);
@@ -574,7 +575,7 @@ const IMPL = {
 
   formularios(e, ctx) {
     const { desde, ate } = periodo(e, ctx);
-    const f = ["(json_extract(l.extra, '$.form_id') IS NOT NULL OR json_extract(l.extra, '$.formulario') IS NOT NULL)"];
+    const f = ["(json_extract(l.extra, '$.form_id') IS NOT NULL OR json_extract(l.extra, '$.formulario') IS NOT NULL)", 'amb_ok(l.ambiente_id)'];
     const v = [];
     if (desde) { f.push('l.created_at >= ?'); v.push(desde); }
     if (ate) { f.push('l.created_at <= ?'); v.push(ate); }
@@ -616,7 +617,7 @@ const IMPL = {
 
   reunioes(e, ctx) {
     const { desde, ate } = periodo(e, ctx, '7d');
-    const f = ['c.start_time >= ?'];
+    const f = ['c.start_time >= ?', 'amb_ok(c.ambiente_id)'];
     const v = [desde];
     if (ate) { f.push('c.start_time <= ?'); v.push(ate); }
     if (e.status === 'ativas') f.push("c.status = 'active'");
@@ -646,13 +647,14 @@ const IMPL = {
     if (/\big_\w+/i.test(String(e.sql || '')) && !['instagram', 'instagram_desempenho', 'instagram_comentarios'].some((c) => temPermissao(ctx.userId, c))) {
       throw new Error('Este usuário não tem acesso aos dados do Instagram');
     }
-    const r = await consultar(e.sql);
+    // Só os dados do ambiente da Selene (a consulta roda com as tabelas "filtradas" por ambiente)
+    const r = await consultar(e.sql, { ambiente: escopoDaConsulta() });
     if (r.erro) throw new Error(r.erro);
     return cortar(json(r), 30000);
   },
 
   async ver_midia(e, ctx) {
-    const m = get('SELECT id, type, media_mime, media_name, media_path, legenda, transcricao, texto_extraido, chat_jid, lead_id FROM wa_messages WHERE id = ?', [idValido(e.mensagem_id)]);
+    const m = get('SELECT id, type, media_mime, media_name, media_path, legenda, transcricao, texto_extraido, chat_jid, lead_id FROM wa_messages WHERE id = ? AND num_ok(instance_id)', [idValido(e.mensagem_id)]);
     if (!m) throw new Error('Mensagem não encontrada');
     if (m.type === 'audio') {
       ctx.progresso('Transcrevendo o áudio');
@@ -724,4 +726,11 @@ export async function executarFerramenta(nome, entrada, ctx) {
   } catch (err) {
     return { conteudo: `Erro: ${err.message}`, erro: true };
   }
+}
+
+// Para a consulta livre ao banco: em que ambiente a Selene está e quais números/perfis ele usa
+function escopoDaConsulta() {
+  const id = ambienteAtual();
+  if (!id || !ambientePrincipal()) return null;
+  return { id, principal: ambientePrincipal(), numeros: numerosDoAmbiente(id), perfis: perfisDoAmbiente(id) };
 }

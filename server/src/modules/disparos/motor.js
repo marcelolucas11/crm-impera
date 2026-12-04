@@ -6,6 +6,7 @@
 //   2) respeita o timer entre contatos (fixo ou aleatório) e o descanso a cada lote;
 //   3) envia os blocos do fluxo em ordem, com a espera e o "digitando…/gravando áudio…" de cada bloco.
 // A tela acompanha pelo evento "disparos" (tempo real) e pelo estado ao vivo de cada campanha.
+import { ambienteAtual, ambientePrincipal, noAmbiente, numerosDoAmbiente } from '../../ambiente.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -33,11 +34,12 @@ const padrao = {
     const { avisarDigitando } = await import('../whatsapp/envio.js');
     return avisarDigitando(numeroId, jid, estado);
   },
-  // Número que vai enviar (o escolhido, ou qualquer conectado quando a campanha aceita "qualquer número")
+  // Número que vai enviar (o escolhido, ou qualquer número DESTE ambiente conectado quando a campanha aceita "qualquer")
   async numeroConectado(numeroId) {
-    const { socketConectado, algumConectado } = await import('../whatsapp/instancias.js');
+    const { socketConectado } = await import('../whatsapp/instancias.js');
     if (numeroId) return socketConectado(numeroId) ? numeroId : null;
-    return algumConectado()?.id ?? null;
+    const proprios = ambienteAtual() ? numerosDoAmbiente(ambienteAtual(), { acesso: false }) : [];
+    return proprios.find((n) => socketConectado(n)) ?? null;
   },
   async resolverJid(numeroId, { leadId, phone }) {
     if (leadId) {
@@ -356,7 +358,9 @@ export function garantirWorker(campanhaId) {
   }
   const w = { estado: null, acordar: null, timer: null, motivo: null };
   workers.set(id, w);
-  laco(id, w)
+  // A campanha roda no ambiente dela (os envios só podem sair pelos números desse ambiente)
+  const amb = get('SELECT ambiente_id FROM disparo_campanhas WHERE id = ?', [id])?.ambiente_id || ambientePrincipal();
+  noAmbiente(amb, () => laco(id, w))
     .catch((err) => console.error(`[disparos] campanha #${id} parou com erro:`, err.message))
     .finally(() => {
       clearTimeout(w.timer);

@@ -45,21 +45,31 @@ export default function IaPagina(props) {
   return <ProvedorAvisos><Conteudo {...props} /></ProvedorAvisos>;
 }
 
-function SoAgente({ user, aoAbrirConversa }) {
+// A Selene (assistente pessoal) é de cada pessoa e trabalha com os dados do ambiente DELA, mesmo com a aba em outro
+function AvisoSelene({ ambiente }) {
+  const t = useT();
+  if (!ambiente?.ativo || ambiente.proprio) return null;
+  return <div className="dp-dica-admin">{t('ambientes.selene.outroAmbiente', { nome: ambiente.ativo.nome })}</div>;
+}
+
+function SoAgente({ user, ambiente, aoAbrirConversa }) {
   const t = useT();
   const [nome, setNome] = useState(() => { try { return localStorage.getItem('crm.agente.nome') || 'Alice'; } catch { return 'Alice'; } });
   const mudarNome = useCallback((n) => { if (!n) return; setNome(n); try { localStorage.setItem('crm.agente.nome', n); } catch { /* sem armazenamento */ } }, []);
   return (
     <div className="pagina pagina-larga dp-pagina ia-pagina">
       <div className="cabecalho-pagina ia-cabecalho"><h1>{t('ia.aba.agente', { nome })}</h1></div>
+      <AvisoSelene ambiente={ambiente} />
       <AgentePagina user={user} aoAbrirConversa={aoAbrirConversa} aoMudarNome={mudarNome} />
     </div>
   );
 }
 
-function Conteudo({ user, aoAbrirConversa }) {
+function Conteudo({ user, ambiente, aoAbrirConversa }) {
   const aviso = useAviso();
-  const admin = user?.role === 'admin';
+  // Configura a Alice deste ambiente: ADM ou quem tem "Configurar o ambiente" nele
+  const admin = pode(user, 'configurar');
+  const adm = user?.role === 'admin';
   const [dados, setDados] = useState(null);
   const [cfg, setCfg] = useState(null);
   const [alterado, setAlterado] = useState(false);
@@ -106,10 +116,12 @@ function Conteudo({ user, aoAbrirConversa }) {
     } catch (e) { aviso(e.message, 'erro'); } finally { setSalvando(false); }
   };
 
+  // escopo: 'global' (chave da empresa, só ADM) ou 'propria' (só deste ambiente)
+  const escopoChave = () => (cfg?.chave_modo === 'propria' ? 'propria' : 'global');
   const salvarChave = async () => {
     setSalvando(true);
     try {
-      const d = await api('/ia/chave', { method: 'PUT', body: { chave, ...(workspace !== null ? { workspace_id: workspace } : {}) } });
+      const d = await api('/ia/chave', { method: 'PUT', body: { chave, escopo: escopoChave(), ...(workspace !== null ? { workspace_id: workspace } : {}) } });
       setChave('');
       setCfg((c) => ({ ...c, ...pegarChave(d.config) }));
       setDados((x) => ({ ...x, config: d.config }));
@@ -121,10 +133,27 @@ function Conteudo({ user, aoAbrirConversa }) {
   const removerChave = async () => {
     if (!confirm('Remover a chave da API? A IA será desligada.')) return;
     try {
-      const d = await api('/ia/chave', { method: 'DELETE' });
+      const d = await api(`/ia/chave?escopo=${escopoChave()}`, { method: 'DELETE' });
       setCfg((c) => ({ ...c, ...pegarChave(d.config), ativo: false }));
       setDados((x) => ({ ...x, config: d.config }));
       aviso('Chave removida', 'info');
+    } catch (e) { aviso(e.message, 'erro'); }
+  };
+
+  const mudarModoChave = async (modo) => {
+    try {
+      const d = await api('/ia/chave/modo', { method: 'PUT', body: { modo } });
+      setCfg((c) => ({ ...c, ...pegarChave(d.config) }));
+      setDados((x) => ({ ...x, config: d.config }));
+      aviso(modo === 'propria' ? t('ambientes.chave.usandoPropria') : t('ambientes.chave.usandoGlobal'), 'info');
+    } catch (e) { aviso(e.message, 'erro'); }
+  };
+  // "Alice atende neste número": liga/desliga na hora (só números de que este ambiente é dono)
+  const mudarIaNoNumero = async (n, ligado) => {
+    try {
+      await api(`/whatsapp/numeros/${n.id}`, { method: 'PATCH', body: { ia_atende: ligado } });
+      setDados((x) => ({ ...x, numeros: x.numeros.map((y) => (y.id === n.id ? { ...y, ia_atende: ligado } : y)) }));
+      aviso(ligado ? t('ambientes.numero.aliceLigada', { nome: n.nome }) : t('ambientes.numero.aliceDesligada', { nome: n.nome }), 'info');
     } catch (e) { aviso(e.message, 'erro'); }
   };
 
@@ -207,7 +236,7 @@ function Conteudo({ user, aoAbrirConversa }) {
           {podeAgente && <button type="button" role="tab" aria-selected={aba === 'agente'} className={aba === 'agente' ? 'ativo' : ''} onClick={() => setAba('agente')}>{t('ia.aba.agente', { nome: nomeAgente })}</button>}
         </div>
       </div>
-      {aba === 'agente' && podeAgente ? <AgentePagina user={user} aoAbrirConversa={aoAbrirConversa} aoMudarNome={mudarNomeAgente} /> : aba === 'organizador' ? <OrganizadorKanban admin={admin} /> : aba === 'followup' ? <FollowupLembretes admin={admin} aoAbrirConversa={aoAbrirConversa} /> : (
+      {aba === 'agente' && podeAgente ? <><AvisoSelene ambiente={ambiente} /><AgentePagina user={user} aoAbrirConversa={aoAbrirConversa} aoMudarNome={mudarNomeAgente} /></> : aba === 'organizador' ? <OrganizadorKanban admin={admin} /> : aba === 'followup' ? <FollowupLembretes admin={admin} aoAbrirConversa={aoAbrirConversa} /> : (
       <div className="dp-aba">
         <section className={`dp-mestre ${cfg.ativo ? 'ligada' : ''}`}>
           <div className="dp-mestre-icone"><Bot size={22} /></div>
@@ -225,7 +254,7 @@ function Conteudo({ user, aoAbrirConversa }) {
           <Interruptor grande ligado={cfg.ativo} disabled={!admin || salvando} aoMudar={(ativo) => salvar({ ativo })} rotulo={cfg.ativo ? 'Ligada' : 'Desligada'} />
         </section>
 
-        {!admin && <div className="dp-dica-admin">Só administradores alteram a IA. Você pode ver a configuração e as conversas.</div>}
+        {!admin && <div className="dp-dica-admin">{t('ambientes.ia.soQuemConfigura')}</div>}
         {dados.saudacao_disparos_ativa && cfg.iniciar_formulario && (
           <div className="dp-dica-admin">
             A <b>saudação automática do Yay! Forms</b> (aba Disparos) está ligada. Enquanto ela estiver ligada, a IA não manda a primeira mensagem
@@ -280,10 +309,20 @@ function Conteudo({ user, aoAbrirConversa }) {
             {admin && (
               <section className="cartao-secao">
                 <h2><KeyRound size={16} /> Chave da API da Anthropic</h2>
+                <div className="ia-modos" role="radiogroup" aria-label={t('ambientes.chave.titulo')}>
+                  <button type="button" role="radio" aria-checked={cfg.chave_modo !== 'propria'} className={cfg.chave_modo !== 'propria' ? 'ativo' : ''} onClick={() => cfg.chave_modo === 'propria' && mudarModoChave('global')}>
+                    <b>{t('ambientes.chave.global')}</b><small>{cfg.chave_global_configurada ? t('ambientes.chave.globalDica', { final: cfg.chave_global_final }) : t('ambientes.chave.globalVazia')}</small>
+                  </button>
+                  <button type="button" role="radio" aria-checked={cfg.chave_modo === 'propria'} className={cfg.chave_modo === 'propria' ? 'ativo' : ''} onClick={() => cfg.chave_modo !== 'propria' && mudarModoChave('propria')}>
+                    <b>{t('ambientes.chave.propria')}</b><small>{t('ambientes.chave.propriaDica')}</small>
+                  </button>
+                </div>
+                {cfg.chave_modo !== 'propria' && !adm && <p className="suave pequeno">{t('ambientes.chave.soAdm')}</p>}
+                {(cfg.chave_modo === 'propria' || adm) && <>
                 {cfg.chave_configurada ? (
                   <div className="ia-linha">
                     <span>Chave <TextoSecreto valor={cfg.chave_final} /> {cfg.chave_origem === 'env' ? <span className="suave pequeno">(do arquivo .env)</span> : null}</span>
-                    {cfg.chave_origem === 'painel' && <button type="button" className="btn btn-pequeno btn-perigo-leve" onClick={removerChave}><Trash2 size={13} /> Remover</button>}
+                    {(cfg.chave_origem === 'global' || cfg.chave_origem === 'propria' || cfg.chave_origem === 'painel') && <button type="button" className="btn btn-pequeno btn-perigo-leve" onClick={removerChave}><Trash2 size={13} /> Remover</button>}
                   </div>
                 ) : <p className="suave pequeno">Crie uma chave em console.anthropic.com (API keys) e cole aqui. Ela fica guardada só no servidor do CRM.</p>}
                 <div className="ia-linha">
@@ -297,6 +336,7 @@ function Conteudo({ user, aoAbrirConversa }) {
                   </div>
                   <span className="suave pequeno">No Console: Settings → Workspaces → copie o ID do workspace onde estão os créditos.</span>
                 </label>
+                </>}
               </section>
             )}
 
@@ -515,17 +555,12 @@ function Conteudo({ user, aoAbrirConversa }) {
                     <input className="dp-inline-num" type="number" min={0} max={15} value={cfg.intervalo_blocos_seg ?? 2} disabled={!admin} onChange={(e) => mudar({ intervalo_blocos_seg: Number(e.target.value) })} /> s entre um e outro (com "digitando…").</span>
                 </div>
                 <div className="dp-config-item">
-                  <span className="dp-config-titulo">Números em que atua</span>
-                  {!dados.numeros.length && <span className="suave pequeno">Nenhum número cadastrado.</span>}
+                  <span className="dp-config-titulo">{t('ambientes.numero.emQueAtua')}</span>
+                  <span className="suave pequeno">{t('ambientes.numero.emQueAtuaDica')}</span>
+                  {!dados.numeros.length && <span className="suave pequeno">{t('ambientes.numero.nenhumDoAmbiente')}</span>}
                   {dados.numeros.map((n) => (
                     <label key={n.id} className="dp-check">
-                      <input type="checkbox" disabled={!admin} checked={!cfg.numero_ids.length || cfg.numero_ids.includes(n.id)}
-                        onChange={(e) => {
-                          const todos = dados.numeros.map((x) => x.id);
-                          const atuais = cfg.numero_ids.length ? cfg.numero_ids : todos;
-                          const novos = e.target.checked ? [...atuais, n.id] : atuais.filter((x) => x !== n.id);
-                          mudar({ numero_ids: novos.length === todos.length ? [] : novos });
-                        }} />
+                      <input type="checkbox" disabled={!admin} checked={Boolean(n.ia_atende)} onChange={(e) => mudarIaNoNumero(n, e.target.checked)} />
                       <span>{n.nome}{n.phone ? ` · ${formatarTelefone(n.phone)}` : ''}</span>
                     </label>
                   ))}
@@ -558,7 +593,10 @@ function Conteudo({ user, aoAbrirConversa }) {
   );
 }
 
-const pegarChave = (c) => ({ chave_configurada: c.chave_configurada, chave_final: c.chave_final, chave_origem: c.chave_origem, workspace_id: c.workspace_id });
+const pegarChave = (c) => ({
+  chave_configurada: c.chave_configurada, chave_final: c.chave_final, chave_origem: c.chave_origem, workspace_id: c.workspace_id,
+  chave_modo: c.chave_modo, chave_global_configurada: c.chave_global_configurada, chave_global_final: c.chave_global_final,
+});
 
 function ConversasDaIa({ conversas, filtro, setFiltro, aoAbrir, admin }) {
   return (

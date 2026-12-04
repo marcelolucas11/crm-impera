@@ -36,7 +36,7 @@ const limitesIso = ({ de, ate }) => ({ desde: new Date(inicioDoDia(de)).toISOStr
 
 function filtroPerfil(perfilId, alias = '') {
   const col = `${alias ? `${alias}.` : ''}perfil_id`;
-  return perfilId ? { sql: ` AND ${col} = ?`, v: [perfilId] } : { sql: ` AND ${col} IN (SELECT id FROM ig_perfis WHERE ativo = 1)`, v: [] };
+  return perfilId ? { sql: ` AND ${col} = ?`, v: [perfilId] } : { sql: ` AND ${col} IN (SELECT id FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id))`, v: [] };
 }
 
 /** Linhas diárias da conta no período (somando os perfis quando não há um escolhido) */
@@ -55,7 +55,7 @@ function diasDaConta(perfilId, p) {
 
 /** Seguidores de cada dia: a foto do dia quando existe; nos dias sem foto, reconstrói pelo saldo de quem seguiu/deixou */
 function serieSeguidores(perfilId, p) {
-  const perfis = perfilId ? [perfilId] : all('SELECT id FROM ig_perfis WHERE ativo = 1').map((x) => x.id);
+  const perfis = perfilId ? [perfilId] : all('SELECT id FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)').map((x) => x.id);
   const total = new Map();
   const hoje = diaNoFuso();
   const nulo = (x) => x === null || x === undefined;
@@ -96,7 +96,7 @@ function postsNoPeriodo(perfilId, p, { produto = null } = {}) {
 
 /** Leads do Yay! Forms que vieram do Instagram (UTM com o texto configurado no perfil; padrão: instagram, ig) */
 function leadsFormularioDoInstagram(perfilId, { desde, ate }) {
-  const perfis = perfilId ? all('SELECT * FROM ig_perfis WHERE id = ?', [perfilId]) : all('SELECT * FROM ig_perfis WHERE ativo = 1');
+  const perfis = perfilId ? all('SELECT * FROM ig_perfis WHERE id = ?', [perfilId]) : all('SELECT * FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)');
   const termos = new Set();
   for (const p of perfis) {
     const cfg = configDoPerfil(p);
@@ -246,7 +246,7 @@ export function painel({ perfilId = null, inicio = null, fim = null, dias = 30 }
     por_formato: Object.values(porFormato).sort((a, b) => b.media_visualizacoes - a.media_visualizacoes),
     horarios: horarios(perfilId), publico: publico(perfilId), funil: funil(atual),
     perfis: perfilId ? null : comparativoPerfis(p),
-    coleta: get(`SELECT max(sync_conta_em) AS conta, max(sync_posts_em) AS posts, min(conta_desde) AS desde FROM ig_perfis WHERE ativo = 1${perfilId ? ' AND id = ?' : ''}`, perfilId ? [perfilId] : []),
+    coleta: get(`SELECT max(sync_conta_em) AS conta, max(sync_posts_em) AS posts, min(conta_desde) AS desde FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)${perfilId ? ' AND id = ?' : ''}`, perfilId ? [perfilId] : []),
   };
 }
 
@@ -314,7 +314,7 @@ export function publico(perfilId) {
 }
 
 function comparativoPerfis(p) {
-  return all('SELECT id, username, nome, seguidores FROM ig_perfis WHERE ativo = 1 ORDER BY seguidores DESC').map((x) => {
+  return all('SELECT id, username, nome, seguidores FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id) ORDER BY seguidores DESC').map((x) => {
     const r = resumoDoPeriodo(x.id, p);
     return {
       perfil_id: x.id, username: x.username, seguidores: x.seguidores, ganho_seguidores: r.ganho_seguidores, visualizacoes: r.visualizacoes,

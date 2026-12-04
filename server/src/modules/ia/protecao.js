@@ -13,6 +13,9 @@
 // O estado fica em integration_state 'ia_protecao'.
 import { all, get, run } from '../../db.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
+import { ambienteAtual } from '../../ambiente.js';
+// Ambientes: cada ambiente tem os números dele, então as travas e os contadores são de cada ambiente
+// (ia_registro.ambiente_id; o estado 'ia_protecao' já é guardado por ambiente).
 
 const ESTADO = 'ia_protecao';
 const MIN = 60000;
@@ -26,7 +29,7 @@ const ms = (v) => (v ? new Date(v).getTime() : 0);
 const entre = (min, max, aleatorio) => min + (max - min) * aleatorio();
 
 function contarEnviadas(desdeMs) {
-  return get("SELECT count(*) AS n FROM ia_registro WHERE tipo = 'enviada' AND created_at >= ?", [iso(desdeMs)]).n;
+  return get("SELECT count(*) AS n FROM ia_registro WHERE tipo = 'enviada' AND created_at >= ? AND amb_ok(ambiente_id)", [iso(desdeMs)]).n;
 }
 
 // Meia-noite (início do dia) no fuso, em ms. desloca = 1 dá a próxima meia-noite.
@@ -48,7 +51,7 @@ function inicioJanelaNovos(cfg, agoraMs) {
 function quandoLiberaNovos(cfg, agoraMs) {
   if (cfg.zerar_novos_meia_noite) return meiaNoiteNoFuso(agoraMs, cfg.fuso, 1);
   const t = get(`SELECT min(t) AS t FROM (SELECT min(created_at) AS t FROM ia_registro WHERE tipo = 'enviada' AND conversa_id IS NOT NULL
-          GROUP BY conversa_id) WHERE t >= ?`, [iso(inicioJanelaNovos(cfg, agoraMs))])?.t;
+          AND amb_ok(ambiente_id) GROUP BY conversa_id) WHERE t >= ?`, [iso(inicioJanelaNovos(cfg, agoraMs))])?.t;
   return t ? ms(t) + DIA + 1000 : null;
 }
 
@@ -56,14 +59,14 @@ function quandoLiberaNovos(cfg, agoraMs) {
 function contarLeadsNovos(desdeMs) {
   return get(
     `SELECT count(*) AS n FROM (SELECT conversa_id, min(created_at) AS t FROM ia_registro
-      WHERE tipo = 'enviada' AND conversa_id IS NOT NULL GROUP BY conversa_id) WHERE t >= ?`,
+      WHERE tipo = 'enviada' AND conversa_id IS NOT NULL AND amb_ok(ambiente_id) GROUP BY conversa_id) WHERE t >= ?`,
     [iso(desdeMs)]
   ).n;
 }
 
 // Quando a mensagem mais antiga da janela "sai" dela, abre uma vaga
 function quandoLibera(janelaMs, agoraMs) {
-  const t = get("SELECT min(created_at) AS t FROM ia_registro WHERE tipo = 'enviada' AND created_at >= ?", [iso(agoraMs - janelaMs)])?.t;
+  const t = get("SELECT min(created_at) AS t FROM ia_registro WHERE tipo = 'enviada' AND created_at >= ? AND amb_ok(ambiente_id)", [iso(agoraMs - janelaMs)])?.t;
   const libera = t ? ms(t) + janelaMs + 1000 : agoraMs + 5 * MIN;
   return Math.max(libera, agoraMs + 30000);
 }
@@ -140,7 +143,7 @@ export function retomarAgora() {
  */
 export function reavaliarEspera({ agoraMs = Date.now(), apenasNovos = false } = {}) {
   const ids = all(
-    `SELECT id FROM ia_conversas WHERE status = 'ativa' AND proxima_em IS NOT NULL AND proxima_em > ?
+    `SELECT id FROM ia_conversas WHERE status = 'ativa' AND proxima_em IS NOT NULL AND proxima_em > ? AND amb_ok(ambiente_id)
       ${apenasNovos ? 'AND mensagens_ia = 0' : ''} ORDER BY proxima_em, id`,
     [iso(agoraMs + 60000)]
   ).map((c) => c.id);
@@ -175,18 +178,25 @@ export function statusProtecao(cfg, agoraMs = Date.now()) {
 // ------------------------------------------------------------------ um envio por vez (número compartilhado)
 // A Alice (primeiro contato), o follow-up e os lembretes de reunião usam o mesmo número. Enquanto um deles está
 // "digitando…"/enviando, os outros esperam a vez — nunca duas conversas sendo escritas ao mesmo tempo.
-const ocupantes = new Set();
-export const envioOcupado = () => ocupantes.size > 0;
+// Cada ambiente tem a sua vez (os números de um ambiente não esperam os de outro).
+const ocupantesPorAmbiente = new Map();
+const ocupantes = () => {
+  const a = ambienteAtual() || 0;
+  if (!ocupantesPorAmbiente.has(a)) ocupantesPorAmbiente.set(a, new Set());
+  return ocupantesPorAmbiente.get(a);
+};
+export const envioOcupado = () => ocupantes().size > 0;
 export function ocuparEnvio(quem) {
-  if (ocupantes.size && !ocupantes.has(quem)) return false;
-  ocupantes.add(quem);
+  const o = ocupantes();
+  if (o.size && !o.has(quem)) return false;
+  o.add(quem);
   return true;
 }
-export const liberarEnvio = (quem) => ocupantes.delete(quem);
+export const liberarEnvio = (quem) => ocupantes().delete(quem);
 
 // Para os testes
 export function zerarProtecao() {
-  ocupantes.clear();
+  ocupantesPorAmbiente.clear();
   salvarEstado(ESTADO, {
     descanso_ate: null, pausa_falhas_ate: null, falhas_envio: 0, enviadas_desde_descanso: 0, ultima_conversa_id: null, proximo_lead_em: null, novos_zerado_em: null,
   });

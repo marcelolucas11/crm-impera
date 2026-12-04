@@ -16,6 +16,7 @@
 // Atenção: conexão por QR code não é oficial. O WhatsApp pode banir números que mandam
 // mensagens em massa ou de forma automatizada. Este módulo só envia o que uma pessoa faz no CRM,
 // com um intervalo mínimo entre envios.
+import { paraCadaAmbienteSync, noAmbiente, semAmbiente, donoDoNumero, ambienteAtual, ambienteParaGravar, recarregarAmbientes, nomeDoAmbiente } from '../../ambiente.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -116,10 +117,17 @@ export function definirFabricaSocket(fn, libFalsa) {
   if (libFalsa) definirBiblioteca(libFalsa);
 }
 
-export function listarNumeros() {
-  return all('SELECT id, name, phone, created_at FROM wa_instances ORDER BY id').map((n) => {
+// Números do ambiente atual (os dele e os liberados para ele). dono = o número é deste ambiente (pode ligar a Alice,
+// conectar, renomear); senão é só para atendimento humano.
+export function listarNumeros({ todos = false } = {}) {
+  const atual = ambienteAtual();
+  return all(`SELECT id, name, phone, created_at, ambiente_id, ia_atende, rodizio FROM wa_instances ${todos ? '' : 'WHERE num_ok(id)'} ORDER BY id`).map((n) => {
     const e = estado(n.id);
-    return { ...n, status: e.status, qr: e.qr, erro: e.erro, historico: progressoDe(n.id) };
+    return {
+      ...n, ia_atende: Boolean(n.ia_atende), rodizio: Boolean(n.rodizio),
+      dono: !atual || n.ambiente_id === atual, ambiente_nome: nomeDoAmbiente(n.ambiente_id),
+      status: e.status, qr: e.qr, erro: e.erro, historico: progressoDe(n.id),
+    };
   });
 }
 
@@ -162,10 +170,13 @@ export async function conectar(id) {
   e.sock = sock;
   e.abriu = false;
 
+  // Tudo o que chega por este número roda no ambiente dono dele (o lead novo nasce lá, a IA de lá decide).
+  // O dono é conferido a cada evento: se o ADM passar o número para outro ambiente, o próximo evento já vai para o novo.
+  const noDono = (fn) => noAmbiente(donoDoNumero(id), fn);
   const protegido = (nome, fn) => (...args) => {
-    Promise.resolve()
+    noDono(() => Promise.resolve()
       .then(() => fn(...args))
-      .catch((err) => console.error(`[whatsapp #${id}] erro em ${nome}:`, err.message));
+      .catch((err) => console.error(`[whatsapp #${id}] erro em ${nome}:`, err.message)));
   };
 
   // Depois que a sessão é apagada (desconectado pelo celular), o Baileys ainda pode tentar salvar:
@@ -174,7 +185,7 @@ export async function conectar(id) {
     if (!fs.existsSync(pastaDe(id))) return; // sessão apagada
     Promise.resolve(saveCreds(...args)).catch((err) => console.error(`[whatsapp #${id}] erro ao salvar sessão:`, err.message));
   });
-  sock.ev.on('connection.update', (u) => aoAtualizarConexao(id, sock, u, lib));
+  sock.ev.on('connection.update', (u) => noDono(() => aoAtualizarConexao(id, sock, u, lib)));
   sock.ev.on('messages.upsert', protegido('mensagem', async ({ messages, type }) => {
     // Mensagem enviada pelo próprio celular: ele está acordado, a importação do histórico pode continuar já
     if (type === 'notify' && (messages || []).some((m) => m?.key?.fromMe)) celularDeuSinal(id);
@@ -188,7 +199,7 @@ export async function conectar(id) {
   let filaHistorico = Promise.resolve();
   sock.ev.on('messaging-history.set', (dados) => {
     filaHistorico = filaHistorico
-      .then(() => aoReceberHistorico(id, sock, lib, dados))
+      .then(() => noDono(() => aoReceberHistorico(id, sock, lib, dados)))
       .catch((err) => console.error(`[whatsapp #${id}] erro no histórico:`, err.message));
   });
   sock.ev.on('messages.update', protegido('atualização', (lista) => aoAtualizarMensagens(lib, lista)));
@@ -379,7 +390,8 @@ async function processarFilaFotos() {
   let novas = 0;
   try {
     while (filaFotos.length) {
-      const e = algumConectado();
+      // Foto de perfil é pública e fica num cache só: qualquer número conectado serve para buscar
+      const e = semAmbiente(() => algumConectado());
       if (!e) break;
       const jids = filaFotos.shift();
       naFila.delete(jids[0]);
@@ -435,8 +447,10 @@ export function arquivoDaFoto(jids) {
 
 // ---------------------------------------------------------------- números
 
-export function criarNumero(nome) {
-  const { lastInsertRowid } = run('INSERT INTO wa_instances (name) VALUES (?)', [nome]);
+// Número novo: o dono é o ambiente em que foi criado (ou o principal, sem ambiente)
+export function criarNumero(nome, ambienteId = ambienteParaGravar()) {
+  const { lastInsertRowid } = run('INSERT INTO wa_instances (name, ambiente_id) VALUES (?, ?)', [nome, ambienteId || null]);
+  recarregarAmbientes();
   return Number(lastInsertRowid);
 }
 
@@ -461,6 +475,7 @@ export async function removerNumero(id) {
   await desconectar(id);
   run('DELETE FROM wa_instances WHERE id = ?', [id]);
   instancias.delete(id);
+  recarregarAmbientes();
 }
 
 export async function iniciarTodos() {
@@ -468,7 +483,8 @@ export async function iniciarTodos() {
   ff.ffmpeg().catch(() => {});
   // Na subida: liga ao lead toda conversa que ainda não estava ligada (barato e idempotente)
   try {
-    const n = religarTudo();
+    // Em cada ambiente: as conversas dos números dele com os leads dele
+    const n = paraCadaAmbienteSync(() => religarTudo()).reduce((a, b) => a + (b || 0), 0);
     if (n) console.log(`[whatsapp] ${n} conversa(s) ligada(s) a leads`);
   } catch (err) {
     console.error('[whatsapp] erro ao religar conversas e leads:', err.message);

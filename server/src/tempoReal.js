@@ -5,6 +5,9 @@
 // chegava, e a tela de uma conversa podia não saber que tinha mensagem nova nela.
 // Cada aviso só vai para quem pode ver aquilo: os da assistente só para o dono, os de chamada e presença só para quem
 // usa o WhatsApp, os do Instagram só para quem tem acesso ao Instagram.
+// Ambientes: cada aviso leva o ambiente em que aconteceu e só vai para quem está naquele ambiente (ou num ambiente que
+// usa um número/perfil compartilhado daquele dono). Avisos sem ambiente (do sistema) vão para todos.
+import { ambienteAtual, numerosDoAmbiente, perfisDoAmbiente, donoDoNumero, donoDoPerfil } from './ambiente.js';
 
 const clientes = new Set(); // { res, userId, pode(chave) }
 const pendentes = new Map();
@@ -35,6 +38,7 @@ export function abrirCanal(req, res) {
   const cliente = {
     res,
     userId: user.id ?? null,
+    ambiente: req.ambiente?.id ?? null,
     pode: (chave) => user.role === 'admin' || [].concat(chave).some((c) => efetivas[c]),
   };
   clientes.add(cliente);
@@ -45,6 +49,15 @@ export function abrirCanal(req, res) {
     clearInterval(manter);
     clientes.delete(cliente);
   });
+}
+
+// Ambientes cujos avisos este cliente recebe: o dele + os donos dos números/perfis compartilhados com ele
+function ambientesVistos(cliente) {
+  if (!cliente.ambiente) return null;
+  const vistos = new Set([cliente.ambiente]);
+  for (const n of numerosDoAmbiente(cliente.ambiente)) { const d = donoDoNumero(n); if (d) vistos.add(d); }
+  for (const p of perfisDoAmbiente(cliente.ambiente)) { const d = donoDoPerfil(p); if (d) vistos.add(d); }
+  return vistos;
 }
 
 function recebe(cliente, tipo, dados) {
@@ -59,18 +72,22 @@ const iguais = (a, b) => {
 
 export function emitir(tipo, dados = {}) {
   if (!clientes.size) return;
+  const amb = dados?.ambiente_id ?? ambienteAtual();
   const atual = pendentes.get(tipo);
   if (atual) {
     // Rajada grande (ex.: importação): guarda só até o teto; acima disso a tela recarrega tudo ("muitos")
-    if (atual.lista.length > MAX_LOTE) atual.lista[atual.lista.length - 1] = dados;
-    else if (!atual.lista.some((d) => iguais(d, dados))) atual.lista.push(dados);
+    if (atual.lista.length > MAX_LOTE) { atual.lista[atual.lista.length - 1] = dados; atual.ambs[atual.ambs.length - 1] = amb; } else if (!atual.lista.some((d, i) => iguais(d, dados) && atual.ambs[i] === amb)) {
+      atual.lista.push(dados);
+      atual.ambs.push(amb);
+    }
     return;
   }
-  const item = { lista: [dados] };
+  const item = { lista: [dados], ambs: [amb] };
   pendentes.set(tipo, item);
   setTimeout(() => {
     pendentes.delete(tipo);
-    const { lista } = item;
+    const { lista: todos, ambs } = item;
+    const semAmbiente = ambs.every((a) => !a);
     // O último aviso continua no formato de sempre e as marcas "true" de qualquer aviso do grupo (numeros, historico...)
     // valem para o grupo todo; os identificadores de cada aviso (conversa, chat...) vão em "lote"
     const juntar = (itens) => {
@@ -79,12 +96,19 @@ export function emitir(tipo, dados = {}) {
       for (const d of itens) for (const [k, v] of Object.entries(d || {})) if (v === true) marcas[k] = true;
       return { ...itens[itens.length - 1], ...marcas, ...(itens.length > MAX_LOTE ? { muitos: true } : { lote: itens }) };
     };
-    const corpo = juntar(lista);
+    const corpo = juntar(todos);
     // Avisos da assistente são de um usuário só: cada um recebe só os seus
     const porUsuario = tipo === 'agente';
     const linhaGeral = porUsuario ? null : `event: ${tipo}\ndata: ${JSON.stringify(corpo)}\n\n`;
     for (const c of clientes) {
       let linha = linhaGeral;
+      let lista = todos;
+      if (!semAmbiente && c.ambiente) {
+        const vistos = ambientesVistos(c);
+        lista = todos.filter((_, i) => !ambs[i] || vistos.has(ambs[i]));
+        if (!lista.length) continue;
+        if (lista.length !== todos.length && !porUsuario) linha = `event: ${tipo}\ndata: ${JSON.stringify(juntar(lista))}\n\n`;
+      }
       if (porUsuario) {
         const meus = lista.filter((d) => !d?.usuario || d.usuario === c.userId);
         if (!meus.length) continue;

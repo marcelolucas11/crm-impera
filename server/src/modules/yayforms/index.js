@@ -12,6 +12,8 @@ import { idValido, iguaisSeguro } from '../../util.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { aoReceberLeadYay } from '../disparos/servico.js';
 import { avisarGancho } from '../../ganchos.js';
+import { noAmbiente, semAmbiente, ambientePrincipal, nomeDoAmbiente } from '../../ambiente.js';
+import { decidirDestino } from '../ambientes/distribuicao.js';
 import {
   opcoesDoParser, prepararCatalogo, conhecerFormulario, aplicarNomes, sincronizar, conectarComToken, removerToken,
   montarStatus, infoFormulario, tokenYay, esquecerCache,
@@ -197,6 +199,65 @@ function receber(eventoId, body) {
   return { leadId, novo, tipo };
 }
 
+// ------------------------------------------------------------------ distribuição entre ambientes
+// A resposta do formulário vai para o ambiente decidido pela distribuição (Administração → Distribuição de leads) ou,
+// se o contato já é lead em algum ambiente, para esse lead. Tudo o que vem depois (criar o lead, a saudação automática,
+// a Alice) roda dentro desse ambiente.
+async function receberDistribuido(eventoId, body, { esperouMs = 0 } = {}) {
+  if (!ambientePrincipal()) {
+    const r = receber(eventoId, body);
+    if (!r.duplicado) { conhecerFormulario(body); saudar(r); }
+    return r;
+  }
+  const respostaId = body.response?.id ? String(body.response.id) : null;
+  const anterior = respostaId && semAmbiente(() => get(
+    `SELECT e.lead_id, l.ambiente_id FROM webhook_events e JOIN leads l ON l.id = e.lead_id
+      WHERE e.source = 'yayforms' AND e.status = 'processed' AND e.id != ? AND e.resposta_id = ?
+      ORDER BY e.id DESC LIMIT 1`,
+    [eventoId, respostaId]
+  ));
+  let destino = anterior ? { ambienteId: anterior.ambiente_id ?? ambientePrincipal(), modo: 'existente', motivo: 'mesma resposta do formulário' } : null;
+  if (!destino) {
+    const dados = lerDados(body);
+    destino = await decidirDestino({ phone: dados.phone, email: dados.email }, { esperouMs });
+  }
+  if (destino.esperar) {
+    run("UPDATE webhook_events SET status = 'aguardando_distribuicao' WHERE id = ?", [eventoId]);
+    return { aguardando: true };
+  }
+  return noAmbiente(destino.ambienteId, () => {
+    const r = receber(eventoId, body);
+    if (r.novo && r.leadId) {
+      registrarEvento({
+        leadId: r.leadId, type: 'distribuido',
+        data: { modo: destino.modo, motivo: destino.motivo, ambiente: nomeDoAmbiente(destino.ambienteId), numero_id: destino.numeroId || null },
+      });
+      // O 1º contato sai pelo número que a distribuição escolheu (se a Alice atende nele)
+      if (destino.numeroId) run("UPDATE leads SET extra = json_set(extra, '$.distribuicao', json(?)) WHERE id = ?", [JSON.stringify({ numero_id: destino.numeroId, modo: destino.modo }), r.leadId]);
+    }
+    if (!r.duplicado) {
+      conhecerFormulario(body);
+      saudar(r);
+    }
+    return { ...r, ambienteId: destino.ambienteId };
+  });
+}
+
+// Webhooks esperando o lead chamar no WhatsApp (modo "onde chamou"): confere a cada 30 s
+async function processarAguardando() {
+  const pendentes = all("SELECT id, payload, received_at FROM webhook_events WHERE source = 'yayforms' AND status = 'aguardando_distribuicao' ORDER BY id LIMIT 50");
+  for (const ev of pendentes) {
+    try {
+      const esperouMs = Date.now() - Date.parse(ev.received_at);
+      const r = await receberDistribuido(ev.id, lerJson(ev.payload) || {}, { esperouMs });
+      if (!r.aguardando) console.log(`[yayforms] lead distribuído depois da espera #${r.leadId}`);
+    } catch (err) {
+      run("UPDATE webhook_events SET status = 'error', error = ? WHERE id = ?", [err.message, ev.id]);
+      console.error('[yayforms] distribuição depois da espera:', err.message);
+    }
+  }
+}
+
 // Saudação automática no WhatsApp (aba Disparos). Nunca derruba o recebimento do webhook.
 function saudar(r) {
   try {
@@ -234,6 +295,7 @@ function preencherInicioDosAntigos() {
 }
 
 let relogio = null;
+let relogioDistribuicao = null;
 
 export default {
   name: 'yayforms',
@@ -246,16 +308,19 @@ export default {
       sincronizar().then((r) => (r.sem_token ? null : aplicarNomes())).catch(() => {});
     }, 6 * 60 * 60 * 1000);
     relogio.unref();
+    relogioDistribuicao = setInterval(() => { processarAguardando().catch(() => {}); }, 30000);
+    relogioDistribuicao.unref();
   },
   stop() {
     if (relogio) clearInterval(relogio);
+    if (relogioDistribuicao) clearInterval(relogioDistribuicao);
   },
   register(app) {
     preencherInicioDosAntigos();
     esquecerCache();
     const r = Router();
 
-    r.post('/:token', (req, res) => {
+    r.post('/:token', async (req, res) => {
       if (!config.yayforms.token || !iguaisSeguro(req.params.token, config.yayforms.token)) {
         return res.status(404).json({ erro: 'Não encontrado' });
       }
@@ -277,13 +342,12 @@ export default {
 
       // 2) Processa
       try {
-        const r = receber(eventoId, body);
+        // Ambiente do lead (distribuição) → cria/atualiza o lead lá; o formulário desconhecido ganha nome em segundo
+        // plano e a saudação automática / a Alice daquele ambiente entram em seguida
+        const r = await receberDistribuido(eventoId, body);
+        if (r.aguardando) return res.json({ ok: true, aguardando: true });
         if (r.duplicado) return res.json({ ok: true, lead_id: r.leadId, duplicado: true });
-        // Formulário ou pergunta que o CRM ainda não conhece: busca o nome no Yay! Forms em segundo plano
-        // e, se o webhook trouxe o texto de uma pergunta que nos leads antigos estava só com o código, corrige os antigos
-        conhecerFormulario(body);
-        saudar(r);
-        console.log(`[yayforms] ${r.novo ? 'novo lead' : r.tipo === 'form_completed' ? 'terminou o formulário:' : 'lead existente atualizado'} #${r.leadId}`);
+        console.log(`[yayforms] ${r.novo ? 'novo lead' : r.tipo === 'form_completed' ? 'terminou o formulário:' : 'lead existente atualizado'} #${r.leadId}${r.ambienteId ? ` (ambiente ${nomeDoAmbiente(r.ambienteId)})` : ''}`);
         res.json({ ok: true, lead_id: r.leadId, novo: r.novo, atualizado: Boolean(r.atualizado) });
       } catch (err) {
         run("UPDATE webhook_events SET status = 'error', error = ? WHERE id = ?", [err.message, eventoId]);
@@ -311,13 +375,13 @@ export default {
       res.json({ eventos });
     });
 
-    adm.post('/eventos/:id/reprocessar', (req, res) => {
+    adm.post('/eventos/:id/reprocessar', async (req, res) => {
       const id = idValido(req.params.id);
       const evento = id ? get("SELECT payload FROM webhook_events WHERE id = ? AND source = 'yayforms'", [id]) : null;
       if (!evento) return res.status(404).json({ erro: 'Evento não encontrado' });
       run('UPDATE webhook_events SET error = NULL WHERE id = ?', [id]);
-      const r = receber(id, lerJson(evento.payload) || {});
-      if (!r.duplicado) saudar(r);
+      // Reprocessar não depende do ambiente aberto na tela: vai para onde a distribuição mandar
+      const r = await semAmbiente(() => receberDistribuido(id, lerJson(evento.payload) || {}, { esperouMs: Infinity }));
       res.json({ ok: true, lead_id: r.leadId, novo: r.novo, duplicado: Boolean(r.duplicado) });
     });
 

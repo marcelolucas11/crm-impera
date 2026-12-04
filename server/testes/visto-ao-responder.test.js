@@ -128,6 +128,8 @@ test('envio que falha não marca; "Marcar como lida" do menu continua marcando',
 
 test('envio automático (disparo, IA, lembrete) não marca como lida', async () => {
   const envio = await import('../src/modules/whatsapp/envio.js');
+  // Ambientes: automação da IA só sai por número com "Alice atende neste número" ligado
+  db.run('UPDATE wa_instances SET ia_atende = 1 WHERE id = 1');
   await envio.enviar(1, { jid: GRUPO }, { texto: 'Lembrete automático', automatico: true, origem: 'lembrete', semPrevia: true }, null);
   await esperar();
   assert.equal(naoLidas(1), 1);

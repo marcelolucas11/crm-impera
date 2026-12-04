@@ -20,6 +20,14 @@ import { jaCumprimentouHoje, frasesUsadas, tirarRepeticoes, contextoDeRepeticao,
 import { lerConfig } from './config.js';
 import { obterPerfil } from './perfis.js';
 import { obterConversa, janelaDaConversa, enviar, ligarAoLead, baixarMidiasDaMensagem } from './direct.js';
+import { noAmbiente, donoDoPerfil } from '../../ambiente.js';
+
+// A Alice do Direct é a do ambiente DONO do perfil (config, chave, playbook e diretrizes de lá) — nunca a de outro ambiente
+const noDonoDoPerfil = (perfilId, fn) => noAmbiente(donoDoPerfil(perfilId), fn);
+const noDonoDaConversa = (conversaId, fn) => {
+  const c = get('SELECT perfil_id FROM ig_conversas WHERE id = ?', [conversaId]);
+  return c ? noDonoDoPerfil(c.perfil_id, fn) : fn();
+};
 
 const MAX_IMAGEM = 3.7 * 1024 * 1024;
 const MAX_VISUAIS = 3;
@@ -69,6 +77,10 @@ export function motivoParaNaoAtuar(conversa, cfgIa) {
 
 /** Mensagem nova da pessoa (ao vivo) */
 export function aoReceber({ conversaId, perfilId }) {
+  return noDonoDoPerfil(perfilId, () => aoReceberNoDono({ conversaId, perfilId }));
+}
+
+function aoReceberNoDono({ conversaId, perfilId }) {
   const cfgIa = lerConfigIa();
   if (!cfgIa.ativo || !chaveApi()) return null;
   const perfil = obterPerfil(perfilId);
@@ -395,7 +407,11 @@ async function decidir(conversaId, cfg, r, { automatico, precisaAviso }) {
 }
 
 /** Atende a conversa (chamado pelo relógio quando proxima_em vence) */
-export async function processar(conversaId) {
+export function processar(conversaId) {
+  return noDonoDaConversa(conversaId, () => processarNoDono(conversaId));
+}
+
+async function processarNoDono(conversaId) {
   const cfg = lerConfigIa();
   const cfgIg = lerConfig();
   const estado = estadoDe(conversaId);
@@ -523,7 +539,12 @@ export async function processar(conversaId) {
 
 // ------------------------------------------------------------------ copiloto
 
-export async function aprovarSugestao(sugestaoId, { mensagens = null, userId }) {
+export function aprovarSugestao(sugestaoId, opcoes) {
+  const s = get('SELECT conversa_id FROM ig_ia_sugestoes WHERE id = ?', [sugestaoId]);
+  return s ? noDonoDaConversa(s.conversa_id, () => aprovarSugestaoNoDono(sugestaoId, opcoes)) : aprovarSugestaoNoDono(sugestaoId, opcoes);
+}
+
+async function aprovarSugestaoNoDono(sugestaoId, { mensagens = null, userId }) {
   const s = get('SELECT * FROM ig_ia_sugestoes WHERE id = ?', [sugestaoId]);
   if (!s || s.status !== 'pendente') throw new ErroIA('Esta sugestão não está mais pendente', { status: 409 });
   const originais = lerJson(s.mensagens, []);

@@ -38,7 +38,7 @@ export function dadosDoRelatorio({ perfilId = null, de, ate }) {
   const comNumeros = posts.filter((x) => x.visualizacoes !== null);
   const perfis = perfilId
     ? all('SELECT id, username, seguidores FROM ig_perfis WHERE id = ?', [perfilId])
-    : all('SELECT id, username, seguidores FROM ig_perfis WHERE ativo = 1');
+    : all('SELECT id, username, seguidores FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)');
   const h = horarios(perfilId);
   return {
     perfis: perfis.map((x) => ({ username: x.username, seguidores: x.seguidores })),
@@ -132,13 +132,15 @@ export function listarRelatorios({ limite = 60 } = {}) {
   return all(
     `SELECT r.id, r.perfil_id, p.username, r.tipo, r.titulo, r.inicio, r.fim, r.status, r.modelo, r.custo_usd, r.erro, r.criado_em, r.concluido_em, u.name AS criado_por
        FROM ig_relatorios r LEFT JOIN ig_perfis p ON p.id = r.perfil_id LEFT JOIN users u ON u.id = r.criado_por
+      WHERE (r.perfil_id IS NOT NULL AND perfil_ok(r.perfil_id)) OR (r.perfil_id IS NULL AND NOT EXISTS (SELECT 1 FROM ig_perfis x WHERE x.ativo = 1 AND NOT perfil_ok(x.id)))
       ORDER BY r.id DESC LIMIT ?`,
     [limite]
   ).map((r) => ({ ...r, modelo_nome: r.modelo ? nomeDoModelo(r.modelo) : null }));
 }
 
 export function obterRelatorio(id) {
-  const r = get('SELECT r.*, p.username FROM ig_relatorios r LEFT JOIN ig_perfis p ON p.id = r.perfil_id WHERE r.id = ?', [id]);
+  const r = get(`SELECT r.*, p.username FROM ig_relatorios r LEFT JOIN ig_perfis p ON p.id = r.perfil_id WHERE r.id = ?
+    AND ((r.perfil_id IS NOT NULL AND perfil_ok(r.perfil_id)) OR (r.perfil_id IS NULL AND NOT EXISTS (SELECT 1 FROM ig_perfis x WHERE x.ativo = 1 AND NOT perfil_ok(x.id))))`, [id]);
   if (!r) throw new ErroHttp(404, 'Relatório não encontrado');
   return { ...r, dados: undefined, modelo_nome: r.modelo ? nomeDoModelo(r.modelo) : null };
 }
@@ -152,7 +154,7 @@ export function soltarPresos() {
 export function verificarSemanal(agoraMs = Date.now()) {
   const cfg = lerConfig();
   if (!cfg.relatorio_semanal || !chaveApi()) return null;
-  if (!get('SELECT 1 AS ok FROM ig_perfis WHERE ativo = 1 LIMIT 1')) return null;
+  if (!get('SELECT 1 AS ok FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id) LIMIT 1')) return null;
   const partes = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: fuso(), weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     .formatToParts(new Date(agoraMs)).map((x) => [x.type, x.value]));
   const diaSemana = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(partes.weekday);

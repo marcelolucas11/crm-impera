@@ -74,11 +74,13 @@ async function criarUsuario() {
   if (senha.length < 8) throw new Error('A senha precisa ter pelo menos 8 caracteres');
   if (get('SELECT 1 FROM users WHERE lower(email) = ?', [email])) throw new Error('Já existe um usuário com esse e-mail');
 
-  run('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)', [
+  // Cargo (ambientes, 0.43.0): ADM ou funcionário. O ambiente da pessoa nasce na próxima subida do CRM.
+  run('INSERT INTO users (name, email, password_hash, role, cargo) VALUES (?, ?, ?, ?, ?)', [
     nome,
     email,
     await bcrypt.hash(senha, 12),
     admin ? 'admin' : 'member',
+    admin ? 'adm' : 'funcionario',
   ]);
   console.log(`✔ Usuário ${admin ? 'administrador ' : ''}criado: ${email}`);
 }

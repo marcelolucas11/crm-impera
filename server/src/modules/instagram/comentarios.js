@@ -83,7 +83,7 @@ const FILTROS = {
 };
 
 export function listarComentarios({ perfilId = null, postId = null, filtro = 'todos', busca = '', limite = 300 } = {}) {
-  const where = ['c.de_mim = 0', 'c.pai_id IS NULL', 'c.apagado_em IS NULL', FILTROS[filtro] || FILTROS.todos, 'p.ativo = 1'];
+  const where = ['c.de_mim = 0', 'c.pai_id IS NULL', 'c.apagado_em IS NULL', FILTROS[filtro] || FILTROS.todos, 'p.ativo = 1 AND perfil_ok(p.id)'];
   const v = [];
   if (perfilId) { where.push('c.perfil_id = ?'); v.push(perfilId); }
   if (postId) { where.push('c.post_id = ?'); v.push(String(postId)); }
@@ -108,7 +108,7 @@ export function listarComentarios({ perfilId = null, postId = null, filtro = 'to
   }));
 }
 
-export const naoLidos = () => get('SELECT count(*) AS n FROM ig_comentarios c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND c.lido = 0 AND c.de_mim = 0 AND c.pai_id IS NULL').n;
+export const naoLidos = () => get('SELECT count(*) AS n FROM ig_comentarios c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.lido = 0 AND c.de_mim = 0 AND c.pai_id IS NULL').n;
 
 function obterComentario(id) {
   const c = get('SELECT * FROM ig_comentarios WHERE id = ?', [String(id)]);

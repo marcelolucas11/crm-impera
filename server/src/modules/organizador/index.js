@@ -2,7 +2,7 @@
 // Telas: "IA → Organizador do kanban". Tirar este módulo da lista não quebra nada (o kanban continua manual).
 import { Router } from 'express';
 import { get, all } from '../../db.js';
-import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
+import { exigirLogin, exigirConfigAmbiente as exigirAdmin, exigirPermissao } from '../auth/middleware.js';
 import { idValido, ErroHttp, criarRota } from '../../util.js';
 import { ErroIA } from '../ia/cliente.js';
 import { meiaNoiteNoFuso } from '../ia/protecao.js';
@@ -24,6 +24,7 @@ function movimentos(limite = 40) {
     `SELECT m.id, m.lead_id, l.name AS lead_nome, m.de_nome, m.para_nome, m.origem, m.modo, m.motivo, m.trecho,
             m.desfeito_em, u.name AS desfeito_por_nome, m.created_at
        FROM organizador_movimentos m LEFT JOIN leads l ON l.id = m.lead_id LEFT JOIN users u ON u.id = m.desfeito_por
+      WHERE amb_ok(l.ambiente_id)
       ORDER BY m.id DESC LIMIT ?`, [limite]
   );
 }
@@ -32,9 +33,9 @@ function estado() {
   const cfg = lerConfig();
   const etapas = etapasAbertas();
   const gasto = gastoHoje();
-  const pendentes = get("SELECT count(*) AS n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.ia_pendente_desde IS NOT NULL AND s.kind = 'open'").n;
+  const pendentes = get("SELECT count(*) AS n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.ia_pendente_desde IS NOT NULL AND s.kind = 'open' AND amb_ok(l.ambiente_id)").n;
   const hoje = new Date(meiaNoiteNoFuso(Date.now(), fusoDoDia())).toISOString();
-  const movidosHoje = get('SELECT count(*) AS n FROM organizador_movimentos WHERE created_at >= ? AND desfeito_em IS NULL', [hoje]).n;
+  const movidosHoje = get('SELECT count(*) AS n FROM organizador_movimentos m JOIN leads l ON l.id = m.lead_id WHERE m.created_at >= ? AND m.desfeito_em IS NULL AND amb_ok(l.ambiente_id)', [hoje]).n;
   const { inicio_msg_id, cursor_msg_id, ...publica } = cfg;
   return {
     config: publica,
@@ -63,7 +64,7 @@ function estimar(dias) {
   const comConversa = leads.filter((l) => temDadosParaLer(l.id)).length;
   const media = get(
     `SELECT avg(tokens_entrada + tokens_cache_leitura + tokens_cache_escrita) AS e, avg(tokens_saida) AS s FROM
-       (SELECT * FROM organizador_uso ORDER BY id DESC LIMIT 200)`
+       (SELECT * FROM organizador_uso WHERE amb_ok(ambiente_id) ORDER BY id DESC LIMIT 200)`
   );
   const porLead = custoDaChamada(cfg.modelo, { input_tokens: Math.round(media?.e || 5000), output_tokens: Math.round(media?.s || 350) });
   return { total: leads.length, com_conversa: comConversa, custo_por_lead: porLead, custo_estimado: porLead * comConversa, modelo: cfg.modelo };

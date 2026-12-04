@@ -7,8 +7,15 @@ import { Hourglass, Handshake, TriangleAlert, CalendarDays, CircleDashed, PhoneC
 import Avatar from './Avatar.jsx';
 import { useT } from '../i18n/index.jsx';
 import { pode } from '../permissoes.js';
+import { trocarAmbiente } from '../base.js';
+import Modal from './Modal.jsx';
+import { ArrowRightLeft, Layers, History as IconeHistorico } from 'lucide-react';
+import './ambientes/ambientes.css';
 
 const DESCRICAO = {
+  transferido: (d, t) => t('ambientes.evento.transferido', { de: d.de || '?', para: d.para || '?', etapa: d.etapa || '' }),
+  distribuido: (d, t) => t('ambientes.evento.distribuido', { ambiente: d.ambiente || '?', motivo: d.motivo || '' }),
+  ambiente_conflito: (d, t) => t('ambientes.evento.conflito', { outros: (d.outros || []).map((o) => o.ambiente).join(', ') }),
   created: (d) => `Lead criado${d.origem && d.origem !== 'manual' ? ` (${{ yayforms: 'Yay! Forms', whatsapp: 'WhatsApp', calendly: 'Calendly', instagram: 'Instagram' }[d.origem] || d.origem})` : ''}`,
   form_submitted: (d) => `Respondeu o formulário${d.formulario ? ` “${d.formulario}”` : ''}`,
   form_resubmitted: (d) => `Respondeu de novo${d.formulario ? ` “${d.formulario}”` : ''}${d.parcial ? ' (sem terminar)' : ''}`,
@@ -172,6 +179,11 @@ export default function LeadFicha({
   const [erro, setErro] = useState('');
   const [salvando, setSalvando] = useState(false);
   const [followup, setFollowup] = useState(null);
+  // Ambientes: o mesmo contato em outros ambientes que eu abro, conversa por números de outro ambiente e transferência
+  const [outros, setOutros] = useState([]);
+  const [anterior, setAnterior] = useState([]);
+  const [verAnterior, setVerAnterior] = useState(false);
+  const [transferir, setTransferir] = useState(null); // { destinos, destino, primeiro }
 
   // Edições ainda não salvas nos campos de dados são mantidas ao recarregar, a não ser que resetarForm seja pedido
   const leadAtual = useRef(null);
@@ -186,7 +198,9 @@ export default function LeadFicha({
       leadAtual.current = d.lead;
       setLead(d.lead);
       setEventos(d.eventos);
+      setOutros(d.outros_ambientes || []);
       if (resetarForm || !sujo) setForm(valoresIniciais(d.lead));
+      api(`/leads/${leadId}/historico-anterior`).then((r) => setAnterior(r.numeros || [])).catch(() => setAnterior([]));
       api(`/leads/${leadId}/reunioes`).then((r) => setReunioes(r.reunioes)).catch(() => {});
       api(`/leads/${leadId}/followup`).then((r) => setFollowup(r.followup)).catch(() => {});
     } catch (e) {
@@ -253,6 +267,24 @@ export default function LeadFicha({
       setNotaFechando('');
     }
   };
+  const abrirTransferir = async () => {
+    setErro('');
+    try {
+      const d = await api('/ambientes/destinos');
+      setTransferir({ destinos: d.ambientes, destino: '', primeiro: false });
+    } catch (e) { setErro(e.message); }
+  };
+  const confirmarTransferir = async () => {
+    const { destino, primeiro, destinos } = transferir;
+    setSalvando(true);
+    setErro('');
+    try {
+      await api('/ambientes/transferir-lead', { method: 'POST', body: { lead_id: leadId, destino_id: Number(destino), primeiro_contato: primeiro } });
+      setTransferir(null);
+      window.alert(t('ambientes.transferir.feito', { nome: destinos.find((a) => a.id === Number(destino))?.nome || '' }));
+      onExcluido?.();
+    } catch (e) { setErro(e.message); } finally { setSalvando(false); }
+  };
   const excluir = async () => {
     if (!confirm('Excluir este lead e todo o histórico? Não dá para desfazer.')) return;
     try {
@@ -280,6 +312,15 @@ export default function LeadFicha({
 
       {lead && (
         <div className="painel-corpo">
+          {outros.length > 0 && (
+            <div className="amb-outros" title={t('ambientes.ficha.outrosDica')}>
+              {outros.map((o) => (
+                <button key={o.ambiente_id} type="button" className="amb-selo azul" onClick={() => trocarAmbiente(o.ambiente_id)}>
+                  <Layers size={11} /> {t('ambientes.ficha.tambemEm', { nome: o.ambiente })}
+                </button>
+              ))}
+            </div>
+          )}
           {/* Marcadores do lead em uma faixa só (o detalhe aparece embaixo só quando está ligado) */}
           <div className="ficha-marcadores">
             <button
@@ -483,8 +524,59 @@ export default function LeadFicha({
             ))}
           </ol>
 
-          {pode(user, 'leads_excluir') && onExcluido && <button className="btn btn-perigo" onClick={excluir}>Excluir lead</button>}
+          {anterior.length > 0 && (
+            <button type="button" className="btn btn-pequeno" onClick={() => setVerAnterior(true)}>
+              <IconeHistorico size={13} /> {t('ambientes.ficha.historicoAnterior', { n: anterior.reduce((a, x) => a + x.mensagens.length, 0) })}
+            </button>
+          )}
+          <div className="acoes-linha">
+            {pode(user, 'leads_editar') && (
+              <button type="button" className="btn btn-pequeno" onClick={abrirTransferir} disabled={salvando}>
+                <ArrowRightLeft size={13} /> {t('ambientes.transferir.botao')}
+              </button>
+            )}
+            {pode(user, 'leads_excluir') && onExcluido && <button className="btn btn-perigo" onClick={excluir}>Excluir lead</button>}
+          </div>
         </div>
+      )}
+      {verAnterior && (
+        <Modal titulo={t('ambientes.ficha.historicoTitulo')} onFechar={() => setVerAnterior(false)} largo>
+          <p className="suave pequeno">{t('ambientes.ficha.historicoExplica')}</p>
+          {anterior.map((n) => (
+            <div key={n.numero}>
+              <h4>{n.numero}</h4>
+              <div className="amb-historico">
+                {n.mensagens.map((m) => (
+                  <div key={m.id} className={`msg ${m.from_me ? 'minha' : ''}`}>
+                    {m.texto || `[${m.tipo}]`}
+                    <small>{dataHora(m.timestamp)}</small>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </Modal>
+      )}
+      {transferir && (
+        <Modal titulo={t('ambientes.transferir.titulo', { nome: lead?.name || '' })} onFechar={() => setTransferir(null)}>
+          <div className="perm-corpo">
+            <p className="suave pequeno">{t('ambientes.transferir.explica')}</p>
+            <label>{t('ambientes.transferir.destino')}
+              <select value={transferir.destino} onChange={(e) => setTransferir({ ...transferir, destino: e.target.value })}>
+                <option value="">{t('ambientes.transferir.escolha')}</option>
+                {transferir.destinos.map((a) => <option key={a.id} value={a.id}>{a.nome}</option>)}
+              </select>
+            </label>
+            <label className="dp-check">
+              <input type="checkbox" checked={transferir.primeiro} onChange={(e) => setTransferir({ ...transferir, primeiro: e.target.checked })} />
+              <span>{t('ambientes.transferir.primeiroContato')}</span>
+            </label>
+            <div className="acoes-linha">
+              <button type="button" className="btn" onClick={() => setTransferir(null)}>{t('ambientes.cancelar')}</button>
+              <button type="button" className="btn btn-ouro" disabled={!transferir.destino || salvando} onClick={confirmarTransferir}>{t('ambientes.transferir.confirmar')}</button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

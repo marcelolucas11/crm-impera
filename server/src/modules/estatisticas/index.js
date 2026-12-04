@@ -3,6 +3,8 @@ import { responderJson } from '../../cache.js';
 import { get, all } from '../../db.js';
 import { config } from '../../config.js';
 import { exigirLogin, exigirPermissao } from '../auth/middleware.js';
+import { ambientesDoUsuario, ehAdm } from '../auth/permissoes.js';
+import { noAmbiente, emVariosAmbientes, nomeDoAmbiente, ambienteAtual } from '../../ambiente.js';
 import { rotuloFormulario } from '../yayforms/catalogo.js';
 
 const DIA_MS = 86400000;
@@ -46,7 +48,8 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   const fuso = `${fusoMin >= 0 ? '+' : ''}${Math.trunc(fusoMin)} minutes`;
   const horas = config.followupHours;
   const atrasoSql = `(julianday('now') - julianday(COALESCE(l.last_contact_at, l.created_at))) * 24 > ?`;
-  const noPeriodo = 'created_at >= ? AND created_at < ?';
+  // Ambientes: tudo filtrado pelo ambiente (ou pelos ambientes da visão "Todos") — leads e reuniões têm ambiente_id
+  const noPeriodo = 'created_at >= ? AND created_at < ? AND amb_ok(ambiente_id)';
   const p = [desde, ate];
 
   // --- Entrada e resposta ---
@@ -65,22 +68,23 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   const em1h = tempos.filter((m) => m <= 60).length;
 
   // --- Situação agora ---
-  const abertos = get("SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open'").n;
-  const atrasados = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND ${atrasoSql}`, [horas]).n;
-  const aguardando = get("SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND l.waiting_since IS NOT NULL").n;
-  const nuncaContatados = get("SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND l.first_contact_at IS NULL").n;
+  const doAmb = 'amb_ok(l.ambiente_id)';
+  const abertos = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND ${doAmb}`).n;
+  const atrasados = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND ${atrasoSql} AND ${doAmb}`, [horas]).n;
+  const aguardando = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND l.waiting_since IS NOT NULL AND ${doAmb}`).n;
+  const nuncaContatados = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND l.first_contact_at IS NULL AND ${doAmb}`).n;
 
   // --- Resultados no período ---
   const resultado = (kind) =>
     get(
-      'SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = ? AND l.stage_changed_at >= ? AND l.stage_changed_at < ?',
+      'SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = ? AND l.stage_changed_at >= ? AND l.stage_changed_at < ? AND amb_ok(l.ambiente_id)',
       [kind, desde, ate]
     ).n;
   const ganhos = resultado('won');
   const perdidos = resultado('lost');
   const reunioes = get(`SELECT count(*) n, sum(status = 'canceled') canceladas FROM calendly_events WHERE ${noPeriodo}`, p);
   const mensagens = get(
-    'SELECT sum(from_me = 0) recebidas, sum(from_me = 1) enviadas FROM wa_messages WHERE timestamp >= ? AND timestamp < ?',
+    'SELECT sum(from_me = 0) recebidas, sum(from_me = 1) enviadas FROM wa_messages WHERE timestamp >= ? AND timestamp < ? AND num_dono(instance_id)',
     p
   );
 
@@ -96,7 +100,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
        FROM (
          SELECT COALESCE(json_extract(l.extra, '$.parcial'), 0) = 0 AS completo,
                 EXISTS (SELECT 1 FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'active') AS agendou
-           FROM leads l WHERE l.source = 'yayforms' AND l.created_at >= ? AND l.created_at < ?
+           FROM leads l WHERE l.source = 'yayforms' AND l.created_at >= ? AND l.created_at < ? AND amb_ok(l.ambiente_id)
        )`,
     p
   );
@@ -134,11 +138,25 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
       GROUP BY COALESCE(json_extract(extra, '$.form_id'), json_extract(extra, '$.formulario')) ORDER BY total DESC LIMIT 8`,
     p
   ).map(({ form_id, nome, ...r }) => ({ formulario: rotuloFormulario(form_id, nome), form_id, ...r }));
-  const porEtapa = all(
+  // Na visão "Todos" as colunas de mesmo nome e tipo dos vários ambientes viram uma só
+  const etapasBrutas = all(
     `SELECT s.id, s.name AS nome, s.color AS cor, s.kind AS tipo, s.position AS posicao, count(l.id) AS total
        FROM stages s LEFT JOIN leads l ON l.stage_id = s.id
+      WHERE amb_ok(s.ambiente_id)
       GROUP BY s.id ORDER BY s.position, s.id`
   );
+  const representante = new Map();
+  const porNomeTipo = new Map();
+  const porEtapa = [];
+  for (const e of etapasBrutas) {
+    const k = `${String(e.nome).trim().toLowerCase()}|${e.tipo}`;
+    const ja = porNomeTipo.get(k);
+    if (ja) { ja.total += e.total; representante.set(e.id, ja.id); continue; }
+    const item = { ...e };
+    porNomeTipo.set(k, item);
+    representante.set(e.id, e.id);
+    porEtapa.push(item);
+  }
   const porResponsavel = all(
     `SELECT COALESCE(u.name, 'Sem responsável') AS nome,
             sum(s.kind = 'open') AS abertos,
@@ -147,6 +165,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
             sum(l.created_at >= ? AND l.created_at < ? AND l.first_contact_at IS NOT NULL) AS respondidos_periodo,
             sum(s.kind = 'won' AND l.stage_changed_at >= ? AND l.stage_changed_at < ?) AS ganhos_periodo
        FROM leads l JOIN stages s ON s.id = l.stage_id LEFT JOIN users u ON u.id = l.owner_id
+      WHERE amb_ok(l.ambiente_id)
       GROUP BY l.owner_id ORDER BY abertos DESC`,
     [horas, desde, ate, desde, ate]
   );
@@ -158,7 +177,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   for (const h of all(
     `SELECT e.lead_id, json_extract(e.data, '$.para') AS para
        FROM lead_events e JOIN leads l ON l.id = e.lead_id
-      WHERE e.type = 'stage_changed' AND l.created_at >= ? AND l.created_at < ?`,
+      WHERE e.type = 'stage_changed' AND l.created_at >= ? AND l.created_at < ? AND amb_ok(l.ambiente_id)`,
     p
   )) {
     const id = idPorNome.get(String(h.para || '').trim().toLowerCase());
@@ -184,7 +203,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
       id: l.id,
       n: l.name || null,
       c: l.created_at,
-      s: l.stage_id,
+      s: representante.get(l.stage_id) ?? l.stage_id,
       p: [...(passou.get(l.id) || [])],
       r: l.respondido ? 1 : 0,
       o: l.source,
@@ -244,18 +263,85 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   };
 }
 
+// Ranking por pessoa (um ambiente = uma pessoa): leads recebidos, respondidos, tempo da 1ª resposta, follow-up em dia,
+// reuniões, no-show, propostas, fechados e uso da IA. Só os ambientes que quem pede pode ver.
+export function rankingPorAmbiente(ids, { dias = 30, inicio, fim } = {}) {
+  const { inicioMs, fimMs } = janela({ dias, inicio, fim });
+  const desde = new Date(inicioMs).toISOString();
+  const ate = new Date(fimMs).toISOString();
+  const horas = config.followupHours;
+  return ids.map((id) => noAmbiente(id, () => {
+    const p = [desde, ate];
+    const base = 'FROM leads l WHERE l.created_at >= ? AND l.created_at < ? AND amb_ok(l.ambiente_id)';
+    const recebidos = get(`SELECT count(*) n ${base}`, p).n;
+    const respondidos = get(`SELECT count(*) n ${base} AND l.first_contact_at IS NOT NULL`, p).n;
+    const tempos = all(`SELECT max(0, (julianday(l.first_contact_at) - julianday(l.created_at)) * 1440) AS m ${base} AND l.first_contact_at IS NOT NULL`, p).map((r) => r.m);
+    const abertos = get("SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND amb_ok(l.ambiente_id)").n;
+    const atrasados = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND amb_ok(l.ambiente_id)
+      AND (julianday('now') - julianday(COALESCE(l.last_contact_at, l.created_at))) * 24 > ?`, [horas]).n;
+    const reunioes = get(`SELECT count(*) n, sum(start_time < strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND COALESCE(no_show, 0) = 0) AS realizadas,
+      sum(COALESCE(no_show, 0) = 1) AS no_show FROM calendly_events WHERE status = 'active' AND created_at >= ? AND created_at < ? AND amb_ok(ambiente_id)`, p);
+    const propostas = get(`SELECT count(DISTINCT e.lead_id) n FROM lead_events e JOIN leads l ON l.id = e.lead_id
+      WHERE e.type = 'stage_changed' AND e.created_at >= ? AND e.created_at < ? AND amb_ok(l.ambiente_id)
+        AND lower(json_extract(e.data, '$.para')) IN (SELECT lower(name) FROM stages WHERE role = 'proposta' AND amb_ok(ambiente_id))`, p).n;
+    const fechados = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'won' AND l.stage_changed_at >= ? AND l.stage_changed_at < ? AND amb_ok(l.ambiente_id)`, p).n;
+    const ia = get(`SELECT COALESCE(sum(tokens_entrada), 0) AS entrada, COALESCE(sum(tokens_saida), 0) AS saida FROM ia_registro
+      WHERE created_at >= ? AND created_at < ? AND amb_ok(ambiente_id)`, p);
+    const organizador = get('SELECT COALESCE(sum(custo_usd), 0) AS usd FROM organizador_uso WHERE created_at >= ? AND created_at < ? AND amb_ok(ambiente_id)', p).usd;
+    return {
+      ambiente_id: id,
+      nome: nomeDoAmbiente(id),
+      leads_recebidos: recebidos,
+      respondidos,
+      taxa_resposta: pct(respondidos, recebidos),
+      tempo_primeira_resposta_mediana_min: tempos.length ? Math.round(mediana(tempos)) : null,
+      taxa_followup_em_dia: pct(abertos - atrasados, abertos),
+      reunioes_agendadas: reunioes.n || 0,
+      reunioes_realizadas: reunioes.realizadas || 0,
+      no_show: reunioes.no_show || 0,
+      propostas,
+      fechados,
+      tokens_ia: (ia.entrada || 0) + (ia.saida || 0),
+      custo_organizador_usd: Math.round((organizador || 0) * 100) / 100,
+    };
+  })).sort((a, b) => b.fechados - a.fechados || b.leads_recebidos - a.leads_recebidos);
+}
+
+// Ambientes que a pessoa pode ver nas estatísticas (precisa da permissão "estatisticas" em cada um)
+function ambientesComEstatisticas(user) {
+  return ambientesDoUsuario(user).filter((a) => a.permissoes.estatisticas).map((a) => a.id);
+}
+
 export default {
   name: 'estatisticas',
   register(app) {
+    // ?visao=todos (ADM/gerente: soma dos ambientes que pode ver, com ranking por pessoa) ou ?visao=<id do ambiente>
     app.get('/api/estatisticas', exigirLogin, exigirPermissao('estatisticas'), (req, res) => {
       const fusoMin = Math.max(-840, Math.min(840, Number(req.query.fuso) || 0));
       const filtro = { dias: req.query.dias, inicio: req.query.inicio, fim: req.query.fim, fusoMin };
+      const visao = String(req.query.visao || '');
+      const permitidos = ambientesComEstatisticas(req.user);
+      const podeTodos = ehAdm(req.user) || req.user.cargo === 'gerente';
+      let rodar = (fn) => fn();
+      let ranking = null;
+      if (visao === 'todos' && podeTodos && permitidos.length) {
+        rodar = (fn) => emVariosAmbientes(permitidos, fn);
+        ranking = () => rankingPorAmbiente(permitidos, filtro);
+      } else if (/^\d+$/.test(visao) && Number(visao) !== req.ambiente?.id) {
+        if (!permitidos.includes(Number(visao))) return res.status(403).json({ erro: 'Você não pode ver as estatísticas desse ambiente' });
+        rodar = (fn) => noAmbiente(Number(visao), fn);
+      }
       // A tela atualiza sozinha a cada minuto: o mesmo período é reaproveitado até algo mudar nos dados
-      responderJson(req, res, {
-        chave: `estatisticas|${JSON.stringify(filtro)}`,
-        tabelas: ['leads', 'lead_events', 'stages', 'users', 'wa_messages', 'calendly_events'],
+      rodar(() => responderJson(req, res, {
+        chave: `estatisticas|${JSON.stringify(filtro)}|${visao === 'todos' && ranking ? 'todos' : ''}`,
+        tabelas: ['leads', 'lead_events', 'stages', 'users', 'wa_messages', 'calendly_events', 'ia_registro', 'organizador_uso'],
         ttlMs: 60000,
-      }, () => calcularEstatisticas(filtro));
+      }, () => ({
+        ...calcularEstatisticas(filtro),
+        visao: ranking ? 'todos' : String(ambienteAtual() || ''),
+        ranking: ranking ? ranking() : null,
+        ambientes_disponiveis: podeTodos ? permitidos.map((id) => ({ id, nome: nomeDoAmbiente(id) })) : [],
+      })));
     });
   },
 };

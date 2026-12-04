@@ -53,14 +53,14 @@ const ORIGENS = {
 
 export function montarSistema({ userId, usuario, origem = 'chat', extra = null }) {
   const cfg = lerConfig(userId);
-  const numeros = all('SELECT id, name, phone FROM wa_instances ORDER BY id')
+  const numeros = all('SELECT id, name, phone FROM wa_instances WHERE num_ok(id) ORDER BY id')
     .map((n) => `${n.id}: ${n.name || n.phone || 'sem nome'}${n.phone ? ` (+${n.phone})` : ''} — ${estadoNumero(n.id).status}`).join('; ');
   const fixo = `${regras(cfg.nome, usuario)}\n\n${blocoCerebro(userId)}\n\n# Esquema do banco (para consultar_banco; datas em ISO UTC)\n${esquemaCompacto()}`;
   const momento = [
     `Agora: ${agoraPorExtenso(cfg.fuso)} (fuso ${cfg.fuso}).`,
     `Usuário: ${usuario.name} (id ${usuario.id}, ${usuario.role === 'admin' ? 'administrador' : 'membro'}).`,
     `Números de WhatsApp do CRM: ${numeros || 'nenhum'}.`,
-    `Leads no CRM: ${get('SELECT count(*) AS n FROM leads').n}.`,
+    `Leads no CRM (deste ambiente): ${get('SELECT count(*) AS n FROM leads WHERE amb_ok(ambiente_id)').n}.`,
     ORIGENS[origem] || ORIGENS.chat,
     extra || '',
   ].filter(Boolean).join('\n');

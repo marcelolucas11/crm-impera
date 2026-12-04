@@ -10,6 +10,7 @@ import { get, all, run } from '../../db.js';
 import { config } from '../../config.js';
 import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
 import { aoAcontecer } from '../../ganchos.js';
+import { noAmbienteDoUsuario } from '../../ambiente.js';
 import { receberCorpo } from '../../upload.js';
 import { enviarArquivoSeguro } from '../../arquivos.js';
 import { ErroHttp, idValido, criarRota } from '../../util.js';
@@ -48,7 +49,7 @@ function resumo(user) {
     pendentes: acoes.pendentesDoUsuario(user.id),
     agendados_ativos: get('SELECT count(*) AS n FROM agente_agendados WHERE user_id = ? AND ativo = 1', [user.id]).n,
     transcricao: { pronta: transcricao.lerConfig().ativo && transcricao.instalada(), instalada: transcricao.instalada() },
-    numeros: all('SELECT id, name, phone FROM wa_instances ORDER BY id').map((n) => ({ ...n, status: estadoNumero(n.id).status })),
+    numeros: all('SELECT id, name, phone FROM wa_instances WHERE num_ok(id) ORDER BY id').map((n) => ({ ...n, status: estadoNumero(n.id).status })),
     admin: user.role === 'admin',
   };
 }
@@ -76,6 +77,9 @@ export default {
     const r = Router();
     r.use(exigirLogin);
     r.use(exigirPermissao('agente'));
+    // A Selene de cada pessoa trabalha sempre no ambiente DELA (mesmo que a tela esteja aberta no ambiente de outro):
+    // não lê nem mexe em dados de outros ambientes, e as Selenes não compartilham nada entre si
+    r.use((req, res, next) => noAmbienteDoUsuario(req.user.id, next));
 
     // ------------------------------------------------------------ resumo e ajustes
     r.get('/', rota((req, res) => res.json(resumo(req.user))));

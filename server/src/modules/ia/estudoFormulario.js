@@ -58,7 +58,7 @@ export function estudarEsperaFormulario({ dias = 60, esperaAtualMin = null } = {
             (SELECT min(c.booked_at) FROM calendly_events c WHERE c.lead_id = l.id AND c.booked_at IS NOT NULL) AS agendou,
             (SELECT min(c.created_at) FROM calendly_events c WHERE c.lead_id = l.id) AS no_crm
        FROM leads l
-      WHERE l.source = 'yayforms' AND l.created_at >= ?`,
+      WHERE l.source = 'yayforms' AND l.created_at >= ? AND amb_ok(l.ambiente_id)`,
     [desde]
   );
 

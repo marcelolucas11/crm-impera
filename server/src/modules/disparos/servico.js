@@ -2,6 +2,7 @@
 import { get, all, run, tx, agora } from '../../db.js';
 import { lerJson } from '../../events.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
+import { ambienteParaGravar } from '../../ambiente.js';
 import { ErroHttp, idValido, variantesTelefone } from '../../util.js';
 import { chaveTelefone, slug, VARIAVEIS_PADRAO } from './texto.js';
 import { validarBlocos, validarConfig } from './blocos.js';
@@ -68,6 +69,8 @@ function numeroValido(numeroId, { obrigatorio = true } = {}) {
     return null;
   }
   if (!get('SELECT 1 AS ok FROM wa_instances WHERE id = ?', [id])) throw new ErroHttp(400, 'Número de WhatsApp não encontrado');
+  // Disparo é automático: só sai por número DESTE ambiente (dono)
+  if (!get('SELECT 1 AS ok FROM wa_instances WHERE id = ? AND num_dono(id)', [id])) throw new ErroHttp(403, 'Este número é de outro ambiente: disparos só saem pelos números do seu ambiente');
   return id;
 }
 
@@ -81,9 +84,9 @@ export function criarCampanha({ nome, numero_id, blocos, config, destinatarios, 
   const titulo = String(nome || '').trim().slice(0, 120) || (tipo === 'teste' ? 'Envio de teste' : `Campanha ${new Date().toLocaleDateString('pt-BR')}`);
   const id = tx(() => {
     const cid = Number(run(
-      `INSERT INTO disparo_campanhas (nome, tipo, status, numero_id, blocos, config, criado_por, started_at)
-       VALUES (?, ?, 'executando', ?, ?, ?, ?, ?)`,
-      [titulo, tipo, numeroId, JSON.stringify(fluxo), JSON.stringify(cfg), userId || null, agora()]
+      `INSERT INTO disparo_campanhas (nome, tipo, status, numero_id, blocos, config, criado_por, started_at, ambiente_id)
+       VALUES (?, ?, 'executando', ?, ?, ?, ?, ?, ?)`,
+      [titulo, tipo, numeroId, JSON.stringify(fluxo), JSON.stringify(cfg), userId || null, agora(), ambienteParaGravar()]
     ).lastInsertRowid);
     for (const item of itens) {
       run('INSERT INTO disparo_fila (campanha_id, phone, lead_id, nome) VALUES (?, ?, ?, ?)', [cid, item.phone, item.lead_id, item.nome]);
@@ -138,7 +141,7 @@ const BASE_CAMPANHAS = `SELECT c.*, i.name AS numero_nome, u.name AS criado_por_
 export function listarCampanhas({ limite = 60 } = {}) {
   const linhas = all(
     `${BASE_CAMPANHAS}
-      WHERE c.status NOT IN ('rascunho', 'usado')
+      WHERE c.status NOT IN ('rascunho', 'usado') AND amb_ok(c.ambiente_id)
       ORDER BY CASE c.status WHEN 'executando' THEN 0 WHEN 'pausada' THEN 1 ELSE 2 END,
                CASE WHEN c.tipo = 'yayforms' THEN 0 ELSE 1 END, c.id DESC LIMIT ?`,
     [limite]
@@ -148,7 +151,7 @@ export function listarCampanhas({ limite = 60 } = {}) {
 }
 
 export function detalheCampanha(id, { status = null, pagina = 0, porPagina = 100 } = {}) {
-  const c = get(`${BASE_CAMPANHAS} WHERE c.id = ?`, [id]);
+  const c = get(`${BASE_CAMPANHAS} WHERE c.id = ? AND amb_ok(c.ambiente_id)`, [id]);
   if (!c) throw new ErroHttp(404, 'Campanha não encontrada');
   const filtro = status && STATUS_FILA.includes(status) ? 'AND f.status = ?' : '';
   const params = filtro ? [id, status] : [id];
@@ -169,7 +172,7 @@ export function detalheCampanha(id, { status = null, pagina = 0, porPagina = 100
 }
 
 function exigirCampanha(id) {
-  const c = get('SELECT * FROM disparo_campanhas WHERE id = ?', [id]);
+  const c = get('SELECT * FROM disparo_campanhas WHERE id = ? AND amb_ok(ambiente_id)', [id]);
   if (!c) throw new ErroHttp(404, 'Campanha não encontrada');
   return c;
 }
@@ -229,12 +232,12 @@ export function listarListas() {
     `SELECT l.id, l.nome, l.descricao, l.created_at, l.updated_at,
             (SELECT count(*) FROM disparo_lista_membros m WHERE m.lista_id = l.id) AS total,
             (SELECT count(*) FROM disparo_lista_membros m WHERE m.lista_id = l.id AND m.lead_id IS NOT NULL) AS do_kanban
-       FROM disparo_listas l ORDER BY l.updated_at DESC, l.id DESC`
+       FROM disparo_listas l WHERE amb_ok(l.ambiente_id) ORDER BY l.updated_at DESC, l.id DESC`
   );
 }
 
 export function membrosDaLista(id) {
-  if (!get('SELECT 1 AS ok FROM disparo_listas WHERE id = ?', [id])) throw new ErroHttp(404, 'Lista não encontrada');
+  if (!get('SELECT 1 AS ok FROM disparo_listas WHERE id = ? AND amb_ok(ambiente_id)', [id])) throw new ErroHttp(404, 'Lista não encontrada');
   return all(
     `SELECT m.phone AS telefone, m.lead_id, COALESCE(l.name, m.nome) AS nome, m.added_at,
             s.name AS etapa_nome, s.color AS etapa_cor
@@ -247,11 +250,11 @@ export function membrosDaLista(id) {
 export function criarLista({ nome, descricao }, userId) {
   const n = String(nome || '').trim().slice(0, 100);
   if (!n) throw new ErroHttp(400, 'Dê um nome à lista');
-  return Number(run('INSERT INTO disparo_listas (nome, descricao, criado_por) VALUES (?, ?, ?)', [n, String(descricao || '').trim().slice(0, 300) || null, userId || null]).lastInsertRowid);
+  return Number(run('INSERT INTO disparo_listas (nome, descricao, criado_por, ambiente_id) VALUES (?, ?, ?, ?)', [n, String(descricao || '').trim().slice(0, 300) || null, userId || null, ambienteParaGravar()]).lastInsertRowid);
 }
 
 export function editarLista(id, { nome, descricao }) {
-  const atual = get('SELECT * FROM disparo_listas WHERE id = ?', [id]);
+  const atual = get('SELECT * FROM disparo_listas WHERE id = ? AND amb_ok(ambiente_id)', [id]);
   if (!atual) throw new ErroHttp(404, 'Lista não encontrada');
   const n = nome === undefined ? atual.nome : String(nome || '').trim().slice(0, 100);
   if (!n) throw new ErroHttp(400, 'Dê um nome à lista');
@@ -261,12 +264,12 @@ export function editarLista(id, { nome, descricao }) {
 }
 
 export function apagarLista(id) {
-  if (!run('DELETE FROM disparo_listas WHERE id = ?', [id]).changes) throw new ErroHttp(404, 'Lista não encontrada');
+  if (!run('DELETE FROM disparo_listas WHERE id = ? AND amb_ok(ambiente_id)', [id]).changes) throw new ErroHttp(404, 'Lista não encontrada');
 }
 
 // Adiciona contatos (sem repetir números). Devolve quantos entraram de fato.
 export function adicionarMembros(id, contatos = []) {
-  if (!get('SELECT 1 AS ok FROM disparo_listas WHERE id = ?', [id])) throw new ErroHttp(404, 'Lista não encontrada');
+  if (!get('SELECT 1 AS ok FROM disparo_listas WHERE id = ? AND amb_ok(ambiente_id)', [id])) throw new ErroHttp(404, 'Lista não encontrada');
   const { itens, invalidos } = montarDestinatarios({ contatos });
   // Na lista entram também os bloqueados (o bloqueio é conferido na hora de enviar)
   const bloqueados = (Array.isArray(contatos) ? contatos : []).map((c) => chaveTelefone(c?.telefone ?? c?.phone)).filter(Boolean);
@@ -335,7 +338,7 @@ export function desbloquear(telefone) {
 
 // ------------------------------------------------------------------ modelos
 
-export const listarModelos = () => all('SELECT id, nome, blocos, created_at, updated_at FROM disparo_modelos ORDER BY updated_at DESC')
+export const listarModelos = () => all('SELECT id, nome, blocos, created_at, updated_at FROM disparo_modelos WHERE amb_ok(ambiente_id) ORDER BY updated_at DESC')
   .map((m) => ({ ...m, blocos: lerJson(m.blocos, []) }));
 
 export function salvarModelo({ id, nome, blocos }, userId) {
@@ -343,16 +346,16 @@ export function salvarModelo({ id, nome, blocos }, userId) {
   if (!n) throw new ErroHttp(400, 'Dê um nome ao modelo');
   const fluxo = validarBlocos(blocos, { exigirConteudo: false });
   if (!fluxo.length) throw new ErroHttp(400, 'O modelo precisa de pelo menos um bloco');
-  const existente = idValido(id) && get('SELECT id FROM disparo_modelos WHERE id = ?', [idValido(id)]);
+  const existente = idValido(id) && get('SELECT id FROM disparo_modelos WHERE id = ? AND amb_ok(ambiente_id)', [idValido(id)]);
   if (existente) {
     run('UPDATE disparo_modelos SET nome = ?, blocos = ?, updated_at = ? WHERE id = ?', [n, JSON.stringify(fluxo), agora(), existente.id]);
     return existente.id;
   }
-  return Number(run('INSERT INTO disparo_modelos (nome, blocos, criado_por) VALUES (?, ?, ?)', [n, JSON.stringify(fluxo), userId || null]).lastInsertRowid);
+  return Number(run('INSERT INTO disparo_modelos (nome, blocos, criado_por, ambiente_id) VALUES (?, ?, ?, ?)', [n, JSON.stringify(fluxo), userId || null, ambienteParaGravar()]).lastInsertRowid);
 }
 
 export function apagarModelo(id) {
-  if (!run('DELETE FROM disparo_modelos WHERE id = ?', [id]).changes) throw new ErroHttp(404, 'Modelo não encontrado');
+  if (!run('DELETE FROM disparo_modelos WHERE id = ? AND amb_ok(ambiente_id)', [id]).changes) throw new ErroHttp(404, 'Modelo não encontrado');
 }
 
 // ------------------------------------------------------------------ saudação automática do Yay! Forms
@@ -381,13 +384,14 @@ export function lerConfigYay() {
 
 // A saudação automática usa uma "campanha" permanente (tipo yayforms) para a fila e o histórico
 export function campanhaYay({ criar = true } = {}) {
-  let c = get("SELECT * FROM disparo_campanhas WHERE tipo = 'yayforms' ORDER BY id LIMIT 1");
+  // Uma saudação automática por ambiente
+  let c = get("SELECT * FROM disparo_campanhas WHERE tipo = 'yayforms' AND amb_ok(ambiente_id) ORDER BY id LIMIT 1");
   if (!c && criar) {
     const cfg = lerConfigYay();
     const id = Number(run(
-      `INSERT INTO disparo_campanhas (nome, tipo, status, numero_id, blocos, config, started_at)
-       VALUES ('Saudação automática · Yay! Forms', 'yayforms', ?, ?, ?, ?, ?)`,
-      [cfg.ativo ? 'executando' : 'pausada', cfg.numero_id, JSON.stringify(cfg.blocos), JSON.stringify(validarConfig({ janela: cfg.janela })), agora()]
+      `INSERT INTO disparo_campanhas (nome, tipo, status, numero_id, blocos, config, started_at, ambiente_id)
+       VALUES ('Saudação automática · Yay! Forms', 'yayforms', ?, ?, ?, ?, ?, ?)`,
+      [cfg.ativo ? 'executando' : 'pausada', cfg.numero_id, JSON.stringify(cfg.blocos), JSON.stringify(validarConfig({ janela: cfg.janela })), agora(), ambienteParaGravar()]
     ).lastInsertRowid);
     c = get('SELECT * FROM disparo_campanhas WHERE id = ?', [id]);
   }
@@ -448,7 +452,7 @@ export function aoReceberLeadYay({ leadId, novo, tipo } = {}) {
   if (!cfg.ativo || !leadId) return { enfileirado: false, motivo: 'desligada' };
   const terminou = tipo === 'form_completed';
   if (!novo && !terminou) return { enfileirado: false, motivo: 'lead_existente' };
-  const lead = get('SELECT id, name, phone, extra FROM leads WHERE id = ?', [leadId]);
+  const lead = get('SELECT id, name, phone, extra FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [leadId]);
   if (!lead) return { enfileirado: false, motivo: 'sem_lead' };
   const extra = lerJson(lead.extra, {});
   // "Só respostas completas": a parcial espera a pessoa terminar o formulário
@@ -542,7 +546,7 @@ export function inspecionarUltimoPayload() {
 export function listarRascunhos() {
   return all(
     `SELECT c.id, c.nome, c.numero_id, c.blocos, c.config, c.created_at, u.name AS criado_por_nome FROM disparo_campanhas c
-       LEFT JOIN users u ON u.id = c.criado_por WHERE c.status = 'rascunho' ORDER BY c.id DESC LIMIT 30`
+       LEFT JOIN users u ON u.id = c.criado_por WHERE c.status = 'rascunho' AND amb_ok(c.ambiente_id) ORDER BY c.id DESC LIMIT 30`
   ).map((c) => {
     const cfg = lerJson(c.config);
     const { rascunho = {}, ...configuracao } = cfg;
@@ -552,5 +556,5 @@ export function listarRascunhos() {
 
 /** Descartar um rascunho (o usuário decide; fica guardado como "usado") */
 export function descartarRascunho(id) {
-  if (!run("UPDATE disparo_campanhas SET status = 'usado', finished_at = ? WHERE id = ? AND status = 'rascunho'", [agora(), id]).changes) throw new ErroHttp(404, 'Rascunho não encontrado');
+  if (!run("UPDATE disparo_campanhas SET status = 'usado', finished_at = ? WHERE id = ? AND status = 'rascunho' AND amb_ok(ambiente_id)", [agora(), id]).changes) throw new ErroHttp(404, 'Rascunho não encontrado');
 }

@@ -7,6 +7,7 @@ import { exigirLogin, exigirPermissao } from '../auth/middleware.js';
 import { normalizarTelefone, normalizarEmail, texto, idValido, ErroHttp } from '../../util.js';
 import { buscarLead, listarLeads, criarLead, registrarContatoLead, vincularConversasExistentes, alterarLeadsEmMassa, alternarMarcador, marcarLeadsEmMassa, marcarNoShow, sairDoNoShow, noShowAoMoverAMao, TABELAS_DO_KANBAN } from './service.js';
 import { responderJson } from '../../cache.js';
+import { mesmoContatoEmOutros } from '../ambientes/transferencia.js';
 
 const ROTULOS = { name: 'nome', phone: 'telefone', email: 'e-mail', company: 'empresa', notes: 'observações' };
 
@@ -29,6 +30,13 @@ export default {
     // excluir exige "excluir leads" (administrador sempre pode).
     const podeEditar = exigirPermissao('leads_editar');
     r.use((req, res, next) => (req.method === 'GET' || req.method === 'DELETE' ? next() : podeEditar(req, res, next)));
+
+    // Ambientes: lead de outro ambiente (pedido pelo ID) não existe para quem está neste
+    r.param('id', (req, res, next, valor) => {
+      const id = idValido(valor);
+      if (id && !get('SELECT 1 AS ok FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [id])) return res.status(404).json({ erro: 'Lead não encontrado' });
+      next();
+    });
 
     // Lista para o kanban. Etapas finais (ganho/perdido) mostram só os últimos 30 dias, exceto em buscas.
     r.get('/', (req, res) => {
@@ -67,7 +75,7 @@ export default {
         return res.status(400).json({ erro: 'Informe pelo menos nome, telefone ou e-mail' });
       }
       const stageId = idValido(req.body?.stage_id);
-      if (stageId && !get('SELECT 1 FROM stages WHERE id = ?', [stageId])) return res.status(400).json({ erro: 'Etapa não existe' });
+      if (stageId && !get('SELECT 1 FROM stages WHERE id = ? AND amb_ok(ambiente_id)', [stageId])) return res.status(400).json({ erro: 'Etapa não existe' });
       const ownerId = idValido(req.body?.owner_id) || req.user.id;
       const id = tx(() => criarLead({ ...campos, stage_id: stageId, owner_id: ownerId, source: 'manual' }, { userId: req.user.id }));
       res.status(201).json({ lead: buscarLead(id) });
@@ -108,7 +116,7 @@ export default {
           WHERE e.lead_id = ? ORDER BY e.created_at DESC, e.id DESC LIMIT 300`,
         [id]
       ).map((e) => ({ ...e, data: lerJson(e.data) }));
-      res.json({ lead, eventos });
+      res.json({ lead, eventos, outros_ambientes: mesmoContatoEmOutros(req.user, id) });
     });
 
     r.patch('/:id', (req, res) => {
@@ -133,7 +141,7 @@ export default {
           if (!novaEtapa) throw new ErroHttp(400, 'Etapa inválida');
           if (novaEtapa !== atual.stage_id) {
             const de = get('SELECT name FROM stages WHERE id = ?', [atual.stage_id]);
-            const para = get('SELECT name FROM stages WHERE id = ?', [novaEtapa]);
+            const para = get('SELECT name FROM stages WHERE id = ? AND ambiente_id IS ?', [novaEtapa, atual.ambiente_id]);
             if (!para) throw new ErroHttp(400, 'Etapa não existe');
             add('stage_id', novaEtapa);
             add('stage_changed_at', agora());

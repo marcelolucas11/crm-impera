@@ -2,6 +2,7 @@
 // As ativas entram no prompt da IA de primeiro contato, abaixo das regras fixas de segurança (que sempre valem).
 // Cada edição guarda a versão anterior, para poder voltar atrás.
 import { get, all, run, tx, agora } from '../../db.js';
+import { ambienteParaGravar } from '../../ambiente.js';
 import { ErroHttp } from '../../util.js';
 
 export const LIMITES = {
@@ -29,29 +30,29 @@ const JUNCOES = 'LEFT JOIN users uc ON uc.id = d.criada_por LEFT JOIN users ua O
 const paraTela = (d) => (d ? { ...d, ativa: Boolean(d.ativa), caracteres: d.conteudo.length } : null);
 
 export function listarDiretrizes() {
-  return all(`SELECT ${CAMPOS} FROM ia_diretrizes d ${JUNCOES} ORDER BY d.ordem, d.id`).map(paraTela);
+  return all(`SELECT ${CAMPOS} FROM ia_diretrizes d ${JUNCOES} WHERE amb_ok(d.ambiente_id) ORDER BY d.ordem, d.id`).map(paraTela);
 }
 
 export function obterDiretriz(id) {
-  const d = paraTela(get(`SELECT ${CAMPOS} FROM ia_diretrizes d ${JUNCOES} WHERE d.id = ?`, [id]));
+  const d = paraTela(get(`SELECT ${CAMPOS} FROM ia_diretrizes d ${JUNCOES} WHERE d.id = ? AND amb_ok(d.ambiente_id)`, [id]));
   if (!d) throw new ErroHttp(404, 'Diretriz não encontrada');
   return d;
 }
 
 // O que entra no prompt da IA (só as ativas e com conteúdo, na ordem definida)
 export function diretrizesAtivas() {
-  return all("SELECT titulo, conteudo FROM ia_diretrizes WHERE ativa = 1 AND trim(conteudo) <> '' ORDER BY ordem, id");
+  return all("SELECT titulo, conteudo FROM ia_diretrizes WHERE ativa = 1 AND trim(conteudo) <> '' AND amb_ok(ambiente_id) ORDER BY ordem, id");
 }
 
 export function resumoDiretrizes() {
-  const r = get("SELECT count(*) AS total, COALESCE(sum(ativa), 0) AS ativas, COALESCE(sum(CASE WHEN ativa = 1 THEN length(conteudo) ELSE 0 END), 0) AS caracteres_ativos FROM ia_diretrizes");
+  const r = get("SELECT count(*) AS total, COALESCE(sum(ativa), 0) AS ativas, COALESCE(sum(CASE WHEN ativa = 1 THEN length(conteudo) ELSE 0 END), 0) AS caracteres_ativos FROM ia_diretrizes WHERE amb_ok(ambiente_id)");
   return { ...r, limite_caracteres_ativos: LIMITES.totalAtivas, limite_caracteres: LIMITES.conteudo };
 }
 
 // Confere se, com esta mudança, a soma das ativas continua dentro do limite
 function conferirTotal({ id = null, conteudo, ativa }) {
   if (!ativa) return;
-  const outras = get('SELECT COALESCE(sum(length(conteudo)), 0) AS n FROM ia_diretrizes WHERE ativa = 1 AND id IS NOT ?', [id]).n;
+  const outras = get('SELECT COALESCE(sum(length(conteudo)), 0) AS n FROM ia_diretrizes WHERE ativa = 1 AND id IS NOT ? AND amb_ok(ambiente_id)', [id]).n;
   if (outras + conteudo.length > LIMITES.totalAtivas) {
     throw new ErroHttp(400, `As diretrizes ativas passariam de ${LIMITES.totalAtivas.toLocaleString('pt-BR')} caracteres somadas. Desative ou encurte alguma antes.`);
   }
@@ -70,21 +71,21 @@ function validar(entrada, atual = null) {
 }
 
 export function criarDiretriz(entrada = {}, userId = null) {
-  if (get('SELECT count(*) AS n FROM ia_diretrizes').n >= LIMITES.quantidade) {
+  if (get('SELECT count(*) AS n FROM ia_diretrizes WHERE amb_ok(ambiente_id)').n >= LIMITES.quantidade) {
     throw new ErroHttp(400, `Limite de ${LIMITES.quantidade} diretrizes. Apague alguma que não usa mais.`);
   }
   const v = validar(entrada);
   conferirTotal(v);
-  const ordem = (get('SELECT COALESCE(max(ordem), 0) AS m FROM ia_diretrizes').m || 0) + 1;
+  const ordem = (get('SELECT COALESCE(max(ordem), 0) AS m FROM ia_diretrizes WHERE amb_ok(ambiente_id)').m || 0) + 1;
   const r = run(
-    `INSERT INTO ia_diretrizes (titulo, conteudo, ativa, ordem, arquivo, criada_por, atualizada_por) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [v.titulo, v.conteudo, v.ativa ? 1 : 0, ordem, nomeArquivo(entrada.arquivo), userId, userId]
+    `INSERT INTO ia_diretrizes (titulo, conteudo, ativa, ordem, arquivo, criada_por, atualizada_por, ambiente_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [v.titulo, v.conteudo, v.ativa ? 1 : 0, ordem, nomeArquivo(entrada.arquivo), userId, userId, ambienteParaGravar()]
   );
   return obterDiretriz(Number(r.lastInsertRowid));
 }
 
 export function atualizarDiretriz(id, entrada = {}, userId = null) {
-  const atual = get('SELECT * FROM ia_diretrizes WHERE id = ?', [id]);
+  const atual = get('SELECT * FROM ia_diretrizes WHERE id = ? AND amb_ok(ambiente_id)', [id]);
   if (!atual) throw new ErroHttp(404, 'Diretriz não encontrada');
   const v = validar(entrada, atual);
   conferirTotal({ id, ...v });
@@ -111,14 +112,14 @@ export function atualizarDiretriz(id, entrada = {}, userId = null) {
 }
 
 export function apagarDiretriz(id) {
-  const r = run('DELETE FROM ia_diretrizes WHERE id = ?', [id]);
+  const r = run('DELETE FROM ia_diretrizes WHERE id = ? AND amb_ok(ambiente_id)', [id]);
   if (!r.changes) throw new ErroHttp(404, 'Diretriz não encontrada');
 }
 
 // Nova ordem: lista de ids na ordem desejada
 export function ordenarDiretrizes(ids) {
   if (!Array.isArray(ids)) throw new ErroHttp(400, 'Envie a lista de ids na ordem desejada');
-  tx(() => ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).forEach((id, i) => run('UPDATE ia_diretrizes SET ordem = ? WHERE id = ?', [i + 1, id])));
+  tx(() => ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).forEach((id, i) => run('UPDATE ia_diretrizes SET ordem = ? WHERE id = ? AND amb_ok(ambiente_id)', [i + 1, id])));
   return listarDiretrizes();
 }
 

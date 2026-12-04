@@ -7,6 +7,7 @@
 //
 // Tudo é ANONIMIZADO antes de ir ao modelo (nomes, telefones, e-mails, links e valores viram marcadores).
 // Roda em segundo plano (pode levar alguns minutos): a tela acompanha pelo estado da tarefa.
+import { estadoPorAmbiente } from '../../ambiente.js';
 import { get, all } from '../../db.js';
 import { ErroHttp } from '../../util.js';
 import { emitir } from '../../tempoReal.js';
@@ -57,7 +58,8 @@ export function coletarLeads(dias) {
     `SELECT l.id, l.name, l.company, l.created_at, s.name AS stage_name, s.kind, s.role
        FROM leads l JOIN stages s ON s.id = l.stage_id
       WHERE (l.source = 'yayforms' OR EXISTS (SELECT 1 FROM lead_events e WHERE e.lead_id = l.id AND e.type IN (${marcadores})))
-        AND (l.created_at >= ? OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.lead_id = l.id AND m.timestamp >= ?))
+        AND (l.created_at >= ? OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.lead_id = l.id AND m.timestamp >= ? AND num_dono(m.instance_id)))
+        AND amb_ok(l.ambiente_id)
       ORDER BY l.created_at DESC LIMIT 1500`,
     [...EVENTOS_FORMULARIO, desde, desde]
   );
@@ -128,7 +130,7 @@ const origemDe = (extra) => {
 function blocoDaConversa(l, n, fuso, maxMensagens) {
   const msgs = all(
     `SELECT * FROM (SELECT id, from_me, type, body, legenda, media_name, transcricao, texto_extraido, extra, timestamp FROM wa_messages
-       WHERE lead_id = ? AND chat_jid NOT LIKE '%@g.us' AND type <> 'chamada' AND deleted_at IS NULL
+       WHERE lead_id = ? AND chat_jid NOT LIKE '%@g.us' AND type <> 'chamada' AND deleted_at IS NULL AND num_dono(instance_id)
        ORDER BY timestamp DESC, id DESC LIMIT ?) ORDER BY timestamp, id`,
     [l.id, maxMensagens]
   );
@@ -305,11 +307,12 @@ export async function gerarPrompt({ criterio, orientacao, dias, modelo }) {
 }
 
 // ------------------------------------------------------------------ tarefa em segundo plano
-let tarefa = { status: 'parada' };
-export const estadoTarefa = () => tarefa;
+// Cada ambiente cria os prompts dele
+const TAREFA = estadoPorAmbiente(() => ({ status: 'parada' }));
+export const estadoTarefa = () => TAREFA.get();
 
 export function iniciarGeracao({ criterioId, orientacao, dias, modelo, criterioTela = null }) {
-  if (tarefa.status === 'rodando') throw new ErroHttp(409, 'Já há um prompt sendo criado. Aguarde terminar.');
+  if (TAREFA.get().status === 'rodando') throw new ErroHttp(409, 'Já há um prompt sendo criado. Aguarde terminar.');
   if (!chaveApi()) throw new ErroHttp(400, 'Cole a chave da API da Anthropic primeiro (IA → Chave da API)');
   const mod = String(modelo || MODELO_PLAYBOOK_PADRAO);
   if (!MODELOS.some((m) => m.id === mod)) throw new ErroHttp(400, `Modelo desconhecido: ${mod}`);
@@ -318,7 +321,7 @@ export function iniciarGeracao({ criterioId, orientacao, dias, modelo, criterioT
   const base = { ...(salvo || {}), ...(criterioTela || {}), id: criterioId };
   if (!base.titulo && criterioId !== 'qualificado') throw new ErroHttp(400, 'Dê um nome ao critério antes de criar o prompt');
   const etapaId = Number(base.etapa_id);
-  const etapa = Number.isInteger(etapaId) ? get('SELECT name FROM stages WHERE id = ?', [etapaId]) : null;
+  const etapa = Number.isInteger(etapaId) ? get('SELECT name FROM stages WHERE id = ? AND amb_ok(ambiente_id)', [etapaId]) : null;
   const criterio = {
     id: criterioId,
     titulo: criterioId === 'qualificado' ? 'Lead qualificado' : String(base.titulo).slice(0, 60),
@@ -326,15 +329,15 @@ export function iniciarGeracao({ criterioId, orientacao, dias, modelo, criterioT
     etapa_nome: etapa?.name || null,
   };
   const d = Math.min(365, Math.max(7, Math.round(Number(dias) || 60)));
-  tarefa = { status: 'rodando', criterio_id: criterioId, modelo: nomeDoModelo(mod), dias: d, iniciada_em: new Date().toISOString() };
+  const tarefa = TAREFA.set({ status: 'rodando', criterio_id: criterioId, modelo: nomeDoModelo(mod), dias: d, iniciada_em: new Date().toISOString() });
   const id = tarefa.iniciada_em;
   (async () => {
     try {
       const resultado = await gerarPrompt({ criterio, orientacao: String(orientacao || '').slice(0, 3000), dias: d, modelo: mod });
-      if (tarefa.iniciada_em === id) tarefa = { ...tarefa, status: 'concluida', terminada_em: new Date().toISOString(), resultado };
+      if (TAREFA.get().iniciada_em === id) TAREFA.set({ ...TAREFA.get(), status: 'concluida', terminada_em: new Date().toISOString(), resultado });
     } catch (err) {
       if (!(err instanceof ErroIA) && !(err instanceof ErroHttp)) console.error('[organizador] gerar prompt:', err);
-      if (tarefa.iniciada_em === id) tarefa = { ...tarefa, status: 'erro', terminada_em: new Date().toISOString(), erro: err.message || 'Erro ao criar o prompt' };
+      if (TAREFA.get().iniciada_em === id) TAREFA.set({ ...TAREFA.get(), status: 'erro', terminada_em: new Date().toISOString(), erro: err.message || 'Erro ao criar o prompt' });
     }
     emitir('organizador', { gerador: true });
   })();
@@ -343,8 +346,8 @@ export function iniciarGeracao({ criterioId, orientacao, dias, modelo, criterioT
 }
 
 export function dispensarGeracao() {
-  if (tarefa.status !== 'rodando') tarefa = { status: 'parada' };
-  return tarefa;
+  if (TAREFA.get().status !== 'rodando') TAREFA.set({ status: 'parada' });
+  return TAREFA.get();
 }
 
-export const _paraTeste = { reiniciar: () => { tarefa = { status: 'parada' }; } };
+export const _paraTeste = { reiniciar: () => { TAREFA.limpar(); } };

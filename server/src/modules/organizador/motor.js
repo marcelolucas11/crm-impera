@@ -15,12 +15,14 @@ import {
   provaDeReuniao, fimDaReuniao, ANTES_DA_REUNIAO_MS, MARGEM_NO_SHOW_MS,
 } from './etapas.js';
 import { marcarNoShow } from '../leads/service.js';
+import { estadoPorAmbiente, paraCadaAmbienteSync } from '../../ambiente.js';
 import { avaliarLead, temDadosParaLer } from './avaliacao.js';
 
 const MIN = 60000;
 let relogio = null;
-let rodando = false;
-let tarefa = null; // "Organizar tudo"
+// Cada ambiente tem o seu organizador (colunas, critérios, limite de gasto): varredura e "Organizar tudo" por ambiente
+const RODANDO = estadoPorAmbiente(false);
+const TAREFA = estadoPorAmbiente(null); // "Organizar tudo"
 
 // Mensagem que mexe na leitura da IA: qualquer uma, menos as da própria IA, da saudação automática, do follow-up e dos
 // lembretes de reunião (mensagens automáticas não mudam a etapa do lead)
@@ -32,7 +34,7 @@ export const maxMsgId = () => get('SELECT COALESCE(max(id), 0) AS n FROM wa_mess
 
 export function gastoHoje(agoraMs = Date.now()) {
   const desde = new Date(meiaNoiteNoFuso(agoraMs, fusoDoDia())).toISOString();
-  return get("SELECT COALESCE(sum(custo_usd), 0) AS v FROM organizador_uso WHERE modo = 'varredura' AND created_at >= ?", [desde]).v;
+  return get("SELECT COALESCE(sum(custo_usd), 0) AS v FROM organizador_uso WHERE modo = 'varredura' AND created_at >= ? AND amb_ok(ambiente_id)", [desde]).v;
 }
 
 function avisar(dados = {}) {
@@ -51,7 +53,8 @@ export function marcarPendentes(cfg = lerConfig()) {
   const novas = all(
     `SELECT m.id, m.lead_id, (m.type <> 'chamada' AND ${RELEVANTE_PARA_IA}) AS relevante FROM wa_messages m
        JOIN leads l ON l.id = m.lead_id JOIN stages s ON s.id = l.stage_id
-      WHERE m.id > ? AND m.id <= ? AND s.kind = 'open' AND m.chat_jid NOT LIKE '%@g.us'`, [desde, teto]
+      WHERE m.id > ? AND m.id <= ? AND s.kind = 'open' AND m.chat_jid NOT LIKE '%@g.us'
+        AND amb_ok(l.ambiente_id) AND num_dono(m.instance_id)`, [desde, teto]
   );
   const soRegras = new Set();
   const agora = new Date().toISOString();
@@ -65,7 +68,7 @@ export function marcarPendentes(cfg = lerConfig()) {
   const tetoEv = maxEventoId();
   const eventos = all(
     `SELECT DISTINCT e.lead_id FROM lead_events e JOIN leads l ON l.id = e.lead_id JOIN stages s ON s.id = l.stage_id
-      WHERE e.id > ? AND e.id <= ? AND s.kind = 'open' AND e.type IN (${EVENTOS_QUE_PEDEM_LEITURA.map(() => '?').join(', ')})`,
+      WHERE e.id > ? AND e.id <= ? AND s.kind = 'open' AND amb_ok(l.ambiente_id) AND e.type IN (${EVENTOS_QUE_PEDEM_LEITURA.map(() => '?').join(', ')})`,
     [desdeEv, tetoEv, ...EVENTOS_QUE_PEDEM_LEITURA]
   );
   for (const e of eventos) run('UPDATE leads SET ia_pendente_desde = COALESCE(ia_pendente_desde, ?) WHERE id = ?', [agora, e.lead_id]);
@@ -80,7 +83,7 @@ function leadsComReuniaoPassada() {
     const limite = new Date(Date.now() - 15 * MIN).toISOString();
     return all(
       `SELECT DISTINCT c.lead_id AS id FROM calendly_events c JOIN leads l ON l.id = c.lead_id JOIN stages s ON s.id = l.stage_id
-        WHERE c.status = 'active' AND s.kind = 'open' AND COALESCE(c.end_time, c.start_time) < ? AND c.start_time > ?`,
+        WHERE c.status = 'active' AND s.kind = 'open' AND COALESCE(c.end_time, c.start_time) < ? AND c.start_time > ? AND amb_ok(l.ambiente_id)`,
       [limite, new Date(Date.now() - 30 * 86400000).toISOString()]
     ).map((r) => r.id);
   } catch { return []; }
@@ -101,7 +104,7 @@ export function marcarNoShowsAutomaticos(agoraMs = Date.now()) {
       `SELECT c.lead_id, c.start_time, c.end_time, s.position FROM calendly_events c
          JOIN leads l ON l.id = c.lead_id JOIN stages s ON s.id = l.stage_id
         WHERE c.status = 'active' AND c.no_show = 0 AND s.kind = 'open' AND l.noshow_since IS NULL
-          AND c.start_time > ? AND c.start_time < ?
+          AND c.start_time > ? AND c.start_time < ? AND amb_ok(l.ambiente_id)
         ORDER BY c.start_time`,
       [new Date(agoraMs - 30 * 86400000).toISOString(), new Date(agoraMs).toISOString()]
     );
@@ -142,9 +145,10 @@ export function aplicarAoLead(leadId, { ia = null, cfg, modo = 'varredura' }) {
 export async function varrer() {
   const cfg = lerConfig();
   if (!cfg.ativo) return { pulou: 'desligado' };
-  if (rodando) return { pulou: 'rodando' };
+  if (RODANDO.get()) return { pulou: 'rodando' };
+  const tarefa = TAREFA.get();
   if (tarefa?.estado === 'analisando' || tarefa?.estado === 'aplicando') return { pulou: 'organizando' };
-  rodando = true;
+  RODANDO.set(true);
   const resultado = { em: new Date().toISOString(), avaliados: 0, movidos: 0, pendentes: 0, gasto: 0, erro: null, limite: false };
   try {
     const { soRegras } = marcarPendentes(cfg);
@@ -157,7 +161,7 @@ export async function varrer() {
     // 2) IA para quem teve conversa nova, dentro do limite do dia
     const pendentes = all(
       `SELECT l.id FROM leads l JOIN stages s ON s.id = l.stage_id
-        WHERE l.ia_pendente_desde IS NOT NULL AND s.kind = 'open' ORDER BY l.ia_pendente_desde LIMIT ?`, [cfg.max_leads_rodada]
+        WHERE l.ia_pendente_desde IS NOT NULL AND s.kind = 'open' AND amb_ok(l.ambiente_id) ORDER BY l.ia_pendente_desde LIMIT ?`, [cfg.max_leads_rodada]
     );
     // Pendentes que foram para Fechado/Perdido não precisam mais de leitura
     run("UPDATE leads SET ia_pendente_desde = NULL WHERE ia_pendente_desde IS NOT NULL AND stage_id IN (SELECT id FROM stages WHERE kind <> 'open')");
@@ -178,8 +182,8 @@ export async function varrer() {
     resultado.erro = err.message;
     console.error('[organizador] varredura:', err.message);
   } finally {
-    rodando = false;
-    resultado.pendentes = get("SELECT count(*) AS n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.ia_pendente_desde IS NOT NULL AND s.kind = 'open'").n;
+    RODANDO.set(false);
+    resultado.pendentes = get("SELECT count(*) AS n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.ia_pendente_desde IS NOT NULL AND s.kind = 'open' AND amb_ok(l.ambiente_id)").n;
     salvarInterno({ ultima_varredura: resultado });
     if (resultado.movidos || resultado.avaliados) avisar({ varredura: true, movidos: resultado.movidos });
   }
@@ -193,14 +197,15 @@ export function leadsDoPeriodo(dias) {
   const desde = new Date(Date.now() - dias * 86400000).toISOString();
   return all(
     `SELECT l.id, l.name, l.stage_id, l.ia_vetos FROM leads l JOIN stages s ON s.id = l.stage_id
-      WHERE s.kind = 'open' AND (l.created_at >= ? OR l.stage_changed_at >= ?
-        OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.lead_id = l.id AND m.timestamp >= ?))
+      WHERE s.kind = 'open' AND amb_ok(l.ambiente_id) AND (l.created_at >= ? OR l.stage_changed_at >= ?
+        OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.lead_id = l.id AND m.timestamp >= ? AND num_dono(m.instance_id)))
       ORDER BY l.created_at DESC`, [desde, desde, desde]
   );
 }
 
 
 export function estadoTarefa() {
+  const tarefa = TAREFA.get();
   if (!tarefa) return null;
   const { itens, ...resto } = tarefa;
   return { ...resto, itens };
@@ -211,18 +216,19 @@ export function estadoTarefa() {
  *  dias: período · limiteUsd: teto de gasto desta organização (não conta no limite diário da varredura)
  */
 export function iniciarOrganizacao({ dias, limiteUsd, userId = null }) {
-  if (tarefa && ['analisando', 'aplicando'].includes(tarefa.estado)) throw new Error('Já existe uma organização em andamento');
+  const atual = TAREFA.get();
+  if (atual && ['analisando', 'aplicando'].includes(atual.estado)) throw new Error('Já existe uma organização em andamento');
   const cfg = lerConfig();
   const leads = leadsDoPeriodo(dias);
-  tarefa = {
+  const tarefa = TAREFA.set({
     id: Date.now(), estado: 'analisando', dias, limite_usd: limiteUsd, total: leads.length, feitos: 0, gasto: 0, erros: 0,
     sem_mudanca: 0, itens: [], iniciada_em: new Date().toISOString(), terminada_em: null, erro: null, parou_no_limite: false, por: userId,
-  };
+  });
   const minha = tarefa;
   (async () => {
     const etapas = etapasAbertas();
     for (const l of leads) {
-      if (minha !== tarefa || minha.estado !== 'analisando') return; // cancelada
+      if (minha !== TAREFA.get() || minha.estado !== 'analisando') return; // cancelada
       if (minha.gasto >= limiteUsd) { minha.parou_no_limite = true; break; }
       try {
         let ia = null;
@@ -256,19 +262,20 @@ export function iniciarOrganizacao({ dias, limiteUsd, userId = null }) {
       minha.feitos++;
       avisar({ organizar: true });
     }
-    if (minha === tarefa && minha.estado === 'analisando') {
+    if (minha === TAREFA.get() && minha.estado === 'analisando') {
       minha.estado = minha.erro && !minha.itens.length ? 'erro' : 'pronta';
       minha.terminada_em = new Date().toISOString();
       avisar({ organizar: true });
     }
   })().catch((err) => {
-    if (minha === tarefa) { minha.estado = 'erro'; minha.erro = err.message; avisar({ organizar: true }); }
+    if (minha === TAREFA.get()) { minha.estado = 'erro'; minha.erro = err.message; avisar({ organizar: true }); }
   });
   return estadoTarefa();
 }
 
 /** Aplica a prévia: move os leads marcados (os ids que vierem; sem lista = os marcados por padrão) */
 export function aplicarOrganizacao(leadIds = null) {
+  const tarefa = TAREFA.get();
   if (!tarefa || tarefa.estado !== 'pronta') throw new Error('Não há prévia pronta para aplicar');
   tarefa.estado = 'aplicando';
   const escolhidos = leadIds ? new Set(leadIds.map(Number)) : new Set(tarefa.itens.filter((i) => i.marcado).map((i) => i.lead_id));
@@ -277,7 +284,7 @@ export function aplicarOrganizacao(leadIds = null) {
   try {
     for (const item of tarefa.itens) {
       if (!escolhidos.has(item.lead_id)) continue;
-      const atual = get('SELECT stage_id FROM leads WHERE id = ?', [item.lead_id]);
+      const atual = get('SELECT stage_id FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [item.lead_id]);
       // Se alguém mexeu no lead depois da prévia, respeita
       if (!atual || atual.stage_id !== item.de.id) { pulados++; item.resultado = 'mudou'; continue; }
       const etapa = get("SELECT id, name, position FROM stages WHERE id = ? AND kind = 'open'", [item.para.id]);
@@ -296,27 +303,29 @@ export function aplicarOrganizacao(leadIds = null) {
 }
 
 export function cancelarOrganizacao() {
+  const tarefa = TAREFA.get();
   if (tarefa && tarefa.estado === 'analisando') {
     tarefa.estado = 'cancelada';
     tarefa.terminada_em = new Date().toISOString();
-  } else tarefa = null;
+  } else TAREFA.set(null);
   avisar({ organizar: true });
   return estadoTarefa();
 }
 
 // ------------------------------------------------------------------ relógio
 
-let ultimaRodada = 0;
+const ULTIMA_RODADA = estadoPorAmbiente(0);
 
 export function iniciarRelogio() {
   if (relogio) return;
-  relogio = setInterval(() => {
+  // Cada ambiente varre as conversas dele, no intervalo dele
+  relogio = setInterval(() => paraCadaAmbienteSync(() => {
     const cfg = lerConfig();
     if (!cfg.ativo) return;
-    if (Date.now() - ultimaRodada < cfg.intervalo_min * MIN - 5000) return;
-    ultimaRodada = Date.now();
+    if (Date.now() - ULTIMA_RODADA.get() < cfg.intervalo_min * MIN - 5000) return;
+    ULTIMA_RODADA.set(Date.now());
     varrer().catch((err) => console.error('[organizador]', err.message));
-  }, 30000);
+  }), 30000);
   relogio.unref?.();
 }
 
@@ -326,4 +335,4 @@ export function pararRelogio() {
 }
 
 // Para os testes
-export function _zerarTarefa() { tarefa = null; }
+export function _zerarTarefa() { TAREFA.limpar(); RODANDO.limpar(); }

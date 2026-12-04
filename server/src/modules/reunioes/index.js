@@ -24,7 +24,7 @@ export function listarReunioes({ antes = 30, depois = 120 } = {}) {
        LEFT JOIN leads l ON l.id = c.lead_id
        LEFT JOIN stages s ON s.id = l.stage_id
        LEFT JOIN users u ON u.id = l.owner_id
-      WHERE c.status = 'active' AND c.start_time >= ? AND c.start_time <= ?
+      WHERE c.status = 'active' AND c.start_time >= ? AND c.start_time <= ? AND amb_ok(c.ambiente_id)
       ORDER BY c.start_time ASC
       LIMIT 600`,
     [desde, ate]
