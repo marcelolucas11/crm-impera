@@ -138,6 +138,8 @@ export default function Equipe(props) {
   }, []);
   return (
     <>
+      <div className="cabecalho-pagina cabecalho-equipe">
+      <h1>{t('topo.configuracoes')}</h1>
       <div className="abas-pagina" role="tablist">
         <button type="button" role="tab" aria-selected={aba === 'geral'} className={aba === 'geral' ? 'ativa' : ''} onClick={() => setAba('geral')}>
           <Settings size={15} /> <span className="aba-pag-longo">{t('ambientes.aba.meu')}</span><span className="aba-pag-curto">{t('ambientes.aba.meuCurto')}</span>
@@ -156,6 +158,7 @@ export default function Equipe(props) {
             {logsNovos > 0 && aba !== 'logs' && <span className="lg-novos" title={t('notif.aba.logsNovos', { n: logsNovos })}>{logsNovos > 99 ? '99+' : logsNovos}</span>}
           </button>
         )}
+      </div>
       </div>
       {aba === 'notificacoes' ? <div className="pagina"><NotificacoesApp user={props.user} ambiente={props.ambiente} /></div>
         : aba === 'logs' ? <div className="pagina"><LogsSistema user={props.user} /></div>

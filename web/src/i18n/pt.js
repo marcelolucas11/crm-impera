@@ -18,7 +18,9 @@ export default {
   'topo.naoLidas': 'Conversas com mensagens novas',
   'topo.equipe': 'Equipe e integrações',
   'topo.minhaConta': 'Minha conta',
+  'topo.configuracoes': 'Configurações',
   'topo.sair': 'Sair',
+  'kanban.barra.status': 'Situação dos leads',
 
   'live.titulo': 'Modo Live',
   'live.descricao': 'Para compartilhar a tela: nomes, telefones, e-mails e @ dos leads ficam parcialmente cobertos em todas as telas. Os dados não mudam e a escolha fica salva neste navegador.',

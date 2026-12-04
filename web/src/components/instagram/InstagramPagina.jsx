@@ -79,6 +79,7 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
   return (
     <div className="ig-pagina">
       <div className="ig-subtopo">
+        <h1 className="ig-titulo">{t('instagram.titulo')}</h1>
         <div className="segmentado" role="tablist" aria-label={t('instagram.titulo')}>
           {abas.map((a) => (
             <button key={a.id} role="tab" aria-selected={abaAtual === a.id} className={abaAtual === a.id ? 'ativo' : ''} onClick={() => setAba(a.id)}>

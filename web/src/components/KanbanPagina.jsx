@@ -309,8 +309,9 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
     <>
       <FundoLogo3D modo="kanban" />
       <div className="barra-ferramentas">
-        {/* No computador estes dois grupos somem (display: contents) e tudo fica numa linha só, como antes.
-            No celular: busca + Reuniões + Novo lead em cima; os filtros numa faixa que rola para o lado. */}
+        {/* Computador: 1ª linha = buscar e filtrar (esquerda) + ações da tela (direita); 2ª linha = situação dos leads
+            (atalhos de filtro com contagem) + ordem dos cartões. Tablet e celular: busca + Reuniões + Novo lead em
+            cima e o resto numa faixa só que rola para o lado (os grupos somem com display: contents). */}
         <div className="barra-principal">
           <input
             className="busca"
@@ -330,58 +331,69 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
           </button>
         </div>
         <div className="barra-chips">
-        <button className={`chip ${mostrarFiltros || qtdFiltros ? 'ativo' : ''}`} onClick={() => setMostrarFiltros(!mostrarFiltros)}>
-          <SlidersHorizontal size={14} /> Filtros{qtdFiltros ? ` (${qtdFiltros})` : ''}
-        </button>
-        <ChipResponsavel valor={filtros.responsavel} aoMudar={(v) => setFiltros({ ...filtros, responsavel: v })} users={users} user={user} contagem={porResponsavel} />
-        <ChipWhatsApp numeros={numeros} valor={numeroWa} aoMudar={setNumeroWa} textoVazio="Automático"
-          detalheVazio="Usa o último número que falou com o lead" titulo="WhatsApp que manda mensagem pelo cartão do lead" />
-        <button className={`chip chip-led chip-notif ${filtros.semResposta ? 'ativo' : ''}`} onClick={() => alternar('semResposta')} title="Leads que mandaram mensagem e ainda não foram respondidos">
-          <BellRing size={13} strokeWidth={2.2} /> {semResposta} sem resposta
-        </button>
-        <button className={`chip chip-led chip-ia ${filtros.iaChamou ? 'ativo' : ''}`} onClick={() => alternar('iaChamou')}
-          title="Conversas em que a IA passou o atendimento para você e está aguardando um humano responder o lead">
-          <Bot size={13} strokeWidth={2.2} /> {iaChamou} IA chamou você
-        </button>
-        <button className={`chip chip-led chip-aguardando-lead ${filtros.aguardandoLead ? 'ativo' : ''}`}
-          onClick={() => setFiltros({ ...filtros, aguardandoLead: !filtros.aguardandoLead, semResposta: filtros.aguardandoLead ? filtros.semResposta : false })}
-          title={t('kanban.filtro.aguardandoLeadDica')}>
-          <Send size={13} strokeWidth={2.2} /> {t('kanban.filtro.aguardandoLeadChip', { n: aguardandoLead })}
-        </button>
-        <button className={`chip chip-led chip-ambar ${filtros.aguardando ? 'ativo' : ''}`} onClick={() => alternar('aguardando')} title="Leads esperando a sua resposta">
-          <i className="led led-ambar" /> {aguardando} aguardando resposta
-        </button>
-        <button className={`chip chip-led chip-verde ${filtros.fechando ? 'ativo' : ''}`} onClick={() => alternar('fechando')} title="Leads que vão fechar — esperando a decisão deles">
-          <i className="led led-verde" /> {fechando} aguardando fechar
-        </button>
-        <button className={`chip chip-led chip-azul ${filtros.nuncaContatado ? 'ativo' : ''}`} onClick={() => alternar('nuncaContatado')} title="Leads com quem ninguém falou ainda">
-          <i className="led led-azul" /> {nuncaContatados} nunca contatado{nuncaContatados === 1 ? '' : 's'}
-        </button>
-        <button
-          className={`chip chip-led ${atrasados ? 'chip-vermelho' : 'chip-ok'} ${filtros.atrasados ? 'ativo' : ''}`}
-          onClick={() => alternar('atrasados')}
-          title={`Leads sem contato há mais de ${horas} h`}
-        >
-          <i className={`led ${atrasados ? 'led-vermelho' : 'led-apagado'}`} /> {atrasados ? `${atrasados} sem contato` : 'Follow-up em dia'}
-        </button>
-        <div className="espaco" />
-        <div className="seletor-ordem" role="radiogroup" aria-label="Ordem dos cartões" title="Ordem dos cartões em todas as etapas (mais recente em cima)">
-          <ArrowDownWideNarrow size={14} className="seletor-ordem-icone" />
-          {ORDENS.map(([k, rotulo]) => (
-            <button key={k} type="button" role="radio" aria-checked={ordem === k} className={ordem === k ? 'ativo' : ''} onClick={() => setOrdem(k)}>
-              {rotulo}
+          <div className="barra-grupo grupo-filtros">
+            <button className={`chip ${mostrarFiltros || qtdFiltros ? 'ativo' : ''}`} onClick={() => setMostrarFiltros(!mostrarFiltros)}>
+              <SlidersHorizontal size={14} /> Filtros{qtdFiltros ? ` (${qtdFiltros})` : ''}
             </button>
-          ))}
-        </div>
-        <button className={`chip ${mostrarCampos ? 'ativo' : ''}`} onClick={() => setMostrarCampos(!mostrarCampos)} title="Escolher o que aparece nos cartões">
-          <Eye size={14} /> Campos{ocultos.length ? ` (${ocultos.length} ocultos)` : ''}
-        </button>
-        <button className={`chip ${selecionados ? 'ativo' : ''}`} onClick={() => (selecionados ? sairDaSelecao() : setSelecionados(new Set()))}
-          title="Selecionar vários cartões (também: Ctrl/⌘ + clique no cartão)">
-          <SquareCheckBig size={14} /> {selecionados ? 'Selecionando' : 'Selecionar'}
-        </button>
-        {user.role === 'admin' && <button className="btn" onClick={() => setEditandoEtapas(true)}><Columns3 size={15} /> Editar etapas</button>}
-        <button className="btn btn-ouro so-computador" onClick={() => setCriando(true)}><Plus size={16} strokeWidth={2.2} /> Novo lead</button>
+            <ChipResponsavel valor={filtros.responsavel} aoMudar={(v) => setFiltros({ ...filtros, responsavel: v })} users={users} user={user} contagem={porResponsavel} />
+            <ChipWhatsApp numeros={numeros} valor={numeroWa} aoMudar={setNumeroWa} textoVazio="Automático"
+              detalheVazio="Usa o último número que falou com o lead" titulo="WhatsApp que manda mensagem pelo cartão do lead" />
+          </div>
+          <div className="barra-grupo grupo-acoes">
+            <button className={`chip ${mostrarCampos ? 'ativo' : ''}`} onClick={() => setMostrarCampos(!mostrarCampos)} title="Escolher o que aparece nos cartões">
+              <Eye size={14} /> <span className="rotulo-acao">Campos{ocultos.length ? ` (${ocultos.length} ocultos)` : ''}</span>
+            </button>
+            <button className={`chip ${selecionados ? 'ativo' : ''}`} onClick={() => (selecionados ? sairDaSelecao() : setSelecionados(new Set()))}
+              title="Selecionar vários cartões (também: Ctrl/⌘ + clique no cartão)">
+              <SquareCheckBig size={14} /> <span className="rotulo-acao">{selecionados ? 'Selecionando' : 'Selecionar'}</span>
+            </button>
+            {user.role === 'admin' && (
+              <button className="chip" onClick={() => setEditandoEtapas(true)} title="Editar etapas (colunas) do kanban">
+                <Columns3 size={14} /> <span className="rotulo-acao">Editar etapas</span>
+              </button>
+            )}
+            <button className="btn btn-ouro so-computador botao-novo-lead" onClick={() => setCriando(true)}><Plus size={16} strokeWidth={2.4} /> Novo lead</button>
+          </div>
+          <div className="barra-grupo grupo-status" role="group" aria-label={t('kanban.barra.status')}>
+            <button className={`chip chip-led chip-notif ${filtros.semResposta ? 'ativo' : ''}`} onClick={() => alternar('semResposta')} title="Leads que mandaram mensagem e ainda não foram respondidos">
+              <BellRing size={13} strokeWidth={2.2} /> <b className="chip-n">{semResposta}</b> sem resposta
+            </button>
+            <button className={`chip chip-led chip-ia ${filtros.iaChamou ? 'ativo' : ''}`} onClick={() => alternar('iaChamou')}
+              title="Conversas em que a IA passou o atendimento para você e está aguardando um humano responder o lead">
+              <Bot size={13} strokeWidth={2.2} /> <b className="chip-n">{iaChamou}</b> IA chamou você
+            </button>
+            <button className={`chip chip-led chip-aguardando-lead ${filtros.aguardandoLead ? 'ativo' : ''}`}
+              onClick={() => setFiltros({ ...filtros, aguardandoLead: !filtros.aguardandoLead, semResposta: filtros.aguardandoLead ? filtros.semResposta : false })}
+              title={t('kanban.filtro.aguardandoLeadDica')}>
+              <Send size={13} strokeWidth={2.2} /> {t('kanban.filtro.aguardandoLeadChip', { n: aguardandoLead })}
+            </button>
+            <button className={`chip chip-led chip-ambar ${filtros.aguardando ? 'ativo' : ''}`} onClick={() => alternar('aguardando')} title="Leads esperando a sua resposta">
+              <i className="led led-ambar" /> <b className="chip-n">{aguardando}</b> aguardando resposta
+            </button>
+            <button className={`chip chip-led chip-verde ${filtros.fechando ? 'ativo' : ''}`} onClick={() => alternar('fechando')} title="Leads que vão fechar — esperando a decisão deles">
+              <i className="led led-verde" /> <b className="chip-n">{fechando}</b> aguardando fechar
+            </button>
+            <button className={`chip chip-led chip-azul ${filtros.nuncaContatado ? 'ativo' : ''}`} onClick={() => alternar('nuncaContatado')} title="Leads com quem ninguém falou ainda">
+              <i className="led led-azul" /> <b className="chip-n">{nuncaContatados}</b> nunca contatado{nuncaContatados === 1 ? '' : 's'}
+            </button>
+            <button
+              className={`chip chip-led ${atrasados ? 'chip-vermelho' : 'chip-ok'} ${filtros.atrasados ? 'ativo' : ''}`}
+              onClick={() => alternar('atrasados')}
+              title={`Leads sem contato há mais de ${horas} h`}
+            >
+              <i className={`led ${atrasados ? 'led-vermelho' : 'led-apagado'}`} /> {atrasados ? <><b className="chip-n">{atrasados}</b> sem contato</> : 'Follow-up em dia'}
+            </button>
+          </div>
+          <div className="barra-grupo grupo-ordem">
+            <div className="seletor-ordem" role="radiogroup" aria-label="Ordem dos cartões" title="Ordem dos cartões em todas as etapas (mais recente em cima)">
+              <ArrowDownWideNarrow size={14} className="seletor-ordem-icone" />
+              {ORDENS.map(([k, rotulo]) => (
+                <button key={k} type="button" role="radio" aria-checked={ordem === k} className={ordem === k ? 'ativo' : ''} onClick={() => setOrdem(k)}>
+                  {rotulo}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
