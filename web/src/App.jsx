@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api, definirAoDeslogar } from './api.js';
+import { definirAmbienteDaAba } from './base.js';
+import FaixaAmbiente from './components/ambientes/FaixaAmbiente.jsx';
 import { useEvento, encerrarTempoReal, useAtualizacaoPeriodica } from './tempoReal.js';
 import Login from './components/Login.jsx';
 import Topo from './components/Topo.jsx';
@@ -26,19 +28,29 @@ const paginaInicial = (user) => {
 
 export default function App() {
   const [user, setUser] = useState(undefined); // undefined = carregando, null = deslogado
+  // Ambiente aberto nesta aba: { ativo: { id, nome, ... }, meu, proprio, lista: [...] } (null em banco antigo)
+  const [ambiente, setAmbiente] = useState(null);
+
+  const carregarEu = useCallback(() => api('/auth/me').then((d) => {
+    // O servidor diz em qual ambiente a aba ficou (se o pedido não era permitido, volta para o da pessoa)
+    definirAmbienteDaAba(d.ambiente?.ativo?.id || null);
+    setAmbiente(d.ambiente || null);
+    setUser(d.user);
+  }), []);
 
   useEffect(() => {
     definirAoDeslogar(() => { encerrarTempoReal(); setUser(null); });
-    api('/auth/me').then((d) => setUser(d.user)).catch(() => setUser(null));
-  }, []);
+    carregarEu().catch(() => setUser(null));
+  }, [carregarEu]);
 
+  const sair = () => { encerrarTempoReal(); definirAmbienteDaAba(null); setUser(null); setAmbiente(null); };
   if (user === undefined) return <div className="tela-cheia"><div className="carregando" /></div>;
-  if (!user) return <Login aoEntrar={setUser} />;
-  return <Sistema user={user} aoMudarUser={setUser} aoSair={() => { encerrarTempoReal(); setUser(null); }} />;
+  if (!user) return <Login aoEntrar={(u) => { setUser(u); carregarEu().catch(() => {}); }} />;
+  return <Sistema key={ambiente?.ativo?.id || 0} user={user} ambiente={ambiente} aoMudarUser={setUser} aoSair={sair} />;
 }
 
 // Estrutura comum: barra do topo com as abas + a tela escolhida (tudo dentro do CRM, sem abrir abas no navegador)
-function Sistema({ user, aoMudarUser, aoSair }) {
+function Sistema({ user, ambiente, aoMudarUser, aoSair }) {
   const [pagina, setPaginaEstado] = useState(() => paginaInicial(user));
   const [stages, setStages] = useState([]);
   const [users, setUsers] = useState([]);
@@ -122,7 +134,7 @@ function Sistema({ user, aoMudarUser, aoSair }) {
     aoSair();
   };
 
-  const comum = { user, stages, users, horas: resumo?.horas || 24, carregarEtapas, aoMudarAlgo: carregarResumo, setErro };
+  const comum = { user, ambiente, stages, users, horas: resumo?.horas || 24, carregarEtapas, aoMudarAlgo: carregarResumo, setErro };
   // Público criado no kanban → abre Disparos com ele já escolhido
   const usarPublico = (lista) => { setPedidoDisparo(lista); setPagina('disparos'); };
   // Minha foto mudou (seção Minha conta): atualiza o topo e a lista da equipe (fotos nos cartões)
@@ -130,16 +142,17 @@ function Sistema({ user, aoMudarUser, aoSair }) {
 
   return (
     <div className="app">
-      <Topo user={user} pagina={pagina} setPagina={setPagina} resumo={resumo} sair={sair} />
+      <Topo user={user} ambiente={ambiente} pagina={pagina} setPagina={setPagina} resumo={resumo} sair={sair} />
+      <FaixaAmbiente ambiente={ambiente} />
       {erro && <div className="faixa-erro" onClick={() => setErro('')}>{erro} <span>×</span></div>}
       {pagina === 'kanban' && <KanbanPagina {...comum} usarPublico={usarPublico} />}
       {pagina === 'whatsapp' && <WhatsAppPagina {...comum} />}
       <Suspense fallback={<div className="tela-cheia"><div className="carregando" /></div>}>
         {pagina === 'instagram' && <InstagramPagina {...comum} aoAbrirConversa={abrirConversa} />}
         {pagina === 'disparos' && <DisparosPagina pedidoLista={pedidoDisparo} aoConsumirPedido={() => setPedidoDisparo(null)} />}
-        {pagina === 'ia' && <IaPagina user={user} aoAbrirConversa={abrirConversa} />}
-        {pagina === 'estatisticas' && <Estatisticas {...comum} />}
-        {pagina === 'equipe' && <Equipe user={user} aoMudarMinhaFoto={aoMudarMinhaFoto} aoMudarUsuarios={(lista) => {
+        {pagina === 'ia' && <IaPagina user={user} ambiente={ambiente} aoAbrirConversa={abrirConversa} />}
+        {pagina === 'estatisticas' && <Estatisticas {...comum} ambiente={ambiente} />}
+        {pagina === 'equipe' && <Equipe user={user} ambiente={ambiente} aoMudarMinhaFoto={aoMudarMinhaFoto} aoMudarUsuarios={(lista) => {
           setUsers(lista);
           const eu = lista.find((u) => u.id === user.id);
           if (eu && eu.foto !== user.foto) aoMudarUser({ ...user, foto: eu.foto });

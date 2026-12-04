@@ -9,6 +9,7 @@
 // Ignora conversas pessoais e de grupo e mensagens dos Disparos. ANONIMIZA tudo antes de mandar ao modelo: nomes, telefones,
 // e-mails, links e valores viram marcadores. Roda em segundo plano (pode levar alguns minutos): a tela acompanha pelo estado da tarefa.
 import { all } from '../../db.js';
+import { estadoPorAmbiente, paraCadaAmbienteSync } from '../../ambiente.js';
 import { ErroHttp } from '../../util.js';
 import { emitir } from '../../tempoReal.js';
 import { anonimizar } from './seguranca.js';
@@ -39,7 +40,8 @@ export function coletarConversas({ dias = DIAS_ANALISADOS, novasDesde = null, ma
   const cfg = lerConfig();
   const desde = new Date(Date.now() - dias * 24 * 60 * 60 * 1000).toISOString();
   const corte = novasDesde && novasDesde > desde ? novasDesde : desde;
-  const filtroMsg = `m.lead_id = l.id AND m.chat_jid NOT LIKE '%@g.us' AND m.deleted_at IS NULL`;
+  // Só as conversas dos números deste ambiente (o playbook é do jeito de falar de quem é o dono)
+  const filtroMsg = `m.lead_id = l.id AND m.chat_jid NOT LIKE '%@g.us' AND m.deleted_at IS NULL AND num_dono(m.instance_id)`;
   const origemMsg = `COALESCE(CASE WHEN json_valid(m.extra) THEN json_extract(m.extra, '$.origem') END, '')`;
   const marcadores = EVENTOS_FORMULARIO.map(() => '?').join(', ');
   // Só leads que preencheram o formulário, com pelo menos 1 mensagem do lead e 1 da equipe ou da IA depois do corte
@@ -48,8 +50,9 @@ export function coletarConversas({ dias = DIAS_ANALISADOS, novasDesde = null, ma
             (SELECT count(*) FROM wa_messages m WHERE ${filtroMsg} AND m.timestamp >= ? AND m.from_me = 1 AND ${origemMsg} <> 'disparo') AS respostas,
             (SELECT count(*) FROM wa_messages m WHERE ${filtroMsg} AND m.timestamp >= ? AND m.from_me = 0) AS do_lead
        FROM leads l JOIN stages s ON s.id = l.stage_id
-      WHERE l.source = 'yayforms'
-         OR EXISTS (SELECT 1 FROM lead_events e WHERE e.lead_id = l.id AND e.type IN (${marcadores}))
+      WHERE (l.source = 'yayforms'
+         OR EXISTS (SELECT 1 FROM lead_events e WHERE e.lead_id = l.id AND e.type IN (${marcadores})))
+        AND amb_ok(l.ambiente_id)
       ORDER BY CASE WHEN s.kind = 'won' THEN 0 WHEN s.role = 'reuniao' THEN 1 WHEN s.kind = 'open' THEN 2 ELSE 3 END, s.position DESC, l.created_at DESC`,
     [corte, corte, ...EVENTOS_FORMULARIO]
   ).filter((l) => l.respostas >= 1 && l.do_lead >= 1).slice(0, maxConversas);
@@ -63,6 +66,7 @@ export function coletarConversas({ dias = DIAS_ANALISADOS, novasDesde = null, ma
     const msgs = all(
       `SELECT * FROM (SELECT id, from_me, type, body, legenda, media_name, transcricao, texto_extraido, extra, timestamp FROM wa_messages
          WHERE lead_id = ? AND timestamp >= ? AND chat_jid NOT LIKE '%@g.us' AND type <> 'chamada' AND deleted_at IS NULL
+           AND num_dono(instance_id)
          ORDER BY timestamp DESC, id DESC LIMIT ?) ORDER BY timestamp, id`,
       [l.id, desde, maxMensagens]
     );
@@ -246,15 +250,16 @@ export async function continuarPlaybook(parcial) {
 
 // ------------------------------------------------------------------ tarefa em segundo plano
 // A análise pode levar minutos (mais que o proxy da VPS espera numa requisição), então roda aqui e a tela acompanha.
-let tarefa = { status: 'parada' };
+// Cada ambiente tem a sua análise (o playbook é do jeito de falar de cada um)
+const TAREFA = estadoPorAmbiente(() => ({ status: 'parada' }));
 
-export const estadoTarefa = () => tarefa;
+export const estadoTarefa = () => TAREFA.get();
 
 export function iniciarTarefa(tipo, { automatica = false, usuario = null, texto = null } = {}) {
-  if (tarefa.status === 'rodando') throw new ErroHttp(409, 'Já há uma análise do playbook em andamento. Aguarde terminar.');
+  if (TAREFA.get().status === 'rodando') throw new ErroHttp(409, 'Já há uma análise do playbook em andamento. Aguarde terminar.');
   if (!chaveApi()) throw new ErroHttp(400, 'Cole a chave da API da Anthropic primeiro');
   const cfg = lerConfig();
-  tarefa = { status: 'rodando', tipo, automatica, usuario, modelo: nomeDoModelo(cfg.modelo_playbook), iniciada_em: new Date().toISOString() };
+  const tarefa = TAREFA.set({ status: 'rodando', tipo, automatica, usuario, modelo: nomeDoModelo(cfg.modelo_playbook), iniciada_em: new Date().toISOString() });
   const id = tarefa.iniciada_em;
   (async () => {
     try {
@@ -267,10 +272,10 @@ export function iniciarTarefa(tipo, { automatica = false, usuario = null, texto 
         });
         resultado.aplicado = !resultado.sem_mudancas;
       }
-      if (tarefa.iniciada_em === id) tarefa = { ...tarefa, status: 'concluida', terminada_em: new Date().toISOString(), resultado };
+      if (TAREFA.get().iniciada_em === id) TAREFA.set({ ...TAREFA.get(), status: 'concluida', terminada_em: new Date().toISOString(), resultado });
     } catch (err) {
       if (!(err instanceof ErroIA) && !(err instanceof ErroHttp)) console.error('[ia] playbook:', err);
-      if (tarefa.iniciada_em === id) tarefa = { ...tarefa, status: 'erro', terminada_em: new Date().toISOString(), erro: err.message || 'Erro ao analisar as conversas' };
+      if (TAREFA.get().iniciada_em === id) TAREFA.set({ ...TAREFA.get(), status: 'erro', terminada_em: new Date().toISOString(), erro: err.message || 'Erro ao analisar as conversas' });
     }
     emitir('ia', { playbook: true });
   })();
@@ -280,30 +285,33 @@ export function iniciarTarefa(tipo, { automatica = false, usuario = null, texto 
 
 // A tela já pegou o resultado: limpa para não mostrar de novo
 export function dispensarTarefa() {
-  if (tarefa.status !== 'rodando') tarefa = { status: 'parada' };
-  return tarefa;
+  if (TAREFA.get().status !== 'rodando') TAREFA.set({ status: 'parada' });
+  return TAREFA.get();
 }
 
 // ------------------------------------------------------------------ melhoria automática
 let relogio = null;
-let ultimaTentativa = 0;
+const ULTIMA_TENTATIVA = estadoPorAmbiente(0);
 const UMA_HORA = 60 * 60 * 1000;
 
 export function verificarMelhoriaAutomatica(agora = Date.now()) {
   const cfg = lerConfig();
-  if (!cfg.playbook_auto || !cfg.playbook?.trim() || !chaveApi() || tarefa.status === 'rodando') return false;
+  if (!cfg.playbook_auto || !cfg.playbook?.trim() || !chaveApi() || TAREFA.get().status === 'rodando') return false;
   const base = Date.parse(cfg.playbook_lido_ate || cfg.playbook_atualizado_em || 0) || 0;
   if (agora - base < cfg.playbook_auto_dias * 24 * UMA_HORA) return false;
   // Se não havia conversa nova ou deu erro, tenta de novo só no dia seguinte
-  if (agora - ultimaTentativa < 24 * UMA_HORA) return false;
-  ultimaTentativa = agora;
+  if (agora - ULTIMA_TENTATIVA.get() < 24 * UMA_HORA) return false;
+  ULTIMA_TENTATIVA.set(agora);
   iniciarTarefa('melhorar', { automatica: true, usuario: 'automático' });
   return true;
 }
 
 export function iniciarRelogioPlaybook() {
   pararRelogioPlaybook();
-  relogio = setInterval(() => { try { verificarMelhoriaAutomatica(); } catch (err) { console.error('[ia] melhoria automática:', err.message); } }, UMA_HORA);
+  // Cada ambiente melhora o playbook dele com as conversas dele
+  relogio = setInterval(() => paraCadaAmbienteSync(() => {
+    try { verificarMelhoriaAutomatica(); } catch (err) { console.error('[ia] melhoria automática:', err.message); }
+  }), UMA_HORA);
   relogio.unref?.();
 }
 
@@ -312,4 +320,4 @@ export function pararRelogioPlaybook() {
   relogio = null;
 }
 
-export const _paraTeste = { reiniciar: () => { tarefa = { status: 'parada' }; ultimaTentativa = 0; } };
+export const _paraTeste = { reiniciar: () => { TAREFA.limpar(); ULTIMA_TENTATIVA.limpar(); } };

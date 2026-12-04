@@ -14,6 +14,8 @@
 // Contingência (protecao.js): um lead por vez, intervalo aleatório entre leads, pausas de descanso, limites de 24 h e
 // freio quando o envio falha várias vezes seguidas.
 import { donoDoTelefone } from '../agente/config.js';
+import { ambienteAtual, ambienteParaGravar, ambientePrincipal, paraCadaAmbiente } from '../../ambiente.js';
+import { numerosDaIa } from '../whatsapp/autorizacao.js';
 import { get, all, run, agora } from '../../db.js';
 import { registrarEvento } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
@@ -52,10 +54,12 @@ const deps = {
     const { avisarDigitando } = await import('../whatsapp/envio.js');
     return avisarDigitando(numeroId, jid, estado);
   },
+  // Primeiro número conectado da lista (a lista já vem só com os números em que a Alice do ambiente pode atender).
+  // Nunca cai em "qualquer número conectado": era assim que a Alice acabava falando pelo número de outra pessoa.
   async numeroDisponivel(preferidos) {
-    const { socketConectado, algumConectado } = await import('../whatsapp/instancias.js');
+    const { socketConectado } = await import('../whatsapp/instancias.js');
     for (const id of preferidos) if (socketConectado(id)) return Number(id);
-    return algumConectado()?.id || null;
+    return null;
   },
   async virarLead(chave) {
     const { transformarEmLead } = await import('../whatsapp/conversas.js');
@@ -96,13 +100,14 @@ function jidsDoContato({ leadId, phone, jid }) {
   return [...jids].filter((j) => !/@g\.us$/.test(j));
 }
 
-// Filtro SQL das mensagens deste contato (lead e/ou jids)
+// Filtro SQL das mensagens deste contato (lead e/ou jids). Só as mensagens dos números deste ambiente: a Alice de um
+// ambiente nunca lê (nem leva em conta) a conversa que o contato teve pelo número de outra pessoa.
 function filtro({ leadId, jids }) {
   const partes = [];
   const params = [];
   if (leadId) { partes.push('m.lead_id = ?'); params.push(leadId); }
   if (jids.length) { partes.push(`m.chat_jid IN (${jids.map(() => '?').join(',')})`); params.push(...jids); }
-  return { where: partes.length ? `(${partes.join(' OR ')})` : '0', params };
+  return { where: partes.length ? `(${partes.join(' OR ')}) AND num_dono(m.instance_id)` : '0', params };
 }
 
 // Mensagem nossa que NÃO é da IA nem da saudação automática = alguém da equipe falou com o lead
@@ -150,17 +155,47 @@ export function acharConversa({ leadId = null, phone = null, jid = null }) {
   }
   if (jid) { condicoes.push('jid = ?'); params.push(jid); }
   if (!condicoes.length) return null;
-  return get(`SELECT * FROM ia_conversas WHERE ${condicoes.join(' OR ')} ORDER BY id DESC LIMIT 1`, params);
+  return get(`SELECT * FROM ia_conversas WHERE (${condicoes.join(' OR ')}) AND amb_ok(ambiente_id) ORDER BY id DESC LIMIT 1`, params);
 }
 
 const chaveDe = ({ leadId, phone, jid }) => (leadId ? `l:${leadId}` : phone ? `t:${phone}` : `j:${jid}`);
 
+// A chave da conversa da IA é única no banco. O mesmo telefone pode ser atendido por dois ambientes (números diferentes),
+// então fora do ambiente principal a chave leva o ambiente: "t:5511...@3". (Lead já é de um ambiente só.)
+export function chaveDaConversaIa(chave, ambienteId = ambienteParaGravar()) {
+  if (!ambienteId || ambienteId === ambientePrincipal() || String(chave).startsWith('l:')) return chave;
+  return `${chave}@${ambienteId}`;
+}
+
+/** A Alice deste ambiente atende neste número? (dono + "Alice atende neste número" ligado) */
+export function iaAtendeNoNumero(instanciaId, cfg = lerConfig()) {
+  if (!ambientePrincipal()) return !cfg.numero_ids?.length || cfg.numero_ids.includes(Number(instanciaId));
+  return numerosDaIa().includes(Number(instanciaId));
+}
+
+/** Número escolhido pela distribuição de leads para este lead (se a Alice atende nele) — senão o padrão */
+function numeroDoLead(leadId, cfg) {
+  if (ambientePrincipal() && leadId) {
+    const escolhido = Number(get("SELECT json_extract(extra, '$.distribuicao.numero_id') AS n FROM leads WHERE id = ?", [leadId])?.n);
+    if (escolhido && numerosDaIa().includes(escolhido)) return escolhido;
+  }
+  return numeroPadraoDaIa(cfg);
+}
+
+/** Número para a 1ª mensagem de quem ainda não escreveu (formulário, fila, Instagram): o escolhido ou o 1º com a Alice */
+export function numeroPadraoDaIa(cfg = lerConfig()) {
+  if (!ambientePrincipal()) return cfg.numero_ids?.[0] || null;
+  const lista = numerosDaIa();
+  const escolhido = Number(cfg.numero_primeiro_contato);
+  return lista.includes(escolhido) ? escolhido : lista[0] || null;
+}
+
 function criarConversa({ leadId, phone, jid, instanciaId, origem, status, motivo, proximaEm = null }) {
-  const chave = chaveDe({ leadId, phone, jid });
+  const chave = chaveDaConversaIa(chaveDe({ leadId, phone, jid }));
   run(
-    `INSERT INTO ia_conversas (chave, lead_id, phone, jid, instance_id, origem, status, motivo, proxima_em)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chave) DO NOTHING`,
-    [chave, leadId, phone, jid, instanciaId, origem, status, motivo, proximaEm]
+    `INSERT INTO ia_conversas (chave, lead_id, phone, jid, instance_id, origem, status, motivo, proxima_em, ambiente_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chave) DO NOTHING`,
+    [chave, leadId, phone, jid, instanciaId, origem, status, motivo, proximaEm, ambienteParaGravar()]
   );
   return get('SELECT * FROM ia_conversas WHERE chave = ?', [chave]);
 }
@@ -199,7 +234,8 @@ const DA_FILA = ['fila', 'fila_whatsapp'];
 export function aoReceberMensagem({ instanciaId, chatJid, leadId = null, phone = null, grupo = false }) {
   const cfg = lerConfig();
   if (!cfg.ativo || grupo || !chatJid) return null;
-  if (cfg.numero_ids.length && !cfg.numero_ids.includes(Number(instanciaId))) return null;
+  // Regra de ouro: a Alice deste ambiente só atende nos números dele com "Alice atende neste número" ligado
+  if (!iaAtendeNoNumero(instanciaId, cfg)) return null;
   const tel = phone || get('SELECT phone FROM wa_contacts WHERE jid = ?', [chatJid])?.phone || null;
   // Número pessoal de um usuário falando com a assistente dele (Agente Alice): não é lead
   if (tel && donoDoTelefone(tel)?.cfg.whatsapp_ativo) return null;
@@ -294,7 +330,7 @@ function criarConversaDoFormulario(leadId, cfg, { guardarIgnorada = true } = {})
   const fim = fimDaEsperaFormulario(cfg);
   const proxima = fim ? fim + sorteioAte(MINUTO) : Date.now() + MINUTO + sorteioAte(MINUTO);
   const conversa = criarConversa({
-    leadId, phone: lead.phone, jid: null, instanciaId: cfg.numero_ids[0] || null, origem: 'yayforms',
+    leadId, phone: lead.phone, jid: null, instanciaId: numeroDoLead(leadId, cfg), origem: 'yayforms',
     status: motivo ? 'ignorada' : 'ativa', motivo, proximaEm: motivo ? null : new Date(proxima).toISOString(),
   });
   if (!motivo) {
@@ -346,7 +382,7 @@ export function aoReceberLeadInstagram({ leadId } = {}) {
   const motivo = motivoParaNaoAtuar(cfg, contato, { leadId });
   const atraso = 60000 + Math.round(deps.aleatorio() * 60000);
   const conversa = criarConversa({
-    leadId, phone: lead.phone, jid: null, instanciaId: cfg.numero_ids[0] || null, origem: 'instagram',
+    leadId, phone: lead.phone, jid: null, instanciaId: numeroPadraoDaIa(cfg), origem: 'instagram',
     status: motivo ? 'ignorada' : 'ativa', motivo, proximaEm: motivo ? null : daquiA(atraso),
   });
   if (!motivo) {
@@ -354,6 +390,33 @@ export function aoReceberLeadInstagram({ leadId } = {}) {
     avisarTela(conversa);
   }
   return conversa;
+}
+
+/**
+ * Primeiro contato da Alice deste ambiente com um lead que chegou de outro jeito (ex.: transferido de outro ambiente).
+ * Só as mensagens dos números deste ambiente contam ("lead novo" para esta Alice). Devolve { ok, motivo? }.
+ */
+export function iniciarPrimeiroContato(leadId, { origem = 'transferencia', registro = 'Primeiro contato' } = {}) {
+  const cfg = lerConfig();
+  if (!cfg.ativo) return { ok: false, motivo: 'A Alice deste ambiente está desligada' };
+  const lead = get('SELECT id, phone FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [leadId]);
+  if (!lead?.phone) return { ok: false, motivo: 'O lead não tem telefone' };
+  if (!numeroPadraoDaIa(cfg)) return { ok: false, motivo: 'Nenhum número deste ambiente com "Alice atende neste número" ligado' };
+  const existente = acharConversa({ leadId, phone: lead.phone });
+  if (existente && existente.status === 'ativa') return { ok: true, conversa: existente.id };
+  if (existente) {
+    atualizar(existente.id, { status: 'ativa', motivo: null, origem, proxima_em: daquiA(60000 + Math.round(deps.aleatorio() * 60000)), ativada_em: agora(), ultima_lida_id: 0 });
+    registrar(existente.id, 'inicio', registro);
+    avisarTela(existente);
+    return { ok: true, conversa: existente.id };
+  }
+  const conversa = criarConversa({
+    leadId, phone: lead.phone, jid: null, instanciaId: numeroPadraoDaIa(cfg), origem, status: 'ativa', motivo: null,
+    proximaEm: daquiA(60000 + Math.round(deps.aleatorio() * 60000)),
+  });
+  registrar(conversa.id, 'inicio', registro);
+  avisarTela(conversa);
+  return { ok: true, conversa: conversa.id };
 }
 
 function reuniaoLigada(leadId) {
@@ -377,7 +440,7 @@ export function leadsPendentes(cfg = lerConfig(), { limite = 500 } = {}) {
   const desde = new Date(Date.now() - cfg.janela_lead_novo_horas * 3600000).toISOString();
   const leads = all(
     `SELECT l.id, l.name, l.phone, l.source, l.created_at FROM leads l JOIN stages s ON s.id = l.stage_id
-      WHERE l.created_at >= ? AND s.kind = 'open' AND l.phone IS NOT NULL AND trim(l.phone) <> ''
+      WHERE l.created_at >= ? AND s.kind = 'open' AND l.phone IS NOT NULL AND trim(l.phone) <> '' AND amb_ok(l.ambiente_id)
       ORDER BY l.created_at DESC LIMIT ?`,
     [desde, limite]
   );
@@ -419,7 +482,7 @@ export function enfileirarPendentes(leadIds, cfg = lerConfig()) {
       conversa = get('SELECT * FROM ia_conversas WHERE id = ?', [p.conversa_id]);
     } else {
       conversa = criarConversa({
-        leadId: p.lead_id, phone: p.phone, jid: null, instanciaId: cfg.numero_ids[0] || null, origem, status: 'ativa', motivo: null, proximaEm,
+        leadId: p.lead_id, phone: p.phone, jid: null, instanciaId: numeroPadraoDaIa(cfg), origem, status: 'ativa', motivo: null, proximaEm,
       });
     }
     if (conversa?.status !== 'ativa') continue;
@@ -465,8 +528,15 @@ export async function passarParaHumano(conversa, { motivo, resumo = null, userId
 
 // ------------------------------------------------------------------ envio
 
+// Número por onde a Alice fala com este lead: o da conversa (se for um número em que ela atende neste ambiente) ou,
+// para quem ainda não escreveu, o número padrão / os números dela. Conversa num número de outro ambiente: nunca.
 async function numeroDaConversa(conversa, cfg) {
-  const preferidos = [conversa.instance_id, ...cfg.numero_ids].filter(Boolean);
+  const permitidos = ambientePrincipal() ? numerosDaIa() : null;
+  if (conversa.instance_id && permitidos && !permitidos.includes(Number(conversa.instance_id))) {
+    throw new ErroIA(`O número desta conversa não é deste ambiente ou está com "Alice atende neste número" desligado`, { temporario: false, status: 403 });
+  }
+  const base = permitidos || [conversa.instance_id, ...(cfg.numero_ids || [])].filter(Boolean);
+  const preferidos = [...new Set([conversa.instance_id, numeroPadraoDaIa(cfg), ...base].filter((n) => n && (!permitidos || permitidos.includes(Number(n)))))];
   return deps.numeroDisponivel(preferidos);
 }
 
@@ -761,7 +831,7 @@ async function decidir(conversa, cfg, { mensagens, acao, motivo = null, resumo =
 // ------------------------------------------------------------------ copiloto: aprovar / descartar
 
 export async function aprovarSugestao(sugestaoId, { mensagens = null, userId }) {
-  const s = get('SELECT * FROM ia_sugestoes WHERE id = ?', [sugestaoId]);
+  const s = get('SELECT s.* FROM ia_sugestoes s JOIN ia_conversas c ON c.id = s.conversa_id WHERE s.id = ? AND amb_ok(c.ambiente_id)', [sugestaoId]);
   if (!s || s.status !== 'pendente') throw new ErroIA('Esta sugestão não está mais pendente', { status: 409 });
   const conversa = get('SELECT * FROM ia_conversas WHERE id = ?', [s.conversa_id]);
   const cfg = lerConfig();
@@ -783,7 +853,7 @@ export async function aprovarSugestao(sugestaoId, { mensagens = null, userId }) 
 }
 
 export function descartarSugestao(sugestaoId, userId) {
-  const s = get('SELECT * FROM ia_sugestoes WHERE id = ?', [sugestaoId]);
+  const s = get('SELECT s.* FROM ia_sugestoes s JOIN ia_conversas c ON c.id = s.conversa_id WHERE s.id = ? AND amb_ok(c.ambiente_id)', [sugestaoId]);
   if (!s || s.status !== 'pendente') return false;
   run("UPDATE ia_sugestoes SET status = 'descartada', decidida_por = ?, decidida_em = ? WHERE id = ?", [userId, agora(), s.id]);
   registrar(s.conversa_id, 'sugestao_descartada');
@@ -796,32 +866,48 @@ export function descartarSugestao(sugestaoId, userId) {
 let relogio = null;
 // Conversas sendo atendidas agora → quando começou (a revisão usa para soltar um atendimento que travou)
 const emAndamento = new Map();
+// Conversa em atendimento → ambiente (o "um lead por vez" vale dentro de cada ambiente)
+const ambienteDoAtendimento = new Map();
 
 /** Conversas em atendimento neste momento: [{ id, desde }] */
 export function emAtendimento() {
   return [...emAndamento].map(([id, desde]) => ({ id, desde }));
 }
 
+/** A Alice está atendendo alguém agora NESTE ambiente? (follow-up e lembretes esperam a vez no mesmo número) */
+export function atendendoNoAmbiente() {
+  const amb = ambienteAtual() || 0;
+  return [...ambienteDoAtendimento.values()].some((a) => a === amb);
+}
+
 /** Solta uma conversa presa em "atendendo agora" (ex.: envio que nunca respondeu), para o relógio seguir para as outras. */
 export function soltarAtendimento(id) {
+  ambienteDoAtendimento.delete(id);
   return emAndamento.delete(id);
 }
 
+// Cada ambiente tem a sua Alice (configuração, números e travas): o relógio passa por um ambiente de cada vez
 export async function verificarPendentes() {
+  await paraCadaAmbiente(() => verificarPendentesDoAmbiente());
+}
+
+async function verificarPendentesDoAmbiente() {
+  const amb = ambienteAtual() || 0;
   // Um lead por vez: enquanto uma conversa está sendo atendida (inclusive "digitando…" e enviando), as outras esperam
   const umPorVez = lerConfig().um_por_vez;
-  if (umPorVez && emAndamento.size) return;
+  if (umPorVez && [...ambienteDoAtendimento.values()].some((a) => a === amb)) return;
   // O follow-up ou um lembrete de reunião está escrevendo agora no mesmo número: espera a vez
   if (envioOcupado()) return;
-  const vencidas = all(`SELECT id FROM ia_conversas WHERE status = 'ativa' AND proxima_em IS NOT NULL AND proxima_em <= ? ORDER BY proxima_em LIMIT ${umPorVez ? 1 : 10}`, [agora()]);
+  const vencidas = all(`SELECT id FROM ia_conversas WHERE status = 'ativa' AND proxima_em IS NOT NULL AND proxima_em <= ? AND amb_ok(ambiente_id) ORDER BY proxima_em LIMIT ${umPorVez ? 1 : 10}`, [agora()]);
   for (const { id } of vencidas) {
     if (emAndamento.has(id)) continue;
     const desde = Date.now();
     emAndamento.set(id, desde);
+    ambienteDoAtendimento.set(id, amb);
     processarConversa(id)
       .catch((err) => console.error(`[ia] conversa #${id}:`, err.message))
       // Só remove se ainda for o mesmo atendimento (a revisão pode ter soltado e o relógio já ter começado outro)
-      .finally(() => { if (emAndamento.get(id) === desde) emAndamento.delete(id); });
+      .finally(() => { if (emAndamento.get(id) === desde) { emAndamento.delete(id); ambienteDoAtendimento.delete(id); } });
   }
 }
 

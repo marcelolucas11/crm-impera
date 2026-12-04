@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { get, all, agora } from '../../db.js';
+import { get, all, run, agora } from '../../db.js';
+import { ambienteAtual, ambienteParaGravar, perfilNoContexto, recarregarAmbientes } from '../../ambiente.js';
 import { config } from '../../config.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { aoAcontecer } from '../../ganchos.js';
@@ -155,7 +156,7 @@ export async function ciclo() {
 function loginParaTela() {
   return {
     instalacao: privado.estadoInstalacao(),
-    perfis: Object.fromEntries(all('SELECT id FROM ig_perfis WHERE ativo = 1').map((p) => [p.id, privado.estadoParaTela(p.id)])),
+    perfis: Object.fromEntries(all('SELECT id FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)').map((p) => [p.id, privado.estadoParaTela(p.id)])),
     intervalo_padrao: privado.INTERVALO_PADRAO_SEG,
   };
 }
@@ -190,6 +191,33 @@ export default {
     const verDesempenho = exigirPermissao('instagram_desempenho');
     const verComentarios = exigirPermissao('instagram_comentarios');
 
+    // Ambientes: cada perfil tem um ambiente dono e pode ser liberado para outros. Qualquer pedido que cite um perfil,
+    // conversa, sugestão, mídia, comentário, publicação ou relatório de perfil que o ambiente ativo não usa → 404.
+    const PERFIL_DE = [
+      [/^\/perfis\/(\d+)(\/|$)/, (v) => v],
+      [/^\/conversas\/(\d+)(\/|$)/, (v) => get('SELECT perfil_id FROM ig_conversas WHERE id = ?', [v])?.perfil_id],
+      [/^\/sugestoes\/(\d+)(\/|$)/, (v) => get('SELECT c.perfil_id FROM ig_ia_sugestoes s JOIN ig_conversas c ON c.id = s.conversa_id WHERE s.id = ?', [v])?.perfil_id],
+      [/^\/midia\/(\d+)(\/|$)/, (v) => get('SELECT c.perfil_id FROM ig_mensagens m JOIN ig_conversas c ON c.id = m.conversa_id WHERE m.id = ?', [v])?.perfil_id],
+      [/^\/comentarios\/([^/]+)\/(responder|direct|ocultar)$/, (v) => get('SELECT perfil_id FROM ig_comentarios WHERE id = ?', [decodeURIComponent(v)])?.perfil_id],
+      [/^\/posts\/([^/]+)(\/|$)/, (v) => get('SELECT perfil_id FROM ig_posts WHERE id = ?', [decodeURIComponent(v)])?.perfil_id],
+    ];
+    r.use((req, res, next) => {
+      if (!ambienteAtual()) return next();
+      const citados = [req.query?.perfil, req.body?.perfil_id].map((v) => idValido(v)).filter(Boolean);
+      for (const [re, achar] of PERFIL_DE) {
+        const m = req.path.match(re);
+        if (m && !(req.path === '/perfis' || /^\/comentarios\/(lidos|sincronizar)$/.test(req.path))) {
+          const perfil = achar(m[1]);
+          if (perfil === undefined || perfil === null) {
+            // Sem dono conhecido: deixa a rota responder (404 dela) só quando o ambiente vê todos os perfis
+            if (re !== PERFIL_DE[0][0]) return res.status(404).json({ erro: 'Não encontrado neste ambiente' });
+          } else citados.push(Number(perfil));
+        }
+      }
+      if (citados.some((p) => !perfilNoContexto(p))) return res.status(404).json({ erro: 'Este perfil do Instagram não está liberado para este ambiente' });
+      return next();
+    });
+
     // Login do Facebook volta para cá (o navegador traz a sessão)
     r.get('/oauth/retorno', exigirAdmin, rota(async (req, res) => {
       const base = config.basePath || '';
@@ -222,7 +250,14 @@ export default {
     r.delete('/token', exigirAdmin, rota((req, res) => { conexao.removerTokenUsuario(); res.json({ conexao: conexao.estadoConexao() }); }));
     r.get('/contas', exigirAdmin, rota(async (req, res) => res.json({ contas: await conexao.contasDisponiveis() })));
     r.post('/perfis', exigirAdmin, rota(async (req, res) => {
+      const existia = get('SELECT id, ativo FROM ig_perfis WHERE ig_id = ?', [String(req.body?.ig_id || '')]);
       const perfil = await conexao.conectarPerfil(String(req.body?.ig_id || ''));
+      // Perfil novo fica no ambiente ativo do ADM (dono); depois pode ser liberado para outros ambientes.
+      // Reconectar um perfil que já existia não muda o dono.
+      if (!existia) {
+        run('UPDATE ig_perfis SET ambiente_id = ? WHERE id = ?', [ambienteParaGravar(), perfil.id]);
+        recarregarAmbientes();
+      }
       primeiraSincronizacao(perfil.id);
       res.status(201).json({ perfil });
     }));
@@ -272,10 +307,10 @@ export default {
     r.get('/estado', algumInstagram, rota((req, res) => {
       const cfg = lerConfig();
       res.json({
-        perfis: all('SELECT * FROM ig_perfis WHERE ativo = 1 ORDER BY id').map(perfilPublico),
+        perfis: all('SELECT * FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id) ORDER BY id').map(perfilPublico),
         comentarios_ativo: cfg.comentarios_ativo, direct_ativo: cfg.direct_ativo, fuso: fuso(),
         relatorio_modelo: cfg.relatorio_modelo, modelos: MODELOS,
-        conectado: Boolean(get("SELECT 1 AS ok FROM ig_credenciais WHERE chave = 'usuario'")) || Boolean(get('SELECT 1 AS ok FROM ig_perfis WHERE ativo = 1')),
+        conectado: Boolean(get("SELECT 1 AS ok FROM ig_credenciais WHERE chave = 'usuario'")) || Boolean(get('SELECT 1 AS ok FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)')),
         publica_https: /^https:\/\//.test(config.publicUrl || ''),
         ...contadores(),
       });
@@ -366,6 +401,10 @@ export default {
     r.get('/relatorios/:id', verDesempenho, rota((req, res) => res.json({ relatorio: relatorios.obterRelatorio(id(req)) })));
     r.post('/relatorios', verDesempenho, rota((req, res) => {
       const b = req.body || {};
+      // Relatório de "todos os perfis" só para quem vê todos; senão, escolha o perfil
+      if (!idValido(b.perfil_id) && get('SELECT 1 AS ok FROM ig_perfis WHERE ativo = 1 AND NOT perfil_ok(id) LIMIT 1')) {
+        throw new ErroHttp(400, 'Escolha o perfil do relatório');
+      }
       const novo = relatorios.pedirRelatorio({ perfilId: idValido(b.perfil_id), de: b.de || null, ate: b.ate || null, tipo: b.de || b.ate ? 'periodo' : 'manual', userId: req.user.id, modelo: b.modelo || null });
       res.status(202).json({ id: novo });
     }));

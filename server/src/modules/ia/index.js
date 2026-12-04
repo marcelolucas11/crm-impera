@@ -3,10 +3,11 @@
 // Ouve os outros módulos pelos ganchos (src/ganchos.js) — se este módulo for retirado, nada mais quebra.
 import { Router } from 'express';
 import { get, all, run, agora } from '../../db.js';
-import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
+import { exigirLogin, exigirAdmin, exigirPermissao, exigirConfigAmbiente } from '../auth/middleware.js';
+import { ehAdm } from '../auth/permissoes.js';
 import { idValido, ErroHttp, criarRota } from '../../util.js';
 import { aoAcontecer } from '../../ganchos.js';
-import { respostasProntas, configPublica, salvarConfig, guardarChave, guardarWorkspace, removerChave, lerConfig, chaveApi, versaoDoPlaybook, LIMITE_PLAYBOOK } from './config.js';
+import { respostasProntas, configPublica, salvarConfig, guardarChave, guardarWorkspace, removerChave, definirModoChave, lerConfig, chaveApi, versaoDoPlaybook, LIMITE_PLAYBOOK } from './config.js';
 import { dentroDoHorario, saudacaoDoMomento } from './horario.js';
 import { tentativaDeComando, pedeHumano, validarSaida } from './seguranca.js';
 import { textoDoSistema, montarPedido } from './prompt.js';
@@ -26,7 +27,7 @@ import { emitir } from '../../tempoReal.js';
 import {
   aoReceberMensagem, aoMensagemHumana, aoReceberLeadFormulario, acharConversa, aprovarSugestao, descartarSugestao,
   iniciarRelogio, pararRelogio, passarParaHumano, leadsPendentes, enfileirarPendentes, iaJaFalou, emAtendimento,
-  aoAgendarReuniao, esperandoFormulario,
+  aoAgendarReuniao, esperandoFormulario, chaveDaConversaIa,
 } from './motor.js';
 import { estudarEsperaFormulario } from './estudoFormulario.js';
 import { estadoRevisao, revisarAtendimentos, iniciarRevisao, pararRevisao } from './revisao.js';
@@ -44,7 +45,11 @@ async function contatoDaChave(chave) {
   const { interpretarChave } = await import('../whatsapp/conversas.js');
   const c = interpretarChave(chave);
   if (c.tipo === 'grupo') throw new ErroHttp(400, 'A IA não atua em grupos');
-  if (c.tipo === 'lead') return { leadId: c.leadId, phone: get('SELECT phone FROM leads WHERE id = ?', [c.leadId])?.phone || null, jid: null };
+  if (c.tipo === 'lead') {
+    const lead = get('SELECT phone FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [c.leadId]);
+    if (!lead) throw new ErroHttp(404, 'Lead não encontrado neste ambiente');
+    return { leadId: c.leadId, phone: lead.phone || null, jid: null };
+  }
   if (c.tipo === 'telefone') return { leadId: null, phone: c.phone, jid: null };
   return { leadId: null, phone: get('SELECT phone FROM wa_contacts WHERE jid = ?', [c.jid])?.phone || null, jid: c.jid };
 }
@@ -64,14 +69,14 @@ function estadoDaConversa(conversa) {
 function resumoGeral() {
   const desde = new Date(Date.now() - 30 * 86400000).toISOString();
   const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
-  const porStatus = Object.fromEntries(all("SELECT status, count(*) AS n FROM ia_conversas WHERE status <> 'ignorada' GROUP BY status").map((r) => [r.status, r.n]));
-  const uso = get('SELECT COALESCE(sum(tokens_entrada),0) AS entrada, COALESCE(sum(tokens_saida),0) AS saida, COALESCE(sum(tokens_cache),0) AS cache FROM ia_registro WHERE created_at >= ?', [desde]);
-  const contar = (tipo, d) => get('SELECT count(*) AS n FROM ia_registro WHERE tipo = ? AND created_at >= ?', [tipo, d]).n;
+  const porStatus = Object.fromEntries(all("SELECT status, count(*) AS n FROM ia_conversas WHERE status <> 'ignorada' AND amb_ok(ambiente_id) GROUP BY status").map((r) => [r.status, r.n]));
+  const uso = get('SELECT COALESCE(sum(tokens_entrada),0) AS entrada, COALESCE(sum(tokens_saida),0) AS saida, COALESCE(sum(tokens_cache),0) AS cache FROM ia_registro WHERE created_at >= ? AND amb_ok(ambiente_id)', [desde]);
+  const contar = (tipo, d) => get('SELECT count(*) AS n FROM ia_registro WHERE tipo = ? AND created_at >= ? AND amb_ok(ambiente_id)', [tipo, d]).n;
   return {
     por_status: porStatus,
     hoje: { mensagens: contar('enviada', hoje.toISOString()), passagens: contar('passou_humano', hoje.toISOString()), bloqueios: contar('bloqueio_entrada', hoje.toISOString()) + contar('bloqueio_saida', hoje.toISOString()) },
     ultimos_30_dias: {
-      conversas: get('SELECT count(*) AS n FROM ia_conversas WHERE status <> \'ignorada\' AND iniciada_em >= ?', [desde]).n,
+      conversas: get('SELECT count(*) AS n FROM ia_conversas WHERE status <> \'ignorada\' AND iniciada_em >= ? AND amb_ok(ambiente_id)', [desde]).n,
       mensagens: contar('enviada', desde), passagens: contar('passou_humano', desde),
       sugestoes_aprovadas: contar('sugestao_aprovada', desde), sugestoes_editadas: contar('sugestao_editada', desde), sugestoes_descartadas: contar('sugestao_descartada', desde),
       tokens: uso,
@@ -138,7 +143,8 @@ export default {
     r.get('/config', rota(async (req, res) => {
       let saudacaoDisparos = false;
       try { saudacaoDisparos = Boolean((await import('../disparos/servico.js')).lerConfigYay().ativo); } catch { /* ignora */ }
-      const numeros = all('SELECT id, name AS nome, phone FROM wa_instances ORDER BY id');
+      // Números deste ambiente (dono): só neles a Alice pode atender. ia_atende = "Alice atende neste número"
+      const numeros = all('SELECT id, name AS nome, phone, ia_atende FROM wa_instances WHERE num_dono(id) ORDER BY id').map((n) => ({ ...n, ia_atende: Boolean(n.ia_atende) }));
       // O que a IA entende além de texto: áudio depende da transcrição (Whisper na VPS, em Agente → Ajustes)
       const midias = { transcricao_pronta: transcricaoPronta(), transcricao_instalada: transcricaoInstalada() };
       res.json({ config: configPublica(), resumo: resumoGeral(), numeros, saudacao_disparos_ativa: saudacaoDisparos, protecao: statusProtecao(lerConfig()), midias });
@@ -156,7 +162,7 @@ export default {
       res.json({ leads: leadsPendentes(cfg), janela_horas: cfg.janela_lead_novo_horas, limite_novos_por_dia: cfg.limite_novos_por_dia, ativo: cfg.ativo });
     }));
 
-    r.post('/fila', exigirAdmin, rota((req, res) => {
+    r.post('/fila', exigirConfigAmbiente, rota((req, res) => {
       if (!Array.isArray(req.body?.lead_ids) || !req.body.lead_ids.length) throw new ErroHttp(400, 'Escolha ao menos um lead');
       const r2 = enfileirarPendentes(req.body.lead_ids);
       emitir('ia', {});
@@ -169,26 +175,26 @@ export default {
     }));
 
     // Revisa agora e retoma de onde parou as conversas que ficaram sem resposta
-    r.post('/revisao', exigirAdmin, rota(async (req, res) => {
+    r.post('/revisao', exigirConfigAmbiente, rota(async (req, res) => {
       const resultado = await revisarAtendimentos({ origem: req.user.name });
       res.json({ resultado, ...estadoRevisao() });
     }));
 
     // Libera na hora a pausa de descanso ou o freio de falhas
-    r.post('/protecao/retomar', exigirAdmin, rota((req, res) => {
+    r.post('/protecao/retomar', exigirConfigAmbiente, rota((req, res) => {
       retomarAgora();
       emitir('ia', {});
       res.json({ protecao: statusProtecao(lerConfig()) });
     }));
 
     // Zera na mão o contador de leads novos (a IA volta a abordar leads novos na hora)
-    r.post('/protecao/zerar-novos', exigirAdmin, rota((req, res) => {
+    r.post('/protecao/zerar-novos', exigirConfigAmbiente, rota((req, res) => {
       zerarLeadsNovos();
       emitir('ia', {});
       res.json({ protecao: statusProtecao(lerConfig()) });
     }));
 
-    r.put('/config', exigirAdmin, rota((req, res) => {
+    r.put('/config', exigirConfigAmbiente, rota((req, res) => {
       const antes = lerConfig();
       const config = salvarConfig(req.body || {});
       const depois = lerConfig();
@@ -202,18 +208,25 @@ export default {
     }));
 
     // Cola a chave da API e confere com uma chamada mínima antes de guardar
-    r.put('/chave', exigirAdmin, rota(async (req, res) => {
+    // escopo: 'global' (chave da empresa, só ADM) ou 'propria' (só deste ambiente; quem configura o ambiente)
+    const escopoDaChave = (req) => {
+      const escopo = req.body?.escopo === 'propria' || req.query?.escopo === 'propria' ? 'propria' : 'global';
+      if (escopo === 'global' && !ehAdm(req.user)) throw new ErroHttp(403, 'Só ADM muda a chave global. Para este ambiente, use "chave própria".');
+      return escopo;
+    };
+    r.put('/chave', exigirConfigAmbiente, rota(async (req, res) => {
+      const escopo = escopoDaChave(req);
       // Pode vir a chave nova, o workspace, ou os dois (trocar só o workspace mantém a chave atual)
       const temChave = typeof req.body?.chave === 'string' && req.body.chave.trim();
-      if (req.body?.workspace_id !== undefined) guardarWorkspace(req.body.workspace_id);
-      if (temChave) guardarChave(req.body.chave);
+      if (req.body?.workspace_id !== undefined) guardarWorkspace(req.body.workspace_id, { escopo });
+      if (temChave) guardarChave(req.body.chave, { escopo });
       else if (!chaveApi()) throw new ErroHttp(400, 'Cole a chave da API');
       try {
         await perguntarModelo({ sistema: 'Responda apenas: ok', mensagens: [{ role: 'user', content: 'ok' }], maxTokens: 5 });
       } catch (err) {
         // Chave recusada: não guarda. Outros problemas (sem créditos, rede, modelo): a chave fica salva e a tela mostra o aviso
         if (!(err instanceof ErroIA) || err.tipo === 'chave') {
-          if (temChave) removerChave();
+          if (temChave) removerChave({ escopo });
           throw err;
         }
         console.error('[ia] chave salva, mas o teste falhou:', err.message);
@@ -222,22 +235,28 @@ export default {
       res.json({ config: configPublica() });
     }));
 
-    r.delete('/chave', exigirAdmin, rota((req, res) => {
-      removerChave();
+    r.delete('/chave', exigirConfigAmbiente, rota((req, res) => {
+      removerChave({ escopo: escopoDaChave(req) });
+      res.json({ config: configPublica() });
+    }));
+
+    // Este ambiente usa a chave global (da empresa) ou a própria
+    r.put('/chave/modo', exigirConfigAmbiente, rota((req, res) => {
+      definirModoChave(req.body?.modo);
       res.json({ config: configPublica() });
     }));
 
     // Playbook: a análise roda em segundo plano (pode levar minutos); a tela acompanha por /playbook/tarefa
-    r.post('/playbook/gerar', exigirAdmin, rota((req, res) => {
+    r.post('/playbook/gerar', exigirConfigAmbiente, rota((req, res) => {
       res.status(202).json({ tarefa: iniciarTarefa('gerar', { usuario: req.user.name }) });
     }));
 
-    r.post('/playbook/melhorar', exigirAdmin, rota((req, res) => {
+    r.post('/playbook/melhorar', exigirConfigAmbiente, rota((req, res) => {
       res.status(202).json({ tarefa: iniciarTarefa('melhorar', { usuario: req.user.name }) });
     }));
 
     // Completa o playbook que está na tela (mesmo sem salvar) a partir de onde parou, sem mexer no que já existe
-    r.post('/playbook/continuar', exigirAdmin, rota((req, res) => {
+    r.post('/playbook/continuar', exigirConfigAmbiente, rota((req, res) => {
       const texto = typeof req.body?.playbook === 'string' ? req.body.playbook.slice(0, LIMITE_PLAYBOOK) : '';
       if (!texto.trim()) throw new ErroHttp(400, 'Não há texto na tela para continuar');
       res.status(202).json({ tarefa: iniciarTarefa('continuar', { usuario: req.user.name, texto }) });
@@ -247,11 +266,11 @@ export default {
       res.json({ tarefa: estadoTarefa() });
     }));
 
-    r.delete('/playbook/tarefa', exigirAdmin, rota((req, res) => {
+    r.delete('/playbook/tarefa', exigirConfigAmbiente, rota((req, res) => {
       res.json({ tarefa: dispensarTarefa() });
     }));
 
-    r.get('/playbook/versoes/:indice', exigirAdmin, rota((req, res) => {
+    r.get('/playbook/versoes/:indice', exigirConfigAmbiente, rota((req, res) => {
       const i = Number(req.params.indice);
       if (!Number.isInteger(i) || i < 0) throw new ErroHttp(400, 'Versão inválida');
       res.json({ versao: versaoDoPlaybook(i) });
@@ -266,25 +285,25 @@ export default {
       res.json({ diretriz: obterDiretriz(idValido(req.params.id)) });
     }));
 
-    r.post('/diretrizes', exigirAdmin, rota((req, res) => {
+    r.post('/diretrizes', exigirConfigAmbiente, rota((req, res) => {
       const diretriz = criarDiretriz(req.body || {}, req.user.id);
       avisarDiretrizes();
       res.status(201).json({ diretriz, resumo: resumoDiretrizes() });
     }));
 
-    r.put('/diretrizes/ordem', exigirAdmin, rota((req, res) => {
+    r.put('/diretrizes/ordem', exigirConfigAmbiente, rota((req, res) => {
       const diretrizes = ordenarDiretrizes(req.body?.ids);
       avisarDiretrizes();
       res.json({ diretrizes });
     }));
 
-    r.put('/diretrizes/:id', exigirAdmin, rota((req, res) => {
+    r.put('/diretrizes/:id', exigirConfigAmbiente, rota((req, res) => {
       const diretriz = atualizarDiretriz(idValido(req.params.id), req.body || {}, req.user.id);
       avisarDiretrizes();
       res.json({ diretriz, resumo: resumoDiretrizes() });
     }));
 
-    r.delete('/diretrizes/:id', exigirAdmin, rota((req, res) => {
+    r.delete('/diretrizes/:id', exigirConfigAmbiente, rota((req, res) => {
       apagarDiretriz(idValido(req.params.id));
       avisarDiretrizes();
       res.json({ ok: true, resumo: resumoDiretrizes() });
@@ -294,14 +313,14 @@ export default {
       res.json({ versoes: versoesDaDiretriz(idValido(req.params.id)) });
     }));
 
-    r.post('/diretrizes/:id/versoes/:versao/restaurar', exigirAdmin, rota((req, res) => {
+    r.post('/diretrizes/:id/versoes/:versao/restaurar', exigirConfigAmbiente, rota((req, res) => {
       const diretriz = restaurarVersao(idValido(req.params.id), idValido(req.params.versao), req.user.id);
       avisarDiretrizes();
       res.json({ diretriz, resumo: resumoDiretrizes() });
     }));
 
     // Simulador: mostra o que a IA responderia, sem enviar nada para ninguém
-    r.post('/simular', exigirAdmin, rota(async (req, res) => {
+    r.post('/simular', exigirConfigAmbiente, rota(async (req, res) => {
       // Usa o que está na tela, mesmo sem salvar (playbook, nome, gênero, apresentação, empresa)
       const tela = req.body?.config || {};
       const daTela = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
@@ -366,7 +385,7 @@ export default {
            FROM ia_conversas c
            LEFT JOIN leads l ON l.id = c.lead_id
            LEFT JOIN wa_contacts wc ON wc.jid = c.jid
-          WHERE ${where}
+          WHERE ${where} AND amb_ok(c.ambiente_id)
           ORDER BY c.atualizada_em DESC LIMIT 200`,
         !status || filtros[status] ? [] : [status]
       );
@@ -398,9 +417,9 @@ export default {
       if (novo === 'ativa') {
         if (!lerConfig().ativo) throw new ErroHttp(400, 'Ligue a IA na tela "IA" primeiro');
         if (!conversa) {
-          const chave = req.body.chave;
-          run(`INSERT INTO ia_conversas (chave, lead_id, phone, jid, origem, status, motivo) VALUES (?, ?, ?, ?, 'manual', 'ativa', ?)
-               ON CONFLICT(chave) DO NOTHING`, [chave, contato.leadId, contato.phone, contato.jid, `Ligada à mão por ${req.user.name}`]);
+          const chave = chaveDaConversaIa(req.body.chave);
+          run(`INSERT INTO ia_conversas (chave, lead_id, phone, jid, origem, status, motivo, ambiente_id) VALUES (?, ?, ?, ?, 'manual', 'ativa', ?, ?)
+               ON CONFLICT(chave) DO NOTHING`, [chave, contato.leadId, contato.phone, contato.jid, `Ligada à mão por ${req.user.name}`, req.ambiente?.id || null]);
           conversa = get('SELECT * FROM ia_conversas WHERE chave = ?', [chave]);
         } else {
           run('UPDATE ia_conversas SET status = ?, motivo = ?, ativada_em = ?, atualizada_em = ? WHERE id = ?', [
@@ -408,7 +427,7 @@ export default {
           ]);
         }
         // Ligada à mão: só responde o que o lead mandar daqui para frente
-        const ultima = get('SELECT max(id) AS id FROM wa_messages WHERE from_me = 0 AND (lead_id = ? OR chat_jid = ?)', [contato.leadId, contato.jid])?.id || 0;
+        const ultima = get('SELECT max(id) AS id FROM wa_messages WHERE from_me = 0 AND (lead_id = ? OR chat_jid = ?) AND num_dono(instance_id)', [contato.leadId, contato.jid])?.id || 0;
         run('UPDATE ia_conversas SET ultima_lida_id = ?, proxima_em = NULL WHERE id = ?', [ultima, conversa.id]);
       } else if (!conversa) {
         throw new ErroHttp(404, 'A IA não está nesta conversa');
@@ -438,26 +457,26 @@ export default {
     const painel = () => ({ followup: followup.painelFollowup(), lembretes: lembretes.painelLembretes() });
     r.get('/followup', rota((req, res) => res.json(painel())));
 
-    r.put('/followup/config', exigirAdmin, rota((req, res) => {
+    r.put('/followup/config', exigirConfigAmbiente, rota((req, res) => {
       if (req.body?.followup) followup.salvarConfigFollowup(req.body.followup);
       if (req.body?.lembretes) lembretes.salvarConfigLembretes(req.body.lembretes);
       res.json(painel());
     }));
 
     // Escreve a mensagem do próximo toque de um lead sem enviar (para ajustar o prompt e as orientações)
-    r.post('/followup/testar', exigirAdmin, rota(async (req, res) => {
+    r.post('/followup/testar', exigirConfigAmbiente, rota(async (req, res) => {
       const leadId = idValido(req.body?.lead_id);
-      if (!get('SELECT 1 AS ok FROM leads WHERE id = ?', [leadId])) throw new ErroHttp(404, 'Lead não encontrado');
+      if (!get('SELECT 1 AS ok FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [leadId])) throw new ErroHttp(404, 'Lead não encontrado');
       res.json(await followup.simularToque(leadId));
     }));
 
     // "Aprender meu jeito de fazer follow-up": estudo das conversas reais em segundo plano (o resultado vai para a tela revisar e salvar)
-    r.get('/followup/estudo/previa', exigirAdmin, rota((req, res) => {
+    r.get('/followup/estudo/previa', exigirConfigAmbiente, rota((req, res) => {
       const dias = Math.min(365, Math.max(7, Math.round(Number(req.query.dias) || estiloFollowup.DIAS_PADRAO)));
       res.json({ dias, ...estiloFollowup.previaDoEstudo(dias) });
     }));
 
-    r.post('/followup/estudo', exigirAdmin, rota((req, res) => {
+    r.post('/followup/estudo', exigirConfigAmbiente, rota((req, res) => {
       const cfg = followup.lerConfigFollowup();
       const b = req.body || {};
       res.json(estiloFollowup.iniciarEstudo(b.tipo, {
@@ -469,7 +488,7 @@ export default {
       }));
     }));
 
-    r.post('/followup/estudo/dispensar', exigirAdmin, rota((req, res) => res.json(estiloFollowup.dispensarEstudo())));
+    r.post('/followup/estudo/dispensar', exigirConfigAmbiente, rota((req, res) => res.json(estiloFollowup.dispensarEstudo())));
 
     app.use('/api/ia', r);
   },

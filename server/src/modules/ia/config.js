@@ -2,7 +2,9 @@
 // A chave da API da Anthropic pode ser colada na tela (guardada só no servidor) ou vir do .env (ANTHROPIC_API_KEY).
 // Nenhuma resposta da API devolve a chave: só os 4 últimos caracteres.
 import { lerEstado, salvarEstado } from '../../estado.js';
+import { get } from '../../db.js';
 import { ErroHttp } from '../../util.js';
+import { ambienteAtual } from '../../ambiente.js';
 
 const ESTADO = 'ia';
 
@@ -110,13 +112,25 @@ export const PADRAO = {
 
 const HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+// Chave da API da Anthropic. Ambientes: existe a CHAVE GLOBAL (Administração, vale para todos) e cada ambiente escolhe
+// "usar a chave global" ou "usar chave própria" (o gasto cai na conta de quem é a chave).
+// Banco sem a chave global (antes dos ambientes): a chave da tela IA de antes.
+const ESTADO_GLOBAL = 'ia_global';
+const temGlobal = () => Boolean(get('SELECT 1 AS ok FROM integration_state WHERE name = ?', [ESTADO_GLOBAL]));
+export function chaveGlobal() {
+  return (temGlobal() ? lerEstado(ESTADO_GLOBAL).api_key_painel : lerEstado(ESTADO).api_key_painel) || process.env.ANTHROPIC_API_KEY || '';
+}
 export function chaveApi() {
-  return lerEstado(ESTADO).api_key_painel || process.env.ANTHROPIC_API_KEY || '';
+  const cfg = lerEstado(ESTADO);
+  if (cfg.chave_modo === 'propria') return cfg.api_key_propria || '';
+  return chaveGlobal();
 }
 
 // Workspace do Console: chaves que não pertencem a um workspace precisam dizer qual usar (cabeçalho anthropic-workspace-id)
 export function workspaceApi() {
-  return lerEstado(ESTADO).workspace_id_painel || process.env.ANTHROPIC_WORKSPACE_ID || '';
+  const cfg = lerEstado(ESTADO);
+  if (cfg.chave_modo === 'propria') return cfg.workspace_propria || '';
+  return (temGlobal() ? lerEstado(ESTADO_GLOBAL).workspace_id_painel : cfg.workspace_id_painel) || process.env.ANTHROPIC_WORKSPACE_ID || '';
 }
 
 export function lerConfig() {
@@ -126,8 +140,10 @@ export function lerConfig() {
 
 // O que a tela recebe (nunca a chave)
 export function configPublica() {
-  const { api_key_painel, workspace_id_painel, playbook_historico, ...resto } = lerConfig();
+  const { api_key_painel, workspace_id_painel, api_key_propria, workspace_propria, playbook_historico, ...resto } = lerConfig();
   const chave = chaveApi();
+  const global = chaveGlobal();
+  const modo = resto.chave_modo === 'propria' ? 'propria' : 'global';
   return {
     ...resto,
     modelo: resto.modelo_atendimento,
@@ -136,9 +152,13 @@ export function configPublica() {
     // Versões anteriores do playbook: só a lista (o texto vem pela rota /ia/playbook/versoes/:indice)
     playbook_versoes: (playbook_historico || []).map((v, i) => ({ indice: i, em: v.em, origem: v.origem, tamanho: v.texto.length })),
     chave_configurada: Boolean(chave),
-    chave_origem: api_key_painel ? 'painel' : chave ? 'env' : null,
+    chave_modo: modo,
+    chave_origem: modo === 'propria' ? (api_key_propria ? 'propria' : null) : global ? (process.env.ANTHROPIC_API_KEY && global === process.env.ANTHROPIC_API_KEY ? 'env' : 'global') : null,
     chave_final: chave ? `••••${chave.slice(-4)}` : null,
+    chave_global_configurada: Boolean(global),
+    chave_global_final: global ? `••••${global.slice(-4)}` : null,
     workspace_id: workspaceApi(),
+    ambiente_id: ambienteAtual(),
   };
 }
 
@@ -263,23 +283,32 @@ export function salvarConfig(entrada = {}) {
 
 const FORMATO_CHAVE = /^sk-ant-[A-Za-z0-9_-]{20,300}$/;
 
-export function guardarChave(bruta) {
+// escopo: 'global' (Administração, só ADM) ou 'propria' (só deste ambiente)
+export function guardarChave(bruta, { escopo = 'global' } = {}) {
   const chave = String(bruta ?? '').replace(/\s+/g, '').replace(/^bearer/i, '');
   if (!FORMATO_CHAVE.test(chave)) throw new ErroHttp(400, 'Essa não parece uma chave da API da Anthropic (começa com sk-ant-).');
-  salvarEstado(ESTADO, { api_key_painel: chave });
+  if (escopo === 'propria') salvarEstado(ESTADO, { api_key_propria: chave, chave_modo: 'propria' });
+  else salvarEstado(ESTADO_GLOBAL, { api_key_painel: chave });
+}
+
+/** Este ambiente usa a chave global ou a própria */
+export function definirModoChave(modo) {
+  salvarEstado(ESTADO, { chave_modo: modo === 'propria' ? 'propria' : 'global' });
 }
 
 const FORMATO_WORKSPACE = /^[A-Za-z0-9_-]{3,120}$/;
 
 // Vazio remove o workspace
-export function guardarWorkspace(bruto) {
+export function guardarWorkspace(bruto, { escopo = 'global' } = {}) {
   const w = String(bruto ?? '').trim();
   if (w && !FORMATO_WORKSPACE.test(w)) throw new ErroHttp(400, 'ID do workspace inválido: copie do Console (Settings → Workspaces), algo como wrkspc_…');
-  salvarEstado(ESTADO, { workspace_id_painel: w || null });
+  if (escopo === 'propria') salvarEstado(ESTADO, { workspace_propria: w || null });
+  else salvarEstado(ESTADO_GLOBAL, { workspace_id_painel: w || null });
 }
 
-export function removerChave() {
-  salvarEstado(ESTADO, { api_key_painel: null, ativo: false });
+export function removerChave({ escopo = 'global' } = {}) {
+  if (escopo === 'propria') salvarEstado(ESTADO, { api_key_propria: null, workspace_propria: null, chave_modo: 'global' });
+  else salvarEstado(ESTADO_GLOBAL, { api_key_painel: null });
 }
 
 // Textos que mudam com o gênero da atendente virtual

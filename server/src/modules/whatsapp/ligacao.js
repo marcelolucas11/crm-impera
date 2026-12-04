@@ -9,6 +9,8 @@
 //    no histórico desse lead. Nenhum lead é juntado ou apagado.
 //  - Uma conversa já ligada a um lead não troca de lead sozinha (ligações feitas à mão continuam valendo).
 //  - Leads só são criados automaticamente com WHATSAPP_CRIAR_LEADS=1 (decisão de quem chama).
+//  - Ambientes: uma mensagem só é ligada a lead do ambiente dono do número que a recebeu (num_dono / amb_ok). O mesmo
+//    contato pode ser lead em dois ambientes (números diferentes); wa_contacts.lead_id guarda só a primeira ligação.
 import { get, all, run, tx, agora } from '../../db.js';
 import { variantesTelefone } from '../../util.js';
 import { registrarEvento, lerJson } from '../../events.js';
@@ -32,7 +34,7 @@ export function leadDoTelefone(phone) {
   const v = variantesTelefone(phone);
   if (!v.length) return { leadId: null, duplicados: [] };
   const leads = all(
-    `SELECT id FROM leads WHERE phone IN (${v.map(() => '?').join(',')}) ORDER BY created_at DESC, id DESC`,
+    `SELECT id FROM leads WHERE phone IN (${v.map(() => '?').join(',')}) AND amb_ok(ambiente_id) ORDER BY created_at DESC, id DESC`,
     v
   ).map((r) => r.id);
   return { leadId: leads[0] || null, duplicados: leads.slice(1) };
@@ -63,7 +65,7 @@ export function vincularConversa({ chatJid, phone = null, pushName = null, criar
   const contato = get('SELECT lead_id, phone FROM wa_contacts WHERE jid = ?', [chatJid]);
   phone = phone || contato?.phone || null;
 
-  let leadId = contato?.lead_id && get('SELECT 1 FROM leads WHERE id = ?', [contato.lead_id]) ? contato.lead_id : null;
+  let leadId = contato?.lead_id && get('SELECT 1 FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [contato.lead_id]) ? contato.lead_id : null;
   if (!leadId && phone) {
     const achado = leadDoTelefone(phone);
     leadId = achado.leadId;
@@ -74,7 +76,7 @@ export function vincularConversa({ chatJid, phone = null, pushName = null, criar
     const v = variantesTelefone(phone);
     leadId = get(
       `SELECT c.lead_id FROM wa_contacts c JOIN leads l ON l.id = c.lead_id
-        WHERE c.phone IN (${v.map(() => '?').join(',')}) ORDER BY l.created_at DESC LIMIT 1`,
+        WHERE c.phone IN (${v.map(() => '?').join(',')}) AND amb_ok(l.ambiente_id) ORDER BY l.created_at DESC LIMIT 1`,
       v
     )?.lead_id || null;
   }
@@ -93,7 +95,7 @@ export function vincularConversa({ chatJid, phone = null, pushName = null, criar
        updated_at = excluded.updated_at`,
     [chatJid, phone, leadId, pushName || null, agora()]
   );
-  if (leadId) run('UPDATE wa_messages SET lead_id = ? WHERE chat_jid = ? AND lead_id IS NULL', [leadId, chatJid]);
+  if (leadId) run('UPDATE wa_messages SET lead_id = ? WHERE chat_jid = ? AND lead_id IS NULL AND num_dono(instance_id)', [leadId, chatJid]);
   return leadId;
 }
 
@@ -131,7 +133,7 @@ export function religarTudo() {
   return tx(() => {
     // Mapa telefone (todas as variantes) → leads, do mais antigo para o mais novo
     const porTelefone = new Map();
-    for (const l of all('SELECT id, phone FROM leads WHERE phone IS NOT NULL ORDER BY created_at ASC, id ASC')) {
+    for (const l of all('SELECT id, phone FROM leads WHERE phone IS NOT NULL AND amb_ok(ambiente_id) ORDER BY created_at ASC, id ASC')) {
       for (const v of variantesTelefone(l.phone)) {
         if (!porTelefone.has(v)) porTelefone.set(v, []);
         const lista = porTelefone.get(v);
@@ -139,10 +141,14 @@ export function religarTudo() {
       }
     }
 
+    // Contatos sem lead NESTE ambiente: sem ligação nenhuma, ou ligados a lead de outro ambiente mas com mensagens
+    // sem lead nos números deste ambiente
     const soltos = all(
-      `SELECT jid, phone FROM wa_contacts
-        WHERE lead_id IS NULL AND jid NOT LIKE '%@g.us'
-          AND (phone IS NOT NULL OR jid LIKE '%@s.whatsapp.net')`
+      `SELECT c.jid, c.phone FROM wa_contacts c
+        WHERE c.jid NOT LIKE '%@g.us' AND (c.phone IS NOT NULL OR c.jid LIKE '%@s.whatsapp.net')
+          AND (c.lead_id IS NULL
+               OR (c.lead_id IN (SELECT id FROM leads WHERE NOT amb_ok(ambiente_id))
+                   AND EXISTS (SELECT 1 FROM wa_messages m WHERE m.chat_jid = c.jid AND m.lead_id IS NULL AND num_dono(m.instance_id))))`
     );
     let ligados = 0;
     const tocados = new Set();
@@ -159,6 +165,7 @@ export function religarTudo() {
       ).map((r) => r.id);
       const leadId = ordenados[0];
       run('UPDATE wa_contacts SET lead_id = ?, phone = COALESCE(phone, ?) WHERE jid = ? AND lead_id IS NULL', [leadId, phone, c.jid]);
+      run('UPDATE wa_messages SET lead_id = ? WHERE chat_jid = ? AND lead_id IS NULL AND num_dono(instance_id)', [leadId, c.jid]);
       registrarDuplicados(leadId, ordenados.slice(1), phone);
       ligados++;
       tocados.add(leadId);
@@ -169,7 +176,9 @@ export function religarTudo() {
       `UPDATE wa_messages SET lead_id = c.lead_id
          FROM wa_contacts c
         WHERE wa_messages.lead_id IS NULL AND c.jid = wa_messages.chat_jid AND c.lead_id IS NOT NULL
-          AND wa_messages.chat_jid NOT LIKE '%@g.us'`
+          AND wa_messages.chat_jid NOT LIKE '%@g.us'
+          AND num_dono(wa_messages.instance_id)
+          AND c.lead_id IN (SELECT id FROM leads WHERE amb_ok(ambiente_id))`
     );
     if (changes || tocados.size) atualizarContatosDosLeads(null);
     return ligados;
@@ -185,13 +194,15 @@ export function ligarConversasDoLead(leadId, phone) {
   if (!leadId || !telefones.length) return 0;
   const lista = telefones.map(() => '?').join(',');
   // Contatos do mesmo telefone, pelo número ou pelo LID já mapeado
+  // Contatos do mesmo telefone sem lead, ou ligados a lead de outro ambiente (o mesmo contato pode ser lead em dois)
   const jids = all(
-    `SELECT jid FROM wa_contacts WHERE lead_id IS NULL AND jid NOT LIKE '%@g.us' AND phone IN (${lista})`,
+    `SELECT jid FROM wa_contacts WHERE jid NOT LIKE '%@g.us' AND phone IN (${lista})
+        AND (lead_id IS NULL OR lead_id IN (SELECT id FROM leads WHERE NOT amb_ok(ambiente_id)))`,
     telefones
   ).map((r) => r.jid);
   for (const t of telefones) {
     const jid = `${t}@s.whatsapp.net`;
-    if (!jids.includes(jid) && get('SELECT 1 FROM wa_messages WHERE chat_jid = ? AND lead_id IS NULL LIMIT 1', [jid])) {
+    if (!jids.includes(jid) && get('SELECT 1 FROM wa_messages WHERE chat_jid = ? AND lead_id IS NULL AND num_dono(instance_id) LIMIT 1', [jid])) {
       run(
         `INSERT INTO wa_contacts (jid, phone, lead_id, updated_at) VALUES (?, ?, NULL, ?) ON CONFLICT(jid) DO NOTHING`,
         [jid, t, agora()]
@@ -202,7 +213,7 @@ export function ligarConversasDoLead(leadId, phone) {
   if (!jids.length) return 0;
   const marcas = jids.map(() => '?').join(',');
   run(`UPDATE wa_contacts SET lead_id = ? WHERE lead_id IS NULL AND jid IN (${marcas})`, [leadId, ...jids]);
-  const { changes } = run(`UPDATE wa_messages SET lead_id = ? WHERE lead_id IS NULL AND chat_jid IN (${marcas})`, [leadId, ...jids]);
+  const { changes } = run(`UPDATE wa_messages SET lead_id = ? WHERE lead_id IS NULL AND chat_jid IN (${marcas}) AND num_dono(instance_id)`, [leadId, ...jids]);
   atualizarContatosDosLeads([leadId]);
   return changes;
 }

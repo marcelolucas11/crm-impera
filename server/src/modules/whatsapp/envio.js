@@ -3,6 +3,8 @@
 //
 // Atenção: conexão por QR code não é oficial. O WhatsApp pode banir números que mandam mensagens em massa
 // ou automatizadas. O CRM só envia o que uma pessoa faz na tela, com intervalo mínimo entre envios.
+import { exigirEnvioAutomatico, exigirNumeroDoAmbiente, ORIGENS_AUTOMATICAS } from './autorizacao.js';
+import { numeroNoContexto } from '../../ambiente.js';
 import { avisarGancho } from '../../ganchos.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -298,9 +300,15 @@ async function previaDeLink(texto) {
  *          origem ('ia' | 'disparo': mensagem automática — não conta como a equipe falando com o lead) }
  */
 export async function enviar(numeroId, destino, { texto = null, arquivo = null, responderId = null, especial = null, mencoes = null, automatico = false, semPrevia = false, origem = null }, userId) {
+  // Regra de ouro dos ambientes: automação só sai pelo número do ambiente dono (e, se for a IA, com a Alice ligada nele);
+  // pessoa da equipe só usa números do ambiente ou liberados para ele. Conferido aqui, logo antes de cada envio.
+  const automatica = automatico || ORIGENS_AUTOMATICAS.has(origem);
+  if (automatica) exigirEnvioAutomatico({ numeroId, origem: origem || 'automatico', leadId: destino?.leadId || null });
+  else exigirNumeroDoAmbiente(numeroId);
   const e = numeroConectado(numeroId);
   const lib = await carregarBaileys();
   const { jid, leadId } = await resolverDestino(e, lib, destino);
+  if (automatica && leadId && leadId !== destino?.leadId) exigirEnvioAutomatico({ numeroId, origem: origem || 'automatico', leadId });
   const grupo = lib.isJidGroup(jid);
   const citada = carregarCitada(lib, responderId);
 
@@ -428,7 +436,7 @@ export function enviarLocalizacao(numeroId, destino, { lat, lng, nome, endereco 
 
 function linhaDaMensagem(linhaId) {
   const linha = get('SELECT * FROM wa_messages WHERE id = ?', [linhaId]);
-  if (!linha) throw new ErroHttp(404, 'Mensagem não encontrada');
+  if (!linha || (linha.instance_id && !numeroNoContexto(linha.instance_id))) throw new ErroHttp(404, 'Mensagem não encontrada');
   return linha;
 }
 
@@ -439,8 +447,8 @@ const chaveDaMensagem = (linha) => ({
 
 export async function reagir(linhaId, emoji) {
   const linha = linhaDaMensagem(linhaId);
-  const e = algumConectado(linha.instance_id);
-  if (!e) throw new ErroHttp(409, 'Nenhum número conectado');
+  const e = socketConectado(linha.instance_id) || (linha.instance_id ? null : algumConectado());
+  if (!e) throw new ErroHttp(409, 'O número desta conversa não está conectado');
   await respeitarIntervalo(e);
   await e.sock.sendMessage(linha.chat_jid, { react: { text: emoji || '', key: chaveDaMensagem(linha) } });
   aplicarReacao(linha.wa_id, 'eu', emoji || '');

@@ -80,21 +80,25 @@ export function interpretarConversa(chave) {
   return null;
 }
 
+// Só as mensagens dos números do ambiente da Selene (num_ok) e, no caso de lead, só leads do ambiente
 export function filtroDaConversa(c) {
-  if (c.tipo === 'lead') return { where: 'm.lead_id = ?', params: [c.leadId] };
-  if (c.tipo === 'telefone') {
-    const variantes = variantesTelefone(c.phone);
-    return {
-      where: `m.lead_id IS NULL AND m.chat_jid IN (SELECT jid FROM wa_contacts WHERE phone IN (${variantes.map(() => '?').join(',')}))`,
-      params: variantes,
-    };
-  }
-  if (c.tipo === 'grupo') return { where: 'm.chat_jid = ?', params: [c.jid] };
-  return { where: 'm.lead_id IS NULL AND m.chat_jid = ?', params: [c.jid] };
+  const base = (() => {
+    if (c.tipo === 'lead') return { where: 'm.lead_id = ? AND m.lead_id IN (SELECT id FROM leads WHERE id = ? AND amb_ok(ambiente_id))', params: [c.leadId, c.leadId] };
+    if (c.tipo === 'telefone') {
+      const variantes = variantesTelefone(c.phone);
+      return {
+        where: `m.lead_id IS NULL AND m.chat_jid IN (SELECT jid FROM wa_contacts WHERE phone IN (${variantes.map(() => '?').join(',')}))`,
+        params: variantes,
+      };
+    }
+    if (c.tipo === 'grupo') return { where: 'm.chat_jid = ?', params: [c.jid] };
+    return { where: 'm.lead_id IS NULL AND m.chat_jid = ?', params: [c.jid] };
+  })();
+  return { where: `${base.where} AND num_ok(m.instance_id)`, params: base.params };
 }
 
 export function nomeDaConversa(c) {
-  if (c.tipo === 'lead') return get('SELECT name FROM leads WHERE id = ?', [c.leadId])?.name || `Lead ${c.leadId}`;
+  if (c.tipo === 'lead') return get('SELECT name FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [c.leadId])?.name || `Lead ${c.leadId}`;
   if (c.tipo === 'grupo') return get('SELECT name FROM wa_chats WHERE jid = ?', [c.jid])?.name || 'Grupo sem nome';
   if (c.tipo === 'telefone') {
     return get("SELECT COALESCE(name, push_name) AS n FROM wa_contacts WHERE phone = ? AND COALESCE(name, push_name) IS NOT NULL LIMIT 1", [c.phone])?.n || `+${c.phone}`;
@@ -124,7 +128,7 @@ export function acharConversas(termo, { limite = 8 } = {}) {
   for (const g of all("SELECT jid, name FROM wa_chats WHERE is_group = 1 AND name LIKE ? ORDER BY updated_at DESC LIMIT ?", [like, limite])) {
     achados.push({ chave: `g:${g.jid}`, nome: g.name, tipo: 'grupo' });
   }
-  for (const l of all(`SELECT id, name FROM leads WHERE name LIKE ? ${digitos.length >= 6 ? 'OR phone LIKE ?' : ''} ORDER BY updated_at DESC LIMIT ?`,
+  for (const l of all(`SELECT id, name FROM leads WHERE (name LIKE ? ${digitos.length >= 6 ? 'OR phone LIKE ?' : ''}) AND amb_ok(ambiente_id) ORDER BY updated_at DESC LIMIT ?`,
     digitos.length >= 6 ? [like, `%${digitos}%`, limite] : [like, limite])) {
     achados.push({ chave: `l:${l.id}`, nome: l.name || `Lead ${l.id}`, tipo: 'lead' });
   }
@@ -223,7 +227,7 @@ export function participantesDoGrupo(jid, { limite = 40 } = {}) {
     `SELECT m.participant_jid AS jid, max(m.participant_name) AS nome, count(*) AS mensagens, max(m.timestamp) AS ultima,
             c.phone, c.lead_id, COALESCE(c.name, c.push_name) AS contato
        FROM wa_messages m LEFT JOIN wa_contacts c ON c.jid = m.participant_jid
-      WHERE m.chat_jid = ? AND m.from_me = 0 AND m.participant_jid IS NOT NULL
+      WHERE m.chat_jid = ? AND m.from_me = 0 AND m.participant_jid IS NOT NULL AND num_ok(m.instance_id)
       GROUP BY m.participant_jid ORDER BY mensagens DESC LIMIT ?`,
     [jid, limite]
   ).map((p) => ({

@@ -6,6 +6,7 @@
 //  - Modelo e teto de custo por execução; teto diário dos agendados separado do chat.
 //  - WhatsApp desconectado: a execução PARA (nem chama a IA) e fica marcada como "não enviada", com aviso no CRM.
 //  - API instável: tenta de novo 2 vezes, com 5 minutos entre elas, e depois marca falha.
+import { noAmbienteDoUsuario } from '../../ambiente.js';
 import { get, all, run, agora } from '../../db.js';
 import { lerJson } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
@@ -114,8 +115,8 @@ export function normalizarDestino(d = {}) {
   const tipo = TIPOS_DESTINO.includes(d.tipo) ? d.tipo : 'aba';
   const saida = { tipo };
   if (tipo === 'aba') return saida;
-  const numeroId = idValido(d.numero_id) || get('SELECT id FROM wa_instances ORDER BY id LIMIT 1')?.id;
-  if (!numeroId || !get('SELECT 1 AS ok FROM wa_instances WHERE id = ?', [numeroId])) throw new Error('Escolha o número de WhatsApp do CRM que vai enviar');
+  const numeroId = idValido(d.numero_id) || get('SELECT id FROM wa_instances WHERE num_dono(id) ORDER BY id LIMIT 1')?.id;
+  if (!numeroId || !get('SELECT 1 AS ok FROM wa_instances WHERE id = ? AND num_dono(id)', [numeroId])) throw new Error('Escolha um número de WhatsApp do seu ambiente para enviar');
   saida.numero_id = numeroId;
   if (tipo === 'numero') {
     const t = normalizarTelefone(d.telefone);
@@ -254,7 +255,7 @@ export async function melhorarPrompt(userId, entrada = {}) {
   const cfg = lerConfig(userId);
   const usuario = get('SELECT id, name, role FROM users WHERE id = ?', [userId]);
   const grupos = all("SELECT jid, name FROM wa_chats WHERE is_group = 1 AND name IS NOT NULL ORDER BY updated_at DESC LIMIT 80").map((g) => `${g.name} → g:${g.jid}`).join('\n');
-  const numeros = all('SELECT id, name, phone FROM wa_instances ORDER BY id').map((n) => `${n.id}: ${n.name || ''} ${n.phone ? `(+${n.phone})` : ''} — ${socketConectado(n.id) ? 'conectado' : 'desconectado'}`).join('\n');
+  const numeros = all('SELECT id, name, phone FROM wa_instances WHERE num_dono(id) ORDER BY id').map((n) => `${n.id}: ${n.name || ''} ${n.phone ? `(+${n.phone})` : ''} — ${socketConectado(n.id) ? 'conectado' : 'desconectado'}`).join('\n');
   const respostas = (Array.isArray(entrada.respostas) ? entrada.respostas : []).filter((r) => r?.resposta).map((r) => `- ${r.pergunta}: ${r.resposta}`).join('\n');
   const instrucao = `Você vai preparar um AGENDADO (tarefa recorrente que você mesma executará sozinha, sem ninguém para responder perguntas na hora).
 Pedido do usuário, do jeito dele:
@@ -382,13 +383,14 @@ export async function executarAgendado(agendadoId, { manual = false, tentativa =
 /** Relógio: a cada 30 s roda o que venceu (um de cada vez por agendado) */
 export async function verificarAgendados(agoraMs = Date.now()) {
   const vencidos = all(
-    'SELECT a.id, a.ultimo_status FROM agente_agendados a JOIN users u ON u.id = a.user_id WHERE a.ativo = 1 AND u.active = 1 AND a.proxima_em IS NOT NULL AND a.proxima_em <= ? ORDER BY a.proxima_em LIMIT 10',
+    'SELECT a.id, a.user_id, a.ultimo_status FROM agente_agendados a JOIN users u ON u.id = a.user_id WHERE a.ativo = 1 AND u.active = 1 AND a.proxima_em IS NOT NULL AND a.proxima_em <= ? ORDER BY a.proxima_em LIMIT 10',
     [new Date(agoraMs).toISOString()]
   );
   for (const v of vencidos) {
     if (executando.has(v.id)) continue;
     const tentativa = /^tentativa:(\d)$/.test(v.ultimo_status || '') ? Number(v.ultimo_status.split(':')[1]) : 1;
-    executarAgendado(v.id, { tentativa }).catch((err) => console.error('[agente] agendado', v.id, err.message));
+    // Roda no ambiente de quem criou o agendado (a Selene dessa pessoa)
+    noAmbienteDoUsuario(v.user_id, () => executarAgendado(v.id, { tentativa })).catch((err) => console.error('[agente] agendado', v.id, err.message));
   }
   return vencidos.length;
 }

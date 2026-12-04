@@ -47,8 +47,9 @@ export async function jidProprio(numeroId) {
  * Lança erro se o número estiver desconectado.
  */
 export async function resolverEntrega(destino) {
-  const numeroId = Number(destino?.numero_id) || get('SELECT id FROM wa_instances ORDER BY id LIMIT 1')?.id;
-  if (!numeroId) throw new ErroHttp(409, 'Nenhum número de WhatsApp cadastrado no CRM');
+  // A Selene só manda pelos números do ambiente dela
+  const numeroId = Number(destino?.numero_id) || get('SELECT id FROM wa_instances WHERE num_dono(id) ORDER BY id LIMIT 1')?.id;
+  if (!numeroId) throw new ErroHttp(409, 'Nenhum número de WhatsApp no seu ambiente');
   const numero = get('SELECT name, phone FROM wa_instances WHERE id = ?', [numeroId]);
   if (!socketConectado(numeroId)) throw new ErroHttp(409, `O WhatsApp ${numero?.name || numeroId} está desconectado`);
   if (destino.tipo === 'proprio') {

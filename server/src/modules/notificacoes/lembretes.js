@@ -13,6 +13,7 @@
 //    e nunca sai um lembrete mais distante depois de um mais próximo.
 //  - Quem recebe: os mesmos aparelhos do aviso de reunião agendada (pessoas ativas com acesso ao kanban).
 import { get, all, run, agora } from '../../db.js';
+import { ambienteAtual, paraCadaAmbiente } from '../../ambiente.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { ErroHttp } from '../../util.js';
 import { lerConfig as lerConfigIa } from '../ia/config.js';
@@ -221,7 +222,7 @@ function eventosProximos(agoraMs, ateMs, limite = 500) {
   return all(
     `SELECT e.uri, e.lead_id, e.start_time, e.booked_at, e.created_at, e.invitee_name, e.invitee_email, l.name
        FROM calendly_events e LEFT JOIN leads l ON l.id = e.lead_id
-      WHERE e.status = 'active' AND COALESCE(e.no_show, 0) = 0 AND e.start_time > ? AND e.start_time <= ?
+      WHERE e.status = 'active' AND COALESCE(e.no_show, 0) = 0 AND e.start_time > ? AND e.start_time <= ? AND amb_ok(e.ambiente_id)
       ORDER BY e.start_time LIMIT ${Number(limite) || 500}`,
     [new Date(agoraMs).toISOString(), new Date(ateMs).toISOString()]
   );
@@ -340,20 +341,26 @@ export function proximosLembretes({ limite = 15 } = {}) {
 // ------------------------------------------------------------------ relógio
 
 let relogio = null;
-let rodando = false;
+const rodando = new Set();
 
+// Cada ambiente avisa a sua gente das reuniões do Calendly dele (com a configuração de lembretes dele)
 export async function verificarLembretesEquipe() {
-  if (rodando) return;
+  await paraCadaAmbiente(() => verificarLembretesDoAmbiente());
+}
+
+async function verificarLembretesDoAmbiente() {
+  const amb = ambienteAtual() || 0;
+  if (rodando.has(amb)) return;
   const cfg = lerConfigLembretesEquipe();
   if (!cfg.ativo) return;
-  rodando = true;
+  rodando.add(amb);
   try {
     limparPresos(deps.agora());
     for (const item of lembretesVencidos(cfg)) await enviarLembreteEquipe(item);
   } catch (err) {
     console.error('[notificações] lembretes:', err.message);
   } finally {
-    rodando = false;
+    rodando.delete(amb);
   }
 }
 

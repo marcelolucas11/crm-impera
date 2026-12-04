@@ -17,6 +17,13 @@ const geracoes = new Map();
 let geracaoGeral = 0; // escritas em que não dá para saber a tabela (exec com SQL livre, migrações)
 let relogioOtimizar = null;
 
+// Funções SQL do próprio CRM (ex.: amb_ok(ambiente_id) para filtrar pelo ambiente). Registradas a cada abertura do banco.
+const funcoesSql = new Map();
+export function registrarFuncaoSql(nome, fn) {
+  funcoesSql.set(nome, fn);
+  if (db) db.function(nome, { deterministic: false, useBigIntArguments: false }, fn);
+}
+
 export function abrirBanco(arquivo = config.dbFile) {
   if (db) return db;
   fs.mkdirSync(path.dirname(arquivo), { recursive: true });
@@ -35,6 +42,7 @@ export function abrirBanco(arquivo = config.dbFile) {
     try { db?.exec('PRAGMA optimize'); } catch { /* tenta na próxima */ }
   }, 6 * 60 * 60 * 1000);
   relogioOtimizar.unref?.();
+  for (const [nome, fn] of funcoesSql) db.function(nome, { deterministic: false, useBigIntArguments: false }, fn);
   return db;
 }
 

@@ -10,7 +10,7 @@ import { registrarEvento, lerJson } from '../../events.js';
 export const PAPEIS = ['entrada', 'contato', 'qualificado', 'reuniao', 'no_show', 'aguardando_proposta', 'proposta'];
 
 export function etapasAbertas() {
-  return all("SELECT id, name, position, role, color FROM stages WHERE kind = 'open' ORDER BY position, id");
+  return all("SELECT id, name, position, role, color FROM stages WHERE kind = 'open' AND amb_ok(ambiente_id) ORDER BY position, id");
 }
 
 export function etapaPorPapel(papel, etapas = etapasAbertas()) {
@@ -56,7 +56,7 @@ export const MARGEM_NO_SHOW_MS = MARGEM_REUNIAO_MS;
 /** Link do Meet ou ligação atendida com o lead (conversa individual) a partir de `desde` (ISO). Devolve { motivo, quando } ou null. */
 export function provaDeReuniao(leadId, desde = null) {
   const filtro = desde ? ' AND timestamp >= ?' : '';
-  const base = `FROM wa_messages WHERE lead_id = ? AND deleted_at IS NULL AND chat_jid NOT LIKE '%@g.us'${filtro}`;
+  const base = `FROM wa_messages WHERE lead_id = ? AND deleted_at IS NULL AND chat_jid NOT LIKE '%@g.us' AND num_dono(instance_id)${filtro}`;
   const params = desde ? [leadId, desde] : [leadId];
   // O link que vai no lembrete automático da reunião (Alice) não prova nada: ele sai antes de a reunião acontecer
   const link = get(
@@ -110,7 +110,7 @@ export function sinaisFixos(leadId) {
   const s = { contato: null, proposta: null, reuniao: null, reuniao_feita: null, no_show: null, prova: null };
   const nossa = get(
     `SELECT id FROM wa_messages WHERE lead_id = ? AND from_me = 1 AND type <> 'chamada' AND deleted_at IS NULL
-       AND chat_jid NOT LIKE '%@g.us' LIMIT 1`, [leadId]
+       AND chat_jid NOT LIKE '%@g.us' AND num_dono(instance_id) LIMIT 1`, [leadId]
   );
   const lead = get(
     'SELECT l.first_contact_at, l.noshow_since, l.stage_changed_at, s.role FROM leads l LEFT JOIN stages s ON s.id = l.stage_id WHERE l.id = ?',
@@ -121,7 +121,7 @@ export function sinaisFixos(leadId) {
 
   const docs = all(
     `SELECT type, media_name, media_mime, body, timestamp FROM wa_messages
-      WHERE lead_id = ? AND from_me = 1 AND type = 'documento' AND deleted_at IS NULL ORDER BY timestamp`, [leadId]
+      WHERE lead_id = ? AND from_me = 1 AND type = 'documento' AND deleted_at IS NULL AND num_dono(instance_id) ORDER BY timestamp`, [leadId]
   );
   const pdf = docs.find(ehPdfDeProposta);
   if (pdf) s.proposta = { motivo: `PDF enviado: ${pdf.media_name || pdf.body}` };
@@ -230,7 +230,7 @@ export function moverLead({ leadId, destino, modo = 'varredura' }) {
 /** Desfaz uma movimentação: volta o lead e proíbe a IA de levá-lo de novo para aquela etapa */
 export function desfazerMovimento(movId, userId) {
   return tx(() => {
-    const m = get('SELECT * FROM organizador_movimentos WHERE id = ?', [movId]);
+    const m = get('SELECT m.* FROM organizador_movimentos m JOIN leads l ON l.id = m.lead_id WHERE m.id = ? AND amb_ok(l.ambiente_id)', [movId]);
     if (!m) return { erro: 'Movimentação não encontrada' };
     if (m.desfeito_em) return { erro: 'Esta movimentação já foi desfeita' };
     const lead = get('SELECT stage_id, ia_vetos FROM leads WHERE id = ?', [m.lead_id]);

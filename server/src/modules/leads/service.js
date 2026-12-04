@@ -1,5 +1,6 @@
 // Regras de negócio dos leads, reaproveitadas por outros módulos (ex.: Yay! Forms, WhatsApp)
 import { get, all, run, tx } from '../../db.js';
+import { ambienteParaGravar } from '../../ambiente.js';
 import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { variantesTelefone, ErroHttp } from '../../util.js';
@@ -43,10 +44,11 @@ export const BASE_LEADS = `
   LEFT JOIN users u ON u.id = l.owner_id
   LEFT JOIN users wu ON wu.id = l.waiting_by
   LEFT JOIN users cu ON cu.id = l.closing_by
-  LEFT JOIN users nu ON nu.id = l.noshow_by`;
+  LEFT JOIN users nu ON nu.id = l.noshow_by
+  WHERE amb_ok(l.ambiente_id)`;
 
 // Tabelas que mudam o que aparece nos cartões do kanban (para o cache da lista saber quando recalcular)
-export const TABELAS_DO_KANBAN = ['leads', 'stages', 'users', 'wa_messages', 'calendly_events', 'ia_conversas', 'ia_followups'];
+export const TABELAS_DO_KANBAN = ['leads', 'stages', 'users', 'wa_messages', 'calendly_events', 'ia_conversas', 'ia_followups', 'ambientes'];
 
 // Notificação do cartão: o lead mandou mensagem depois da nossa última resposta
 // e depois da última vez que alguém limpou o aviso à mão. Responder pelo WhatsApp apaga sozinho.
@@ -97,7 +99,7 @@ export function mapearLead(row, { comExtra = false } = {}) {
 }
 
 export function buscarLead(id) {
-  return mapearLead(get(`${BASE_LEADS} WHERE l.id = ?`, [config.followupHours, id]), { comExtra: true });
+  return mapearLead(get(`${BASE_LEADS} AND l.id = ?`, [config.followupHours, id]), { comExtra: true });
 }
 
 export function listarLeads(filtros, valores) {
@@ -117,8 +119,8 @@ export function listarLeads(filtros, valores) {
 // Etapa onde os leads novos entram (marcada como "entrada" no editor de etapas)
 export function primeiraEtapa() {
   return (
-    get("SELECT id FROM stages WHERE role = 'entrada' AND kind = 'open' LIMIT 1")?.id ||
-    get("SELECT id FROM stages WHERE kind = 'open' ORDER BY position, id LIMIT 1")?.id
+    get("SELECT id FROM stages WHERE role = 'entrada' AND kind = 'open' AND amb_ok(ambiente_id) LIMIT 1")?.id ||
+    get("SELECT id FROM stages WHERE kind = 'open' AND amb_ok(ambiente_id) ORDER BY position, id LIMIT 1")?.id
   );
 }
 
@@ -153,7 +155,7 @@ export function encontrarExistente({ phone, email }) {
     valores.push(String(email).toLowerCase());
   }
   if (!condicoes.length) return null;
-  const r = get(`SELECT id FROM leads WHERE ${condicoes.join(' OR ')} ORDER BY created_at DESC LIMIT 1`, valores);
+  const r = get(`SELECT id FROM leads WHERE (${condicoes.join(' OR ')}) AND amb_ok(ambiente_id) ORDER BY created_at DESC LIMIT 1`, valores);
   return r?.id || null;
 }
 
@@ -163,18 +165,18 @@ export function encontrarPorRespostaYay(respostaId) {
   if (!respostaId) return null;
   const pelosWebhooks = get(
     `SELECT e.lead_id FROM webhook_events e JOIN leads l ON l.id = e.lead_id
-      WHERE e.source = 'yayforms' AND e.lead_id IS NOT NULL AND e.resposta_id = ?
+      WHERE e.source = 'yayforms' AND e.lead_id IS NOT NULL AND e.resposta_id = ? AND amb_ok(l.ambiente_id)
       ORDER BY e.id DESC LIMIT 1`,
     [respostaId]
   );
   if (pelosWebhooks?.lead_id) return pelosWebhooks.lead_id;
-  return get("SELECT id FROM leads WHERE json_extract(extra, '$.resposta_id') = ? ORDER BY created_at DESC LIMIT 1", [respostaId])?.id || null;
+  return get("SELECT id FROM leads WHERE json_extract(extra, '$.resposta_id') = ? AND amb_ok(ambiente_id) ORDER BY created_at DESC LIMIT 1", [respostaId])?.id || null;
 }
 
 // Move o lead para a etapa indicada só se ele ainda estiver numa etapa anterior (nunca volta)
 export function avancarEtapa(leadId, etapaId, userId = null) {
   const lead = get('SELECT l.stage_id, s.position, s.kind, s.name FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [leadId]);
-  const alvo = get('SELECT id, position, name FROM stages WHERE id = ?', [etapaId]);
+  const alvo = get('SELECT id, position, name FROM stages WHERE id = ? AND ambiente_id IS (SELECT ambiente_id FROM leads WHERE id = ?)', [etapaId, leadId]);
   if (!lead || !alvo || lead.kind !== 'open' || lead.position >= alvo.position) return false;
   const agoraIso = new Date().toISOString();
   run('UPDATE leads SET stage_id = ?, stage_changed_at = ?, updated_at = ? WHERE id = ?', [alvo.id, agoraIso, agoraIso, leadId]);
@@ -187,8 +189,9 @@ export function avancarEtapa(leadId, etapaId, userId = null) {
 // e marca as reuniões do Calendly que já passaram como perdidas, para o organizador não achar que a reunião foi feita.
 // Chame dentro de uma transação.
 
-function etapaNoShow() {
-  return get("SELECT id, name FROM stages WHERE role = 'no_show' AND kind = 'open' LIMIT 1");
+// Coluna de no-show do ambiente do lead
+function etapaNoShow(leadId) {
+  return get("SELECT id, name FROM stages WHERE role = 'no_show' AND kind = 'open' AND ambiente_id IS (SELECT ambiente_id FROM leads WHERE id = ?) LIMIT 1", [leadId]);
 }
 
 function moverParaEtapa(leadId, de, para, userId, motivo) {
@@ -218,7 +221,7 @@ export function marcarNoShow(leadId, userId = null, { auto = false, deEtapaId = 
   const dados = perdida ? { evento: perdida.event_name, inicio: perdida.start_time } : {};
   if (auto) dados.auto = true;
   registrarEvento({ leadId, userId, type: 'no_show_on', data: dados });
-  const alvo = etapaNoShow();
+  const alvo = etapaNoShow(leadId);
   const motivo = auto ? 'não compareceu à reunião (sem link do Meet nem ligação atendida)' : 'não compareceu à reunião';
   if (alvo && lead.kind === 'open' && lead.stage_id !== alvo.id) moverParaEtapa(leadId, lead, alvo, userId, motivo);
   return true;
@@ -264,9 +267,10 @@ export function noShowAoMoverAMao(leadId, deEtapaId, paraEtapaId, userId = null)
 
 export function criarLead(dados, { userId = null } = {}) {
   const stageId = dados.stage_id || primeiraEtapa();
+  // O lead nasce no ambiente em que o código está rodando (a tela do ambiente, o número que recebeu, a distribuição)
   const { lastInsertRowid } = run(
-    `INSERT INTO leads (name, phone, email, company, source, stage_id, owner_id, notes, extra)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO leads (name, phone, email, company, source, stage_id, owner_id, notes, extra, ambiente_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       dados.name || null,
       dados.phone || null,
@@ -277,6 +281,7 @@ export function criarLead(dados, { userId = null } = {}) {
       dados.owner_id || null,
       dados.notes || null,
       JSON.stringify(dados.extra || {}),
+      ambienteParaGravar(),
     ]
   );
   const id = Number(lastInsertRowid);
@@ -316,15 +321,16 @@ export function alterarLeadsEmMassa(ids, { stage_id, owner_id } = {}, userId = n
   if (!lista.length) return { alterados: 0 };
   const mudarEtapa = stage_id !== undefined;
   const mudarDono = owner_id !== undefined;
-  const etapa = mudarEtapa ? get('SELECT id, name FROM stages WHERE id = ?', [stage_id]) : null;
+  const etapa = mudarEtapa ? get('SELECT id, name, ambiente_id FROM stages WHERE id = ? AND amb_ok(ambiente_id)', [stage_id]) : null;
   if (mudarEtapa && !etapa) throw new ErroHttp(400, 'Etapa não existe');
   const dono = mudarDono && owner_id ? get('SELECT id, name FROM users WHERE id = ?', [owner_id]) : null;
   if (mudarDono && owner_id && !dono) throw new ErroHttp(400, 'Responsável não existe');
   const agoraIso = new Date().toISOString();
   let alterados = 0;
   for (const id of lista) {
-    const atual = get('SELECT l.stage_id, l.owner_id, s.name AS etapa FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [id]);
+    const atual = get('SELECT l.stage_id, l.owner_id, l.ambiente_id, s.name AS etapa FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ? AND amb_ok(l.ambiente_id)', [id]);
     if (!atual) continue;
+    if (mudarEtapa && (etapa.ambiente_id ?? null) !== (atual.ambiente_id ?? null)) continue;
     let mudou = false;
     if (mudarEtapa && atual.stage_id !== etapa.id) {
       run('UPDATE leads SET stage_id = ?, stage_changed_at = ?, updated_at = ? WHERE id = ?', [etapa.id, agoraIso, agoraIso, id]);
@@ -358,7 +364,7 @@ export async function marcarLeadsEmMassa(ids, marcador, ativo, userId = null) {
   for (const id of lista) {
     try {
       const mudou = tx(() => {
-        const antes = get('SELECT waiting_since, closing_since, noshow_since FROM leads WHERE id = ?', [id]);
+        const antes = get('SELECT waiting_since, closing_since, noshow_since FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [id]);
         if (!antes) throw new ErroHttp(404, 'Lead não encontrado');
         if (marcador === 'aguardando' || marcador === 'fechando') {
           const ligado = Boolean(marcador === 'aguardando' ? antes.waiting_since : antes.closing_since);

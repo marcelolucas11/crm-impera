@@ -2,22 +2,51 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { get, all, run } from '../../db.js';
-import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
-import { resolverPermissoes, validarPermissoes, PERMISSOES } from '../auth/permissoes.js';
+import { exigirLogin, exigirGestor } from '../auth/middleware.js';
+import {
+  resolverPermissoes, validarPermissoes, PERMISSOES, CARGOS, cargoDe, ehAdm, garantirAmbienteDoUsuario,
+} from '../auth/permissoes.js';
+import { ambienteDoUsuario, recarregarAmbientes, auditar, nomeDoAmbiente } from '../../ambiente.js';
+import { arquivarAmbienteDoUsuario, reativarAmbienteDoUsuario, leadsAbertosDoUsuario } from '../ambientes/arquivo.js';
 import { normalizarEmail, texto, idValido } from '../../util.js';
 import { salvarFoto, removerFoto, arquivoDaFoto, lerImagem } from './foto.js';
 import { encerrarSessoesDoUsuario } from '../../sessoes.js';
 
 // foto = versão da foto (data em que mudou) ou null; a imagem vem de /api/users/:id/foto?v=<foto>
-const CAMPOS = 'id, name, email, role, active, last_login_at, created_at, photo_at AS foto, permissoes';
+// cargo: adm (role admin, acesso total) | gerente (gestão da equipe, acessos dados pelos ADMs) | funcionario
+const CAMPOS = 'id, name, email, role, cargo, criado_por, active, last_login_at, created_at, photo_at AS foto, permissoes';
 // permissoes = efetivas (o que a pessoa pode usar agora); permissoes_salvas = o que o administrador marcou
 const mapear = (u) => {
   if (!u) return null;
   const { permissoes, ...resto } = u;
   let salvas = {};
   try { salvas = JSON.parse(permissoes || '{}') || {}; } catch { /* vazio */ }
-  return { ...resto, active: Boolean(u.active), permissoes: resolverPermissoes(u), permissoes_salvas: salvas };
+  const ambiente = ambienteDoUsuario(u.id);
+  return { ...resto, cargo: cargoDe(u), active: Boolean(u.active), permissoes: resolverPermissoes(u), permissoes_salvas: salvas, ambiente_id: ambiente, ambiente_nome: ambiente ? nomeDoAmbiente(ambiente) : null };
 };
+
+// Cargo pedido pela tela (aceita o "role" antigo: admin/member)
+function cargoPedido(body) {
+  if (CARGOS.includes(body?.cargo)) return body.cargo;
+  if (body?.role === 'admin') return 'adm';
+  if (body?.role === 'member') return 'funcionario';
+  return null;
+}
+const roleDoCargo = (cargo) => (cargo === 'adm' ? 'admin' : 'member');
+const admsAtivos = (excetoId = 0) => get("SELECT count(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND id <> ?", [excetoId]).n;
+
+// Gerente só dá o que ele mesmo tem: o que ele não pode, o funcionário também não
+function limitarAoGerente(req, permissoes) {
+  if (ehAdm(req.user)) return permissoes;
+  const minhas = resolverPermissoes(req.user);
+  return Object.fromEntries(Object.entries(permissoes).map(([k, v]) => [k, Boolean(v && minhas[k])]));
+}
+
+// Gerente mexe só em funcionários (nunca em ADM ou outro gerente)
+function podeGerenciar(req, alvo) {
+  if (ehAdm(req.user)) return true;
+  return cargoDe(alvo) === 'funcionario';
+}
 const buscar = (id) => mapear(get(`SELECT ${CAMPOS} FROM users WHERE id = ?`, [id]));
 
 export default {
@@ -28,20 +57,28 @@ export default {
 
     r.get('/', (req, res) => {
       const lista = all(`SELECT ${CAMPOS} FROM users ORDER BY active DESC, name`).map(mapear);
-      // Quem não é administrador vê a equipe (nomes e fotos dos cartões), sem as permissões dos outros
-      res.json({ users: req.user.role === 'admin' ? lista : lista.map(({ permissoes, permissoes_salvas, ...u }) => u) });
+      // ADM e gerente veem as permissões (gerente: só as dos funcionários); os outros veem nomes e fotos dos cartões
+      const gestor = ehAdm(req.user) || req.user.cargo === 'gerente';
+      res.json({
+        users: lista.map((u) => (gestor && (ehAdm(req.user) || u.cargo === 'funcionario') ? u : (({ permissoes, permissoes_salvas, ...x }) => x)(u))),
+        cargos: CARGOS,
+      });
     });
 
     // Lista das permissões que existem (telas e funções), para a tela de permissões
-    r.get('/permissoes', exigirAdmin, (req, res) => res.json({ permissoes: PERMISSOES }));
+    r.get('/permissoes', exigirGestor, (req, res) => res.json({ permissoes: PERMISSOES }));
 
-    r.post('/', exigirAdmin, async (req, res) => {
+    // Pessoa nova: ganha o próprio ambiente (vazio, com as colunas do modelo base). Gerente cria só funcionário, com no
+    // máximo as permissões que ele tem, e ganha acesso ao ambiente do funcionário que criou.
+    r.post('/', exigirGestor, async (req, res) => {
       const name = texto(req.body?.name, 120);
       const email = normalizarEmail(req.body?.email);
       const senha = String(req.body?.senha || '');
       if (senha.length > 200) return res.status(400).json({ erro: 'Senha longa demais (máximo 200 caracteres)' });
-      const role = req.body?.role === 'admin' ? 'admin' : 'member';
-      const permissoes = JSON.stringify(validarPermissoes(req.body?.permissoes));
+      const cargo = cargoPedido(req.body) || 'funcionario';
+      if (!ehAdm(req.user) && cargo !== 'funcionario') return res.status(403).json({ erro: 'Gerente só cadastra funcionários' });
+      const role = roleDoCargo(cargo);
+      const permissoes = JSON.stringify(limitarAoGerente(req, validarPermissoes(req.body?.permissoes)));
       if (!name || !email) return res.status(400).json({ erro: 'Nome e e-mail válidos são obrigatórios' });
       if (senha.length < 8) return res.status(400).json({ erro: 'A senha precisa ter pelo menos 8 caracteres' });
       // Foto opcional já no cadastro: confere antes de criar, para não sobrar usuário pela metade
@@ -50,9 +87,16 @@ export default {
         return res.status(409).json({ erro: 'Já existe um usuário com esse e-mail' });
       }
       const hash = await bcrypt.hash(senha, 12);
-      const { lastInsertRowid } = run('INSERT INTO users (name, email, password_hash, role, permissoes) VALUES (?, ?, ?, ?, ?)', [name, email, hash, role, permissoes]);
+      const { lastInsertRowid } = run('INSERT INTO users (name, email, password_hash, role, cargo, permissoes, criado_por) VALUES (?, ?, ?, ?, ?, ?, ?)', [name, email, hash, role, cargo, permissoes, req.user.id]);
       const id = Number(lastInsertRowid);
       if (req.body?.foto) salvarFoto(id, req.body.foto);
+      const ambiente = garantirAmbienteDoUsuario({ id, name });
+      if (ambiente && !ehAdm(req.user)) {
+        run(`INSERT INTO ambiente_acessos (ambiente_id, user_id, permissoes, concedido_por) VALUES (?, ?, ?, ?)
+             ON CONFLICT (ambiente_id, user_id) DO NOTHING`, [ambiente, req.user.id, JSON.stringify(resolverPermissoes(req.user)), req.user.id]);
+        recarregarAmbientes();
+      }
+      auditar({ userId: req.user.id, ambienteId: ambiente, acao: 'usuario_criado', detalhe: { usuario: id, cargo } });
       res.status(201).json({ user: buscar(id) });
     });
 
@@ -70,7 +114,7 @@ export default {
     const podeMudarFoto = (req, res, next) => {
       const id = idValido(req.params.id);
       if (!id) return res.status(400).json({ erro: 'ID inválido' });
-      if (req.user.role !== 'admin' && req.user.id !== id) return res.status(403).json({ erro: 'Você só pode mudar a sua própria foto' });
+      if (!ehAdm(req.user) && req.user.id !== id) return res.status(403).json({ erro: 'Você só pode mudar a sua própria foto' });
       req.alvoId = id;
       next();
     };
@@ -83,10 +127,12 @@ export default {
       res.json({ user: buscar(req.alvoId) });
     });
 
-    r.patch('/:id', exigirAdmin, async (req, res) => {
+    r.patch('/:id', exigirGestor, async (req, res) => {
       const id = idValido(req.params.id);
       if (!id) return res.status(400).json({ erro: 'ID inválido' });
-      if (!get('SELECT 1 FROM users WHERE id = ?', [id])) return res.status(404).json({ erro: 'Usuário não encontrado' });
+      const alvo = get('SELECT id, role, cargo, active FROM users WHERE id = ?', [id]);
+      if (!alvo) return res.status(404).json({ erro: 'Usuário não encontrado' });
+      if (!podeGerenciar(req, alvo)) return res.status(403).json({ erro: 'Gerente só altera funcionários' });
 
       const sets = [];
       const vals = [];
@@ -97,17 +143,23 @@ export default {
         if (!name) return res.status(400).json({ erro: 'Nome inválido' });
         add('name', name);
       }
-      if (req.body?.role !== undefined) {
-        if (id === req.user.id) return res.status(400).json({ erro: 'Você não pode mudar o seu próprio papel' });
-        add('role', req.body.role === 'admin' ? 'admin' : 'member');
+      const cargo = req.body?.cargo !== undefined || req.body?.role !== undefined ? cargoPedido(req.body) : null;
+      if (cargo) {
+        if (id === req.user.id) return res.status(400).json({ erro: 'Você não pode mudar o seu próprio cargo' });
+        if (!ehAdm(req.user)) return res.status(403).json({ erro: 'Só um ADM muda o cargo' });
+        // Os dois ADMs têm o mesmo poder (um pode rebaixar o outro), mas o CRM nunca fica sem ADM
+        if (alvo.role === 'admin' && cargo !== 'adm' && !admsAtivos(id)) return res.status(400).json({ erro: 'O CRM precisa de pelo menos um ADM' });
+        add('role', roleDoCargo(cargo));
+        add('cargo', cargo);
       }
       if (req.body?.active !== undefined) {
         if (id === req.user.id) return res.status(400).json({ erro: 'Você não pode desativar a si mesmo' });
+        if (!req.body.active && alvo.role === 'admin' && !admsAtivos(id)) return res.status(400).json({ erro: 'O CRM precisa de pelo menos um ADM' });
         add('active', Boolean(req.body.active));
       }
       if (req.body?.permissoes !== undefined) {
-        // Guarda exatamente o que foi marcado na tela (chaves desconhecidas são ignoradas)
-        add('permissoes', JSON.stringify(validarPermissoes(req.body.permissoes)));
+        // Guarda exatamente o que foi marcado na tela (chaves desconhecidas são ignoradas); gerente só dá o que tem
+        add('permissoes', JSON.stringify(limitarAoGerente(req, validarPermissoes(req.body.permissoes))));
       }
       if (req.body?.senha !== undefined) {
         const senha = String(req.body.senha);
@@ -120,7 +172,24 @@ export default {
       run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, [...vals, id]);
       // Senha trocada ou acesso desligado: as sessões abertas dessa pessoa terminam na hora
       if (req.body?.senha !== undefined || req.body?.active === false) encerrarSessoesDoUsuario(id, id === req.user.id ? req.sessionID : null);
-      res.json({ user: buscar(id) });
+      // Saiu da equipe: o ambiente dela é arquivado (nada é apagado; dá para mandar os leads em aberto para outro ambiente).
+      // Voltou: o ambiente volta (a Alice fica desligada até alguém ligar).
+      let arquivo = null;
+      if (req.body?.active === false && alvo.active) {
+        arquivo = await arquivarAmbienteDoUsuario(id, { porUserId: req.user.id, transferirPara: idValido(req.body?.transferir_leads_para) });
+      } else if (req.body?.active === true && !alvo.active) {
+        arquivo = reativarAmbienteDoUsuario(id, { porUserId: req.user.id });
+      }
+      recarregarAmbientes();
+      if (cargo) auditar({ userId: req.user.id, ambienteId: ambienteDoUsuario(id), acao: 'cargo_alterado', detalhe: { usuario: id, cargo } });
+      res.json({ user: buscar(id), arquivo });
+    });
+
+    // Antes de desativar: quantos leads em aberto a pessoa tem (a tela pergunta para quem transferir)
+    r.get('/:id/leads-abertos', exigirGestor, (req, res) => {
+      const id = idValido(req.params.id);
+      if (!id) return res.status(400).json({ erro: 'ID inválido' });
+      res.json({ leads: leadsAbertosDoUsuario(id), ambiente_id: ambienteDoUsuario(id) });
     });
 
     app.use('/api/users', r);

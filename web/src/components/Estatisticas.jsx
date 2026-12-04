@@ -70,6 +70,8 @@ function Barras({ itens, vazio = 'Sem dados no período.' }) {
 export default function Estatisticas({ setErro }) {
   const t = useT();
   const [periodo, setPeriodoEstado] = useState(() => lerPref('periodo', { tipo: '30' }));
+  // Visão: o ambiente aberto (padrão), "todos" (ADM/gerente: soma + ranking por pessoa) ou outro ambiente que eu posso ver
+  const [visao, setVisao] = useState('');
   const [e, setE] = useState(null);
   const setPeriodo = (p) => { setPeriodoEstado(p); salvarPref('periodo', p); };
 
@@ -77,11 +79,12 @@ export default function Estatisticas({ setErro }) {
     try {
       const { inicio, fim } = janelaDoPeriodo(periodo);
       const q = new URLSearchParams({ inicio: inicio.toISOString(), fim: fim.toISOString(), fuso: String(-new Date().getTimezoneOffset()) });
+      if (visao) q.set('visao', visao);
       setE(await api(`/estatisticas?${q}`));
     } catch (err) {
       setErro(err.message);
     }
-  }, [periodo, setErro]);
+  }, [periodo, visao, setErro]);
 
   useEffect(() => {
     carregar();
@@ -117,8 +120,42 @@ export default function Estatisticas({ setErro }) {
     <div className="pagina pagina-larga estatisticas">
       <div className="cabecalho-pagina">
         <h1>Estatísticas</h1>
+        {e.ambientes_disponiveis?.length > 1 && (
+          <select className="estat-visao" value={visao} onChange={(ev) => setVisao(ev.target.value)} aria-label={t('ambientes.estat.visao')}>
+            <option value="">{t('ambientes.estat.esteAmbiente')}</option>
+            <option value="todos">{t('ambientes.estat.todos')}</option>
+            {e.ambientes_disponiveis.map((a) => <option key={a.id} value={a.id}>{a.nome}</option>)}
+          </select>
+        )}
         <Periodo valor={periodo} onChange={setPeriodo} />
       </div>
+
+      {e.ranking && (
+        <section>
+          <h2 className="titulo-secao">{t('ambientes.estat.ranking')}</h2>
+          <div className="tabela-rolagem">
+            <table className="tabela">
+              <thead>
+                <tr>
+                  <th>{t('ambientes.estat.pessoa')}</th><th>{t('ambientes.estat.recebidos')}</th><th>{t('ambientes.estat.taxaResposta')}</th>
+                  <th>{t('ambientes.estat.tempoResposta')}</th><th>{t('ambientes.estat.followupEmDia')}</th><th>{t('ambientes.estat.reunioes')}</th>
+                  <th>{t('ambientes.estat.noShow')}</th><th>{t('ambientes.estat.propostas')}</th><th>{t('ambientes.estat.fechados')}</th><th>{t('ambientes.estat.tokens')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {e.ranking.map((r) => (
+                  <tr key={r.ambiente_id}>
+                    <td>{r.nome}</td><td>{num(r.leads_recebidos)}</td><td>{pct(r.taxa_resposta)}</td>
+                    <td>{duracao(r.tempo_primeira_resposta_mediana_min)}</td><td>{pct(r.taxa_followup_em_dia)}</td>
+                    <td>{num(r.reunioes_agendadas)} / {num(r.reunioes_realizadas)}</td><td>{num(r.no_show)}</td>
+                    <td>{num(r.propostas)}</td><td>{num(r.fechados)}</td><td>{num(r.tokens_ia)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       <section>
         <h2 className="titulo-secao">Entrada e resposta</h2>

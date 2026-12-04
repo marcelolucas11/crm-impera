@@ -3,7 +3,9 @@
 // Em Equipe e integrações → Notificações do app: ligar neste aparelho, ver os aparelhos e disparar um teste com um lead
 // que já agendou. Lembretes antes da reunião (7 dias, 24 h, 30 min... com janelas de horário): ver lembretes.js.
 import { get, all, run, agora } from '../../db.js';
-import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
+import { exigirLogin, exigirAdmin, exigirConfigAmbiente } from '../auth/middleware.js';
+import { ehAdm, ambientesDoUsuario } from '../auth/permissoes.js';
+import { lerJson } from '../../events.js';
 import { idValido } from '../../util.js';
 import { aoAcontecer } from '../../ganchos.js';
 import { configNotificacoes, salvarConfigNotificacoes, perguntasConhecidas, nichoDoLead } from '../reunioes/nicho.js';
@@ -22,7 +24,7 @@ const textoCurto = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').
 /** Reunião nova chegou do Calendly: avisa os aparelhos uma única vez por reunião */
 export async function avisarReuniaoAgendada({ leadId, uri }) {
   if (!uri || !configNotificacoes().ligado) return { ignorado: 'desligado' };
-  const ev = get('SELECT uri, lead_id, start_time, status, booked_at, created_at, notificado_em FROM calendly_events WHERE uri = ?', [uri]);
+  const ev = get('SELECT uri, lead_id, start_time, status, booked_at, created_at, notificado_em, ambiente_id FROM calendly_events WHERE uri = ?', [uri]);
   if (!ev || ev.status !== 'active' || ev.notificado_em) return { ignorado: 'ja_avisado' };
   const agendada = Date.parse(ev.booked_at || ev.created_at || '');
   const antiga = Number.isFinite(agendada) && Date.now() - agendada > AGENDADA_HA_NO_MAXIMO;
@@ -31,7 +33,8 @@ export async function avisarReuniaoAgendada({ leadId, uri }) {
   const marcou = run('UPDATE calendly_events SET notificado_em = ? WHERE uri = ? AND notificado_em IS NULL', [agora(), uri]);
   if (!marcou.changes || antiga || passou) return { ignorado: antiga ? 'agendada_ha_muito_tempo' : passou ? 'ja_passou' : 'ja_avisado' };
   const aviso = montarAvisoReuniao({ leadId: leadId || ev.lead_id, uri });
-  const aparelhos = destinatarios();
+  // Só quem é do ambiente da reunião (e ADM/gerente que ligaram as notificações desse ambiente)
+  const aparelhos = destinatarios({ ambienteId: ev.ambiente_id || undefined });
   if (!aviso || !aparelhos.length) return { ignorado: 'sem_aparelhos' };
   const resultados = await enviarAviso(aviso, aparelhos, { origem: 'calendly' });
   const ok = resultados.filter((r) => r.ok).length;
@@ -113,7 +116,7 @@ export default {
       const linhas = all(
         `SELECT c.lead_id, c.uri, c.start_time, l.name, l.extra
            FROM calendly_events c JOIN leads l ON l.id = c.lead_id
-          WHERE c.status = 'active'
+          WHERE c.status = 'active' AND amb_ok(c.ambiente_id)
           ORDER BY (c.start_time >= ?) DESC, abs(julianday(c.start_time) - julianday('now')) ASC
           LIMIT 300`,
         [agora()]
@@ -161,12 +164,13 @@ export default {
       res.json({ aviso, resultados });
     });
 
-    app.get('/api/notificacoes/config', exigirLogin, exigirAdmin, (req, res) => {
+    app.get('/api/notificacoes/config', exigirLogin, exigirConfigAmbiente, (req, res) => {
       res.json({ ...configNotificacoes(), perguntas: perguntasConhecidas(), historico: historico(), lembretes: lerConfigLembretesEquipe() });
     });
 
-    app.put('/api/notificacoes/config', exigirLogin, exigirAdmin, (req, res) => {
-      const cfg = salvarConfigNotificacoes(req.body || {});
+    // O liga/desliga geral é da empresa (ADM); os lembretes da equipe são de cada ambiente
+    app.put('/api/notificacoes/config', exigirLogin, exigirConfigAmbiente, (req, res) => {
+      const cfg = ehAdm(req.user) ? salvarConfigNotificacoes(req.body || {}) : configNotificacoes();
       const lembretes = req.body?.lembretes ? salvarConfigLembretesEquipe(req.body.lembretes) : lerConfigLembretesEquipe();
       res.json({ ...cfg, perguntas: perguntasConhecidas(), historico: historico(), lembretes });
     });
@@ -178,8 +182,25 @@ export default {
     });
 
     // Próximas reuniões e o horário em que cada lembrete vai sair (conferir as janelas)
-    app.get('/api/notificacoes/lembretes/proximos', exigirLogin, exigirAdmin, (req, res) => {
+    app.get('/api/notificacoes/lembretes/proximos', exigirLogin, exigirConfigAmbiente, (req, res) => {
       res.json(proximosLembretes());
+    });
+
+    // Notificações de outros ambientes (ADM e gerente): de quais ambientes, além do seu, quer receber os avisos
+    app.get('/api/notificacoes/ambientes', exigirLogin, (req, res) => {
+      const salvos = lerJson(get('SELECT notif_ambientes FROM users WHERE id = ?', [req.user.id])?.notif_ambientes, []);
+      const podeOutros = ehAdm(req.user) || req.user.cargo === 'gerente';
+      res.json({
+        pode: podeOutros,
+        ambientes: podeOutros ? ambientesDoUsuario(req.user).filter((a) => !a.meu).map((a) => ({ id: a.id, nome: a.nome, ligado: salvos.includes(a.id) })) : [],
+      });
+    });
+    app.put('/api/notificacoes/ambientes', exigirLogin, (req, res) => {
+      if (!(ehAdm(req.user) || req.user.cargo === 'gerente')) return res.status(403).json({ erro: 'Só ADM ou gerente recebem avisos de outros ambientes' });
+      const possiveis = new Set(ambientesDoUsuario(req.user).filter((a) => !a.meu).map((a) => a.id));
+      const lista = [...new Set((Array.isArray(req.body?.ambientes) ? req.body.ambientes : []).map(Number).filter((n) => possiveis.has(n)))];
+      run('UPDATE users SET notif_ambientes = ? WHERE id = ?', [JSON.stringify(lista), req.user.id]);
+      res.json({ ok: true, ambientes: lista });
     });
   },
 

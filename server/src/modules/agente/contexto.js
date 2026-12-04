@@ -6,6 +6,7 @@
 //  - Melhorar: lê só o que mudou desde a última leitura e atualiza o contexto atual.
 //  - Melhoria automática a cada N dias (opcional).
 // Nada é anonimizado (é a assistente interna do próprio usuário), mas chaves, senhas e tokens nunca entram.
+import { noAmbienteDoUsuario } from '../../ambiente.js';
 import { get, all } from '../../db.js';
 import { lerJson } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
@@ -33,7 +34,7 @@ const cortar = (t, n) => (t && t.length > n ? `${t.slice(0, n)}…` : t || '');
 function blocoGrupos({ desde, fuso, usuarioId, maxGrupos = 45, maxPorGrupo = 6500 }) {
   const grupos = all(
     `SELECT m.chat_jid AS jid, count(*) AS n, max(m.timestamp) AS ultima FROM wa_messages m
-      WHERE m.chat_jid LIKE '%@g.us' AND m.timestamp >= ? GROUP BY m.chat_jid ORDER BY n DESC LIMIT ?`,
+      WHERE m.chat_jid LIKE '%@g.us' AND m.timestamp >= ? AND num_ok(m.instance_id) GROUP BY m.chat_jid ORDER BY n DESC LIMIT ?`,
     [desde, maxGrupos]
   );
   return grupos.map((g) => {
@@ -48,9 +49,9 @@ function blocoLeads({ desde, fuso, usuarioId, novasDesde = null, maxLeads = 90, 
   const corte = novasDesde && novasDesde > desde ? novasDesde : desde;
   const leads = all(
     `SELECT l.id, l.name, l.source, l.extra, s.name AS etapa, s.kind, s.role,
-            (SELECT count(*) FROM wa_messages m WHERE m.lead_id = l.id AND m.timestamp >= ?) AS n
+            (SELECT count(*) FROM wa_messages m WHERE m.lead_id = l.id AND m.timestamp >= ? AND num_ok(m.instance_id)) AS n
        FROM leads l JOIN stages s ON s.id = l.stage_id
-      WHERE EXISTS (SELECT 1 FROM wa_messages m WHERE m.lead_id = l.id AND m.timestamp >= ?)
+      WHERE amb_ok(l.ambiente_id) AND EXISTS (SELECT 1 FROM wa_messages m WHERE m.lead_id = l.id AND m.timestamp >= ? AND num_ok(m.instance_id))
       ORDER BY CASE WHEN s.kind = 'won' THEN 0 WHEN s.role IN ('proposta', 'aguardando_proposta', 'reuniao') THEN 1 WHEN s.kind = 'open' THEN 2 ELSE 3 END, n DESC
       LIMIT ?`,
     [corte, corte, maxLeads]
@@ -72,7 +73,7 @@ function blocoLeads({ desde, fuso, usuarioId, novasDesde = null, maxLeads = 90, 
 function blocoContatos({ desde, fuso, usuarioId, maxContatos = 20 }) {
   const contatos = all(
     `SELECT m.chat_jid AS jid, c.phone, count(*) AS n FROM wa_messages m LEFT JOIN wa_contacts c ON c.jid = m.chat_jid
-      WHERE m.lead_id IS NULL AND m.chat_jid NOT LIKE '%@g.us' AND m.timestamp >= ? GROUP BY m.chat_jid ORDER BY n DESC LIMIT ?`,
+      WHERE m.lead_id IS NULL AND m.chat_jid NOT LIKE '%@g.us' AND m.timestamp >= ? AND num_ok(m.instance_id) GROUP BY m.chat_jid ORDER BY n DESC LIMIT ?`,
     [desde, maxContatos]
   );
   return contatos.map((c) => {
@@ -93,14 +94,14 @@ async function coletar({ userId, dias, novasDesde = null }) {
   const estatisticas = (await executarFerramenta('estatisticas', { dias }, ctx)).conteudo;
   const org = lerConfigOrganizador();
   const ia = lerConfigIa();
-  const etapasPorId = Object.fromEntries(all('SELECT id, name FROM stages').map((s) => [s.id, s.name]));
+  const etapasPorId = Object.fromEntries(all('SELECT id, name FROM stages WHERE amb_ok(ambiente_id)').map((s) => [s.id, s.name]));
   const partes = [
     `## Panorama\n${panorama}`,
     `## Organizador do kanban (IA que move leads) — ${org.ativo ? 'ligado' : 'desligado'}\nRegras sem IA: primeira mensagem enviada → contato; PDF "Proposta comercial…" → proposta enviada; reunião do Calendly → agendada; link do Google Meet ou ligação atendida no WhatsApp → aguardando proposta; reunião passou sem link nem ligação atendida → no-show.\n${org.criterios.map((c) => `- Critério "${c.titulo}" → ${c.etapa_id ? etapasPorId[c.etapa_id] : `papel ${c.papel}`} (${c.ativo ? 'ativo' : 'desligado'}): ${cortar(c.prompt, 1500)}`).join('\n')}`,
     `## IA de primeiro contato (atende leads novos) — ${ia.ativo ? 'ligada' : 'desligada'}, atendente "${ia.nome_atendente}"\nSobre a empresa: ${ia.sobre_empresa}\nPlaybook (como a equipe atende):\n${cortar(ia.playbook, 9000)}\nDiretrizes ativas: ${diretrizesDaIa().map((d) => `"${d.titulo}": ${cortar(d.conteudo, 1200)}`).join('\n') || '(nenhuma)'}`,
     `## Formulários do Yay! Forms e respostas\n${cortar(formularios, 25000)}`,
     `## Estatísticas dos últimos ${dias} dias\n${cortar(estatisticas, 9000)}`,
-    `## Modelos de disparo\n${all('SELECT nome, blocos FROM disparo_modelos ORDER BY updated_at DESC LIMIT 10').map((m) => `- ${m.nome}: ${cortar((lerJson(m.blocos, []) || []).map((b) => b.texto).join(' / '), 500)}`).join('\n') || '(nenhum)'}`,
+    `## Modelos de disparo\n${all('SELECT nome, blocos FROM disparo_modelos WHERE amb_ok(ambiente_id) ORDER BY updated_at DESC LIMIT 10').map((m) => `- ${m.nome}: ${cortar((lerJson(m.blocos, []) || []).map((b) => b.texto).join(' / '), 500)}`).join('\n') || '(nenhum)'}`,
   ];
   let usado = partes.join('\n\n').length;
   const adicionar = (titulo, itens, reserva) => {
@@ -166,8 +167,8 @@ export function dispensarTarefa(userId) {
 /** Estimativa de tamanho/custo antes de rodar */
 export function estimar(userId, { dias = DIAS_PADRAO } = {}) {
   const desde = new Date(Date.now() - dias * 86400000).toISOString();
-  const mensagens = get('SELECT count(*) AS n FROM wa_messages WHERE timestamp >= ?', [desde]).n;
-  const grupos = get("SELECT count(DISTINCT chat_jid) AS n FROM wa_messages WHERE chat_jid LIKE '%@g.us' AND timestamp >= ?", [desde]).n;
+  const mensagens = get('SELECT count(*) AS n FROM wa_messages WHERE timestamp >= ? AND num_ok(instance_id)', [desde]).n;
+  const grupos = get("SELECT count(DISTINCT chat_jid) AS n FROM wa_messages WHERE chat_jid LIKE '%@g.us' AND timestamp >= ? AND num_ok(instance_id)", [desde]).n;
   const modelo = lerConfig(userId).modelo_contexto;
   // ~100 mil tokens de entrada no máximo + saída e raciocínio
   const tokensEntrada = Math.min(LIMITE_ENTRADA / 3.2, mensagens * 25 + 15000);
@@ -217,7 +218,7 @@ export function verificarMelhoriaAutomatica(agoraMs = Date.now()) {
     if (!c.contexto.trim() || estadoTarefa(u.user_id).status === 'rodando') continue;
     const ultima = c.contexto_atualizado_em ? new Date(c.contexto_atualizado_em).getTime() : 0;
     if (agoraMs - ultima < u.cfg.contexto_auto_dias * 86400000) continue;
-    try { iniciarTarefa(u.user_id, 'melhorar', { automatica: true }); } catch { /* teto ou chave: tenta na próxima */ }
+    try { noAmbienteDoUsuario(u.user_id, () => iniciarTarefa(u.user_id, 'melhorar', { automatica: true })); } catch { /* teto ou chave: tenta na próxima */ }
   }
 }
 

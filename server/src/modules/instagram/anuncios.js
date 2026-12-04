@@ -86,7 +86,7 @@ export async function sincronizarAnuncios() {
   if (!cfg.anuncios_ativo) return { pulado: 'desligado' };
   const token = tokenUsuario();
   if (!token) return { pulado: 'sem_acesso' };
-  const perfis = all('SELECT id, ig_id FROM ig_perfis WHERE ativo = 1');
+  const perfis = all('SELECT id, ig_id FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)');
   if (!perfis.length) return { pulado: 'sem_perfis' };
   let contas;
   try {

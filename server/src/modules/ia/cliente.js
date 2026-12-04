@@ -1,5 +1,6 @@
 // Chamada à API da Anthropic (Messages API) direto com fetch — sem biblioteca externa.
 // O texto fixo (regras + empresa + playbook) vai marcado para cache, o que barateia as chamadas seguidas.
+import { ambienteParaGravar } from '../../ambiente.js';
 import { run } from '../../db.js';
 import { API_URL, MODELO_PADRAO, chaveApi, workspaceApi, lerConfig, nomeDoModelo } from './config.js';
 
@@ -105,13 +106,17 @@ async function enviar(corpo, tempoMs) {
 }
 
 export function registrar(conversaId, tipo, detalhe = null, uso = null) {
-  run('INSERT INTO ia_registro (conversa_id, tipo, detalhe, tokens_entrada, tokens_saida, tokens_cache) VALUES (?, ?, ?, ?, ?, ?)', [
+  // Ambiente: o da conversa (ou o atual) — os limites e o gasto de cada ambiente contam separados
+  run(`INSERT INTO ia_registro (conversa_id, tipo, detalhe, tokens_entrada, tokens_saida, tokens_cache, ambiente_id)
+       VALUES (?, ?, ?, ?, ?, ?, COALESCE((SELECT ambiente_id FROM ia_conversas WHERE id = ?), ?))`, [
     conversaId || null,
     tipo,
     detalhe ? String(detalhe).slice(0, 1000) : null,
     uso?.input_tokens || 0,
     uso?.output_tokens || 0,
     (uso?.cache_read_input_tokens || 0) + (uso?.cache_creation_input_tokens || 0),
+    conversaId || null,
+    ambienteParaGravar(),
   ]);
 }
 

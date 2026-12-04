@@ -26,7 +26,8 @@ export function listarContatos() {
   const etiquetasJid = etiquetasPorJid();
   const contatosWa = all(
     `SELECT jid, phone, lead_id, name, push_name FROM wa_contacts
-      WHERE jid NOT LIKE '%@g.us' AND phone IS NOT NULL AND phone <> ''`
+      WHERE jid NOT LIKE '%@g.us' AND phone IS NOT NULL AND phone <> ''
+        AND (amb() IS NULL OR jid IN (SELECT DISTINCT chat_jid FROM wa_messages WHERE num_ok(instance_id)))`
   );
 
   // Etiquetas e nome do WhatsApp por lead (um lead pode ter mais de um identificador)
@@ -46,7 +47,7 @@ export function listarContatos() {
     `SELECT l.id, l.name, l.phone, l.email, l.company, l.source, l.extra, l.created_at,
             s.id AS stage_id, s.name AS stage_name, s.color AS stage_color, s.position AS stage_pos
        FROM leads l JOIN stages s ON s.id = l.stage_id
-      WHERE l.phone IS NOT NULL AND l.phone <> ''
+      WHERE l.phone IS NOT NULL AND l.phone <> '' AND amb_ok(l.ambiente_id)
       ORDER BY l.created_at DESC`
   );
   for (const l of leads) {
@@ -110,7 +111,7 @@ export function identificarTelefone(phone) {
   if (!tel) return null;
   const variantes = [...new Set([tel, tel.replace(/^55(\d{2})9(\d{8})$/, '55$1$2')])];
   const lead = get(
-    `SELECT id, name FROM leads WHERE phone IN (${variantes.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 1`,
+    `SELECT id, name FROM leads WHERE phone IN (${variantes.map(() => '?').join(',')}) AND amb_ok(ambiente_id) ORDER BY created_at DESC LIMIT 1`,
     variantes
   );
   const wa = !lead

@@ -8,6 +8,7 @@ import { emitir } from '../../tempoReal.js';
 import { lerConfig, segredoApp } from './config.js';
 import { perfilPorIgId, perfilPorPagina, atualizarPerfil, registrar } from './perfis.js';
 import { processarEventoDoWebhook } from './direct.js';
+import { noAmbiente, donoDoPerfil } from '../../ambiente.js';
 import { iguaisSeguro } from '../../util.js';
 
 const MAX_GUARDADOS = 300;
@@ -55,7 +56,8 @@ export async function processarCorpo(corpo) {
       if (!perfil) continue;
       atualizarPerfil(perfil.id, { webhook_em: agora() });
       try {
-        await processarEventoDoWebhook(perfil, ev);
+        // Cada perfil do Instagram tem um ambiente dono: tudo que chega nele acontece lá
+        await noAmbiente(donoDoPerfil(perfil.id), () => processarEventoDoWebhook(perfil, ev));
         mensagens++;
       } catch (err) {
         registrar(perfil.id, 'erro', `Webhook (mensagem): ${err.message}`);

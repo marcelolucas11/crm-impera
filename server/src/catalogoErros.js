@@ -71,6 +71,16 @@ export const CATALOGO = [
     fazer: 'Nada. Se algo começou a falhar logo depois, avise junto com o número da versão.',
   },
   {
+    codigo: 'AMBIENTES_SEPARADOS', nome: 'Ambientes separados por pessoa', grupo: 'quedas', nivel: 'info',
+    significa: 'O CRM passou a ter um ambiente para cada pessoa (WhatsApp, kanban, Alice SDR, follow-up e configurações separados). O detalhe mostra o relatório: qual ambiente ficou com cada número, em quais números a Alice continua ligada, o que foi pausado e os leads que só tinham conversa num número de outro ambiente.',
+    fazer: 'Confira em Equipe e integrações → Administração → Ambientes. Se algum número ficou no ambiente errado, troque o dono por lá.',
+  },
+  {
+    codigo: 'IA_ENVIO_BLOQUEADO', nome: 'Envio automático bloqueado (número de outro ambiente)', grupo: 'ia', nivel: 'aviso',
+    significa: 'A Alice (SDR, follow-up ou lembrete) ia mandar mensagem por um número que não é do ambiente dela, ou por um número em que "Alice atende neste número" está desligado. A trava do CRM barrou o envio: nada saiu.',
+    fazer: 'Se o envio deveria ter saído, ligue "Alice atende neste número" no número certo (Equipe e integrações → WhatsApp) do ambiente dono do lead.',
+  },
+  {
     codigo: 'LOGS_APAGADOS', nome: 'Logs apagados', grupo: 'quedas', nivel: 'info',
     significa: 'Um administrador apagou os logs anteriores pela tela de logs.',
     fazer: 'Nada.',

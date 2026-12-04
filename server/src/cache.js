@@ -5,6 +5,15 @@
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { geracao } from './db.js';
+import { contextoAtual } from './ambiente.js';
+
+// Ambientes: o mesmo pedido em ambientes diferentes dá resultados diferentes, então a chave leva o ambiente (ou o
+// escopo da visão "Todos")
+function comAmbiente(chave) {
+  const ctx = contextoAtual();
+  if (!ctx) return chave;
+  return `${chave}|a:${ctx.escopo ? [...ctx.escopo].sort().join(',') : ctx.ambienteId || 0}`;
+}
 
 const itens = new Map(); // chave → { geracao, ate, valor, json, etag, gzip }
 const MAX_ITENS = 300;
@@ -30,7 +39,8 @@ function obter(chave, tabelas) {
  * Devolve o valor guardado ou calcula de novo. O valor devolvido é compartilhado: quem chama não pode alterá-lo.
  *  tabelas: tabelas de que o resultado depende · ttlMs: validade máxima mesmo sem mudança no banco
  */
-export function memoizar(chave, tabelas, ttlMs, calcular) {
+export function memoizar(chaveBase, tabelas, ttlMs, calcular) {
+  const chave = comAmbiente(chaveBase);
   const item = obter(chave, tabelas);
   if (item && 'valor' in item) return item.valor;
   const g = geracao(tabelas);
@@ -43,7 +53,8 @@ export function memoizar(chave, tabelas, ttlMs, calcular) {
  * Responde um JSON pelo cache: guarda o texto já pronto (e a versão compactada), devolve 304 quando a tela já tem a
  * mesma versão e manda compactado quando o navegador aceita. Menos trabalho para o servidor e menos dados na rede.
  */
-export function responderJson(req, res, { chave, tabelas, ttlMs = 15000 }, calcular) {
+export function responderJson(req, res, { chave: chaveBase, tabelas, ttlMs = 15000 }, calcular) {
+  const chave = comAmbiente(chaveBase);
   let item = obter(chave, tabelas);
   if (!item || !item.json) {
     const g = geracao(tabelas);

@@ -13,19 +13,19 @@ const ATRASADO = `s.kind = 'open' AND (julianday('now') - julianday(COALESCE(l.l
 // reaproveitado até mudar algo no banco.
 function calcularResumo() {
   const horas = config.followupHours;
-  const atrasados = get(`SELECT count(*) AS n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE ${ATRASADO}`, [horas]).n;
+  const atrasados = get(`SELECT count(*) AS n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE ${ATRASADO} AND amb_ok(l.ambiente_id)`, [horas]).n;
   const lista = all(
     `SELECT l.id, l.name, l.phone, s.name AS stage_name, u.name AS owner_name, COALESCE(l.last_contact_at, l.created_at) AS last_activity_at
        FROM leads l JOIN stages s ON s.id = l.stage_id LEFT JOIN users u ON u.id = l.owner_id
-      WHERE ${ATRASADO}
+      WHERE ${ATRASADO} AND amb_ok(l.ambiente_id)
       ORDER BY last_activity_at ASC LIMIT 50`,
     [horas]
   );
-  const aguardando = get("SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND l.waiting_since IS NOT NULL").n;
+  const aguardando = get("SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND l.waiting_since IS NOT NULL AND amb_ok(l.ambiente_id)").n;
   const conversasNaoLidas = get(
     // Como no WhatsApp: conversas silenciadas ou arquivadas não contam no contador
     `SELECT count(DISTINCT COALESCE('l' || lead_id, chat_jid)) n FROM wa_messages
-      WHERE from_me = 0 AND read_at IS NULL AND hidden_at IS NULL
+      WHERE from_me = 0 AND read_at IS NULL AND hidden_at IS NULL AND num_ok(instance_id)
         AND chat_jid NOT IN (SELECT jid FROM wa_chats WHERE archived = 1 OR muted_until > ?)`,
     [new Date().toISOString()]
   ).n;
@@ -39,7 +39,7 @@ export default {
     r.use(exigirLogin);
 
     r.get('/resumo', (req, res) => {
-      responderJson(req, res, { chave: 'followup|resumo', tabelas: ['leads', 'stages', 'users', 'wa_messages', 'wa_chats'], ttlMs: 20000 }, calcularResumo);
+      responderJson(req, res, { chave: 'followup|resumo', tabelas: ['leads', 'stages', 'users', 'wa_messages', 'wa_chats', 'wa_instances', 'ambiente_numeros'], ttlMs: 20000 }, calcularResumo);
     });
 
     app.use('/api/followup', r);

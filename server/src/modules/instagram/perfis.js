@@ -41,7 +41,7 @@ export function tokenDoPerfil(perfil) {
 export const perfilPorId = (id) => get('SELECT * FROM ig_perfis WHERE id = ?', [id]);
 export const perfilPorIgId = (igId) => get('SELECT * FROM ig_perfis WHERE ig_id = ?', [String(igId)]);
 export const perfilPorPagina = (pageId) => get('SELECT * FROM ig_perfis WHERE page_id = ?', [String(pageId)]);
-export const perfisAtivos = () => all('SELECT * FROM ig_perfis WHERE ativo = 1 ORDER BY id');
+export const perfisAtivos = () => all('SELECT * FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id) ORDER BY id');
 
 export function obterPerfil(id) {
   const p = perfilPorId(id);

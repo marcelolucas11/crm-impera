@@ -93,7 +93,7 @@ function validarCriterios(lista, atuais) {
       continue;
     }
     const etapaId = Number(c?.etapa_id);
-    const etapa = Number.isInteger(etapaId) ? get('SELECT id, kind, name FROM stages WHERE id = ?', [etapaId]) : null;
+    const etapa = Number.isInteger(etapaId) ? get('SELECT id, kind, name FROM stages WHERE id = ? AND amb_ok(ambiente_id)', [etapaId]) : null;
     if (!etapa) throw new ErroHttp(400, `Escolha para qual etapa vai o lead do critério "${textoLimpo(c?.titulo, 60) || 'sem nome'}"`);
     if (etapa.kind !== 'open') throw new ErroHttp(400, `A etapa "${etapa.name}" é final (ganho/perdido): só você move leads para lá`);
     if (!prompt) throw new ErroHttp(400, `Escreva o que a IA deve procurar no critério "${textoLimpo(c?.titulo, 60) || 'sem nome'}"`);

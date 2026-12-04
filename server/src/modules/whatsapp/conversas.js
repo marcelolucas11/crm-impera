@@ -14,6 +14,16 @@ import { digitandoAgora } from './presenca.js';
 import { telefoneDoJid } from './ligacao.js';
 import { avisar } from './instancias.js';
 import { memoizar } from '../../cache.js';
+import { ambienteAtual, numeroNoContexto } from '../../ambiente.js';
+
+// Ambientes: cada ambiente vê só os números dele (e os liberados para ele) e só os leads dele. num_ok() e amb_ok() não
+// filtram nada fora de um ambiente (rotinas internas). O cache das listas é separado por ambiente.
+const chaveAmb = () => ambienteAtual() || 0;
+function exigirNumero(numero) {
+  const n = idValido(numero);
+  if (n && !numeroNoContexto(n)) throw new ErroHttp(403, 'Este número não é deste ambiente');
+  return n;
+}
 
 export function interpretarChave(chave) {
   const [tipo, ...resto] = String(chave || '').split(':');
@@ -28,21 +38,33 @@ export function interpretarChave(chave) {
 // Filtro SQL das mensagens de uma conversa. Com o número (aba WhatsApp), só as mensagens daquele WhatsApp:
 // os números ficam separados (num grupo com os dois, cada um vê a sua conversa, sem mensagem repetida).
 // Sem o número (ficha do lead no kanban, IA), junta todos os números.
+// Mensagem sem lead NESTE ambiente (sem lead, ou ligada a lead de outro ambiente — número compartilhado)
+const SEM_LEAD_AQUI = '(m.lead_id IS NULL OR m.lead_id IN (SELECT id FROM leads WHERE NOT amb_ok(ambiente_id)))';
 export function filtroMensagens(c, numero = null) {
-  const n = idValido(numero);
+  const n = exigirNumero(numero);
   const base = (() => {
-    if (c.tipo === 'lead') return { where: 'm.lead_id = ?', params: [c.leadId] };
+    if (c.tipo === 'lead') return { where: 'm.lead_id = ? AND m.lead_id IN (SELECT id FROM leads WHERE id = ? AND amb_ok(ambiente_id))', params: [c.leadId, c.leadId] };
     if (c.tipo === 'telefone') {
-      return { where: 'm.lead_id IS NULL AND m.chat_jid IN (SELECT jid FROM wa_contacts WHERE phone = ?)', params: [c.phone] };
+      return { where: `${SEM_LEAD_AQUI} AND m.chat_jid IN (SELECT jid FROM wa_contacts WHERE phone = ?)`, params: [c.phone] };
     }
     if (c.tipo === 'grupo') return { where: 'm.chat_jid = ?', params: [c.jid] };
-    return { where: 'm.lead_id IS NULL AND m.chat_jid = ?', params: [c.jid] };
+    return { where: `${SEM_LEAD_AQUI} AND m.chat_jid = ?`, params: [c.jid] };
   })();
-  if (!n) return base;
+  if (!n) return { where: `${base.where} AND num_ok(m.instance_id)`, params: base.params };
   return { where: `${base.where} AND m.instance_id = ?`, params: [...base.params, n] };
 }
 
 const ehGrupoJid = (jid) => /@g\.us$/.test(jid);
+
+/** Quais destes leads são do ambiente atual (Set de ids) */
+export function leadsDoAmbiente(ids) {
+  const validos = new Set();
+  for (let i = 0; i < ids.length; i += 500) {
+    const fatia = ids.slice(i, i + 500);
+    for (const r of all(`SELECT id FROM leads WHERE id IN (${fatia.map(() => '?').join(',')}) AND amb_ok(ambiente_id)`, fatia)) validos.add(r.id);
+  }
+  return validos;
+}
 const FUTURO = (iso) => Boolean(iso) && iso > new Date().toISOString();
 
 function chaveDe(jid, leadId, phone) {
@@ -62,13 +84,13 @@ function chaveDe(jid, leadId, phone) {
 // todas as abas abertas, e antes cada pedido lia todas as mensagens do banco para agrupar por conversa).
 // "leads" entra porque excluir um lead mexe nas mensagens sem passar por um UPDATE do CRM.
 const VALIDADE_MS = 60000;
-export const resumoPorJid = (numeroId) => memoizar(`wa|porjid|${numeroId || ''}`, ['wa_messages', 'leads'], VALIDADE_MS, () => all(
+export const resumoPorJid = (numeroId) => memoizar(`wa|porjid|${numeroId || ''}|${numeroId ? '' : chaveAmb()}`, ['wa_messages', 'leads', 'wa_instances', 'ambiente_numeros'], VALIDADE_MS, () => all(
   `SELECT m.chat_jid, max(m.lead_id) AS lead_id, max(m.timestamp) AS ultima_em,
           sum(CASE WHEN m.from_me = 0 AND m.read_at IS NULL THEN 1 ELSE 0 END) AS nao_lidas,
           max(CASE WHEN m.from_me = 0 AND m.type <> 'chamada' THEN m.timestamp END) AS ultima_entrada,
           max(CASE WHEN m.from_me = 1 AND m.type <> 'chamada' THEN m.timestamp END) AS ultima_saida
      FROM wa_messages m
-    WHERE m.hidden_at IS NULL ${numeroId ? 'AND m.instance_id = ?' : ''}
+    WHERE m.hidden_at IS NULL ${numeroId ? 'AND m.instance_id = ?' : 'AND num_ok(m.instance_id)'}
     GROUP BY m.chat_jid`,
   numeroId ? [numeroId] : []
 ));
@@ -79,19 +101,22 @@ const mapaEstados = () => memoizar('wa|estados', ['wa_chats'], VALIDADE_MS, () =
 const ultimasMensagens = () => memoizar('wa|ultimas', ['wa_messages', 'wa_contacts'], VALIDADE_MS, () => new Map());
 
 export function listarConversas({ busca = '', filtro = 'todas', numero = null, horasFollowup = config.followupHours, limite = 600 } = {}) {
-  const numeroId = idValido(numero);
+  const numeroId = exigirNumero(numero);
   const porJid = resumoPorJid(numeroId);
   if (!porJid.length) return { conversas: [], arquivadas: 0, mensagens: [], por_numero: naoLidasPorNumero() };
 
   const contatos = mapaContatos();
   const estados = mapaEstados();
   const digitando = digitandoAgora();
+  // Só valem leads deste ambiente (o mesmo contato pode ser lead de outro ambiente, ligado pelo número dele)
+  const doAmbiente = leadsDoAmbiente([...new Set(porJid.flatMap((r) => [r.lead_id, contatos.get(r.chat_jid)?.lead_id]).filter(Boolean))]);
 
   // Junta os identificadores da mesma conversa (o mesmo lead pode ter o número e o LID)
   const grupos = new Map();
   for (const r of porJid) {
     const c = contatos.get(r.chat_jid);
-    const leadId = ehGrupoJid(r.chat_jid) ? null : r.lead_id || c?.lead_id || null;
+    const candidato = ehGrupoJid(r.chat_jid) ? null : r.lead_id || c?.lead_id || null;
+    const leadId = candidato && doAmbiente.has(candidato) ? candidato : (r.lead_id && doAmbiente.has(r.lead_id) ? r.lead_id : null);
     const phone = c?.phone || telefoneDoJid(r.chat_jid);
     const chave = chaveDe(r.chat_jid, leadId, phone);
     let g = grupos.get(chave);
@@ -133,7 +158,7 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
       `SELECT l.id, l.name, l.phone, l.waiting_since, s.name AS stage_name, s.color AS stage_color, u.name AS owner_name,
               (s.kind = 'open' AND (julianday('now') - julianday(COALESCE(l.last_contact_at, l.created_at))) * 24 > ?) AS atrasado
          FROM leads l JOIN stages s ON s.id = l.stage_id LEFT JOIN users u ON u.id = l.owner_id
-        WHERE l.id IN (${fatia.map(() => '?').join(',')})`,
+        WHERE l.id IN (${fatia.map(() => '?').join(',')}) AND amb_ok(l.ambiente_id)`,
       [horasFollowup, ...fatia]
     )) leads.set(l.id, l);
   }
@@ -147,12 +172,13 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
     encontradasNoTexto = all(
       `SELECT m.id, m.chat_jid, m.lead_id, m.body, m.legenda, m.timestamp, m.from_me FROM wa_messages m
         WHERE m.hidden_at IS NULL AND m.deleted_at IS NULL AND (m.body LIKE ? ESCAPE '\\' OR m.legenda LIKE ? ESCAPE '\\')
-        ${numeroId ? 'AND m.instance_id = ?' : ''}
+        ${numeroId ? 'AND m.instance_id = ?' : 'AND num_ok(m.instance_id)'}
         ORDER BY m.timestamp DESC LIMIT 60`,
       [`%${termo.replace(/[%_\\]/g, '\\$&')}%`, `%${termo.replace(/[%_\\]/g, '\\$&')}%`, ...(numeroId ? [numeroId] : [])]
     ).map((m) => {
       const c = contatos.get(m.chat_jid);
-      const chave = chaveDe(m.chat_jid, ehGrupoJid(m.chat_jid) ? null : m.lead_id || c?.lead_id, c?.phone || telefoneDoJid(m.chat_jid));
+      const lid = ehGrupoJid(m.chat_jid) ? null : [m.lead_id, c?.lead_id].find((x) => x && doAmbiente.has(x)) || null;
+      const chave = chaveDe(m.chat_jid, lid, c?.phone || telefoneDoJid(m.chat_jid));
       chavesNoTexto.add(chave);
       return { id: m.id, chave, texto: (m.legenda || m.body || '').slice(0, 200), timestamp: m.timestamp, from_me: Boolean(m.from_me) };
     });
@@ -215,11 +241,11 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
   // Última mensagem de cada conversa visível (prévia na lista)
   const ultimas = ultimasMensagens();
   for (const c of lista) {
-    const chaveCache = `${numeroId || ''}|${c.jid_ultima}`;
+    const chaveCache = `${numeroId || `a${chaveAmb()}`}|${c.jid_ultima}`;
     if (!ultimas.has(chaveCache)) {
       ultimas.set(chaveCache, get(
         `SELECT m.body, m.type, m.from_me, m.status, m.deleted_at, m.instance_id, m.participant_name, m.participant_jid, m.extra
-           FROM wa_messages m WHERE m.chat_jid = ? AND m.hidden_at IS NULL ${numeroId ? 'AND m.instance_id = ?' : ''}
+           FROM wa_messages m WHERE m.chat_jid = ? AND m.hidden_at IS NULL ${numeroId ? 'AND m.instance_id = ?' : 'AND num_ok(m.instance_id)'}
           ORDER BY m.timestamp DESC, m.id DESC LIMIT 1`,
         numeroId ? [c.jid_ultima, numeroId] : [c.jid_ultima]
       ));
@@ -241,9 +267,9 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
 }
 
 /** Conversas com mensagem não lida em cada WhatsApp ({ id do número: quantidade }) — contador do seletor de número */
-export const naoLidasPorNumero = () => memoizar('wa|naolidas-numero', ['wa_messages'], VALIDADE_MS, () => Object.fromEntries(
+export const naoLidasPorNumero = () => memoizar(`wa|naolidas-numero|${chaveAmb()}`, ['wa_messages', 'wa_instances', 'ambiente_numeros'], VALIDADE_MS, () => Object.fromEntries(
   all(`SELECT instance_id, COUNT(DISTINCT chat_jid) AS n FROM wa_messages
-        WHERE from_me = 0 AND read_at IS NULL AND hidden_at IS NULL AND instance_id IS NOT NULL GROUP BY instance_id`)
+        WHERE from_me = 0 AND read_at IS NULL AND hidden_at IS NULL AND instance_id IS NOT NULL AND num_ok(instance_id) GROUP BY instance_id`)
     .map((r) => [r.instance_id, r.n])
 ));
 
@@ -394,18 +420,23 @@ export function listarFavoritas(chave = null, numero = null) {
     params = f.params;
   } else if (idValido(numero)) {
     where += ' AND m.instance_id = ?';
-    params = [idValido(numero)];
+    params = [exigirNumero(numero)];
+  } else {
+    where += ' AND num_ok(m.instance_id)';
   }
   const contatos = new Map(all('SELECT jid, phone, lead_id FROM wa_contacts').map((c) => [c.jid, c]));
-  return all(
+  const linhas = all(
     `SELECT ${COLUNAS_MENSAGEM}, m.lead_id FROM wa_messages m
        LEFT JOIN wa_instances i ON i.id = m.instance_id LEFT JOIN users u ON u.id = m.sent_by
       WHERE ${where} ORDER BY m.starred_at DESC LIMIT 300`,
     params
-  ).map((m) => {
+  );
+  const validos = leadsDoAmbiente([...new Set(linhas.flatMap((m) => [m.lead_id, contatos.get(m.chat_jid)?.lead_id]).filter(Boolean))]);
+  return linhas.map((m) => {
     const c = contatos.get(m.chat_jid);
     const r = mapearMensagem(m);
-    r.chave = chaveDe(m.chat_jid, ehGrupoJid(m.chat_jid) ? null : m.lead_id || c?.lead_id, c?.phone || telefoneDoJid(m.chat_jid));
+    const lid = ehGrupoJid(m.chat_jid) ? null : [m.lead_id, c?.lead_id].find((x) => x && validos.has(x)) || null;
+    r.chave = chaveDe(m.chat_jid, lid, c?.phone || telefoneDoJid(m.chat_jid));
     delete r.lead_id;
     return r;
   });
@@ -417,10 +448,15 @@ export function jidsDaChave(chave, { incluirTelefone = true } = {}) {
   let jids = [];
   let telefone = null;
   if (c.tipo === 'lead') {
+    if (!get('SELECT 1 AS ok FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [c.leadId])) return [];
     jids = all(
       "SELECT jid FROM wa_contacts WHERE lead_id = ? AND jid NOT LIKE '%@g.us' ORDER BY CASE WHEN jid LIKE '%@s.whatsapp.net' THEN 0 ELSE 1 END, updated_at DESC",
       [c.leadId]
     ).map((r) => r.jid);
+    // Conversas ligadas ao lead pelos números deste ambiente (o contato pode estar ligado a lead de outro ambiente)
+    for (const r of all("SELECT DISTINCT chat_jid FROM wa_messages WHERE lead_id = ? AND chat_jid NOT LIKE '%@g.us' AND num_ok(instance_id)", [c.leadId])) {
+      if (!jids.includes(r.chat_jid)) jids.push(r.chat_jid);
+    }
     telefone = get('SELECT phone FROM leads WHERE id = ?', [c.leadId])?.phone || null;
   } else if (c.tipo === 'telefone') {
     jids = all("SELECT jid FROM wa_contacts WHERE phone = ? AND jid NOT LIKE '%@g.us' ORDER BY CASE WHEN jid LIKE '%@s.whatsapp.net' THEN 0 ELSE 1 END", [c.phone]).map((r) => r.jid);
@@ -440,7 +476,10 @@ export function jidsDaChave(chave, { incluirTelefone = true } = {}) {
 // Para onde enviar numa conversa: lead (o envio descobre o número) ou o identificador do contato/grupo
 export function destinoDaConversa(chave) {
   const c = interpretarChave(chave);
-  if (c.tipo === 'lead') return { leadId: c.leadId };
+  if (c.tipo === 'lead') {
+    if (!get('SELECT 1 AS ok FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [c.leadId])) throw new ErroHttp(404, 'Lead não encontrado neste ambiente');
+    return { leadId: c.leadId };
+  }
   if (c.tipo === 'jid' || c.tipo === 'grupo') return { jid: c.jid };
   const contato = get(
     "SELECT jid FROM wa_contacts WHERE phone = ? AND jid NOT LIKE '%@g.us' ORDER BY CASE WHEN jid LIKE '%@s.whatsapp.net' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
@@ -523,7 +562,10 @@ export function editarEtiqueta(id, { nome, cor }) {
 // Transforma um contato do WhatsApp em lead (ou liga a um lead que já tenha o mesmo telefone)
 export function transformarEmLead(chave, userId) {
   const c = interpretarChave(chave);
-  if (c.tipo === 'lead') return { leadId: c.leadId, novo: false };
+  if (c.tipo === 'lead') {
+    if (!get('SELECT 1 AS ok FROM leads WHERE id = ? AND amb_ok(ambiente_id)', [c.leadId])) throw new ErroHttp(404, 'Lead não encontrado neste ambiente');
+    return { leadId: c.leadId, novo: false };
+  }
   if (c.tipo === 'grupo') throw new ErroHttp(400, 'Grupos não viram lead');
 
   return tx(() => {
@@ -542,8 +584,10 @@ export function transformarEmLead(chave, userId) {
         { userId }
       );
     }
-    run(`UPDATE wa_contacts SET lead_id = ? WHERE jid IN (${jids.map(() => '?').join(',')})`, [leadId, ...jids]);
-    run(`UPDATE wa_messages SET lead_id = ? WHERE lead_id IS NULL AND chat_jid IN (${jids.map(() => '?').join(',')})`, [leadId, ...jids]);
+    // O contato só troca de lead se não estiver ligado a lead de OUTRO ambiente (cada ambiente tem o seu lead)
+    run(`UPDATE wa_contacts SET lead_id = ? WHERE jid IN (${jids.map(() => '?').join(',')})
+           AND (lead_id IS NULL OR lead_id NOT IN (SELECT id FROM leads WHERE NOT amb_ok(ambiente_id)))`, [leadId, ...jids]);
+    run(`UPDATE wa_messages SET lead_id = ? WHERE lead_id IS NULL AND chat_jid IN (${jids.map(() => '?').join(',')}) AND num_dono(instance_id)`, [leadId, ...jids]);
     vincularConversasExistentes(leadId, phone);
     return { leadId, novo };
   });
@@ -576,7 +620,7 @@ export function dadosDoContato(chave, numero = null) {
   if (c.tipo === 'grupo') {
     participantes = all(
       `SELECT m.participant_jid AS jid, max(m.participant_name) AS nome, count(*) AS mensagens FROM wa_messages m
-        WHERE m.chat_jid = ? AND m.participant_jid IS NOT NULL ${idValido(numero) ? 'AND m.instance_id = ?' : ''}
+        WHERE m.chat_jid = ? AND m.participant_jid IS NOT NULL ${idValido(numero) ? 'AND m.instance_id = ?' : 'AND num_ok(m.instance_id)'}
         GROUP BY m.participant_jid ORDER BY mensagens DESC LIMIT 100`,
       idValido(numero) ? [c.jid, idValido(numero)] : [c.jid]
     ).map((p) => ({ ...p, telefone: telefoneDoJid(p.jid) || get('SELECT phone FROM wa_contacts WHERE jid = ?', [p.jid])?.phone || null }));

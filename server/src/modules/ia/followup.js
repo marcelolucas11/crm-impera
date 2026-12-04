@@ -10,6 +10,8 @@
 //    Alice (limites por hora/24 h, descanso, freio de falhas, um envio por vez no número).
 //
 // A configuração fica em integration_state 'ia_followup'; cada lead na lista é uma linha de ia_followups.
+import { ambienteAtual, ambientePrincipal, paraCadaAmbiente } from '../../ambiente.js';
+import { numerosDaIa } from '../whatsapp/autorizacao.js';
 import { get, all, run, agora } from '../../db.js';
 import { registrarEvento } from '../../events.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
@@ -190,14 +192,15 @@ const deps = {
     const { avisarDigitando } = await import('../whatsapp/envio.js');
     return avisarDigitando(numeroId, jid, estado);
   },
+  // Só os números em que a Alice deste ambiente atende (nunca "qualquer número conectado")
   async numeroDisponivel(preferidos) {
-    const { socketConectado, algumConectado } = await import('../whatsapp/instancias.js');
+    const { socketConectado } = await import('../whatsapp/instancias.js');
     for (const id of preferidos) if (socketConectado(id)) return Number(id);
-    return algumConectado()?.id || null;
+    return null;
   },
   async emAtendimentoAlice() {
-    const { emAtendimento } = await import('./motor.js');
-    return emAtendimento().length > 0;
+    const { atendendoNoAmbiente } = await import('./motor.js');
+    return atendendoNoAmbiente();
   },
   esperar: (t) => new Promise((r) => setTimeout(r, t)),
   aleatorio: Math.random,
@@ -262,7 +265,7 @@ export function horarioDoProximo(fu, cfg = lerConfigFollowup(), { agoraMs = deps
 
 function reagendarTodos() {
   const cfg = lerConfigFollowup();
-  for (const fu of all("SELECT * FROM ia_followups WHERE status = 'ativo'")) {
+  for (const fu of all("SELECT * FROM ia_followups WHERE status = 'ativo' AND amb_ok(ambiente_id)")) {
     const quando = horarioDoProximo(fu, cfg);
     if (quando === null) encerrar(fu, 'concluido', 'Não há mais toques ligados');
     else run('UPDATE ia_followups SET proximo_em = ? WHERE id = ?', [iso(quando), fu.id]);
@@ -281,11 +284,12 @@ function jidsDoLead(leadId) {
   return [...jids].filter((j) => !/@g\.us$/.test(j));
 }
 
+// Só as mensagens dos números deste ambiente (o follow-up nunca lê a conversa do contato com outra pessoa)
 function filtroDoLead(leadId, jids) {
   const partes = ['m.lead_id = ?'];
   const params = [leadId];
   if (jids?.length) { partes.push(`m.chat_jid IN (${jids.map(() => '?').join(',')})`); params.push(...jids); }
-  return { where: `(${partes.join(' OR ')})`, params };
+  return { where: `(${partes.join(' OR ')}) AND num_dono(m.instance_id)`, params };
 }
 
 /** O lead mandou alguma mensagem depois de `desde`? */
@@ -306,12 +310,12 @@ function bloqueado(phone) {
 // ------------------------------------------------------------------ entrar e sair da lista
 
 export function followupAtivo(leadId) {
-  return get("SELECT * FROM ia_followups WHERE lead_id = ? AND status = 'ativo'", [leadId]) || null;
+  return get("SELECT * FROM ia_followups WHERE lead_id = ? AND status = 'ativo' AND amb_ok(ambiente_id)", [leadId]) || null;
 }
 
 /** Coloca o lead na lista (ou recomeça do toque 1, se já estava). */
 export function colocarNoFollowup(leadId, { userId = null } = {}) {
-  const lead = get('SELECT l.id, l.phone, s.kind FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [leadId]);
+  const lead = get('SELECT l.id, l.phone, l.ambiente_id, s.kind FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ? AND amb_ok(l.ambiente_id)', [leadId]);
   if (!lead) throw new ErroHttp(404, 'Lead não encontrado');
   if (!lead.phone) throw new ErroHttp(400, 'O lead não tem telefone: não dá para fazer follow-up pelo WhatsApp');
   if (lead.kind !== 'open') throw new ErroHttp(400, 'O lead está em Fechado ou Perdido: mova para uma etapa em andamento antes do follow-up');
@@ -319,7 +323,7 @@ export function colocarNoFollowup(leadId, { userId = null } = {}) {
   const cfg = lerConfigFollowup();
   const atual = followupAtivo(leadId);
   if (atual) encerrar(atual, 'removido', 'Recomeçou do toque 1', { userId, silencioso: true });
-  const r = run('INSERT INTO ia_followups (lead_id, status, etapa, base_em, iniciado_por) VALUES (?, \'ativo\', 0, ?, ?)', [leadId, iso(deps.agora()), userId]);
+  const r = run('INSERT INTO ia_followups (lead_id, status, etapa, base_em, iniciado_por, ambiente_id) VALUES (?, \'ativo\', 0, ?, ?, ?)', [leadId, iso(deps.agora()), userId, lead.ambiente_id || null]);
   const fu = get('SELECT * FROM ia_followups WHERE id = ?', [Number(r.lastInsertRowid)]);
   const quando = horarioDoProximo(fu, cfg);
   if (quando === null) {
@@ -374,10 +378,10 @@ export function estadoDoLead(leadId) {
 /** Mensagem do contato chegou: se o lead está em follow-up, quebra na hora. */
 export function aoReceberMensagem({ leadId = null, chatJid = null, phone = null } = {}) {
   let id = leadId;
-  if (!id && chatJid) id = get('SELECT lead_id FROM wa_contacts WHERE jid = ?', [chatJid])?.lead_id || null;
+  if (!id && chatJid) id = get('SELECT c.lead_id FROM wa_contacts c JOIN leads l ON l.id = c.lead_id WHERE c.jid = ? AND amb_ok(l.ambiente_id)', [chatJid])?.lead_id || null;
   if (!id && phone) {
     const v = variantesTelefone(phone);
-    id = v.length ? get(`SELECT id FROM leads WHERE phone IN (${v.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 1`, v)?.id : null;
+    id = v.length ? get(`SELECT id FROM leads WHERE phone IN (${v.map(() => '?').join(',')}) AND amb_ok(ambiente_id) ORDER BY created_at DESC LIMIT 1`, v)?.id : null;
   }
   if (!id) return null;
   const fu = followupAtivo(id);
@@ -397,7 +401,7 @@ function quebrarPorResposta(fu) {
 
 /** Alguém da equipe mandou mensagem ao lead: o próximo toque é empurrado para não atropelar a conversa. */
 export function aoMensagemHumana({ leadId = null, jid = null } = {}) {
-  const id = leadId || (jid ? get('SELECT lead_id FROM wa_contacts WHERE jid = ?', [jid])?.lead_id : null);
+  const id = leadId || (jid ? get('SELECT c.lead_id FROM wa_contacts c JOIN leads l ON l.id = c.lead_id WHERE c.jid = ? AND amb_ok(l.ambiente_id)', [jid])?.lead_id : null);
   if (!id) return null;
   const fu = followupAtivo(id);
   if (!fu) return null;
@@ -592,7 +596,7 @@ const DIA = 24 * HORA;
 
 function enviadosHoje(ia, agoraMs) {
   const desde = iso(meiaNoiteNoFuso(agoraMs, ia.fuso));
-  return get("SELECT count(*) AS n FROM ia_registro WHERE tipo = 'followup_enviado' AND created_at >= ?", [desde]).n;
+  return get("SELECT count(*) AS n FROM ia_registro WHERE tipo = 'followup_enviado' AND created_at >= ? AND amb_ok(ambiente_id)", [desde]).n;
 }
 
 /** Trava própria do follow-up (além das da Alice). Devolve null ou { motivo, ate }. */
@@ -664,7 +668,16 @@ export async function processarFollowup(id) {
     return { feito: 'trava', motivo: trava.motivo };
   }
 
-  const numeroId = await deps.numeroDisponivel([fu.instance_id, ...(ia.numero_ids || [])].filter(Boolean));
+  // Números da Alice deste ambiente (dono + "Alice atende neste número"); o do último toque primeiro, se ainda valer
+  const permitidos = ambientePrincipal() ? numerosDaIa() : null;
+  const candidatos = permitidos
+    ? [...new Set([fu.instance_id, ...permitidos].filter((n) => n && permitidos.includes(Number(n))))]
+    : [fu.instance_id, ...(ia.numero_ids || [])].filter(Boolean);
+  if (permitidos && !candidatos.length) {
+    adiar(agoraMs + 60 * MIN, 'Nenhum número deste ambiente com "Alice atende neste número" ligado');
+    return { feito: 'sem_numero' };
+  }
+  const numeroId = await deps.numeroDisponivel(candidatos);
   if (!numeroId) { adiar(agoraMs + 10 * MIN, 'Nenhum número de WhatsApp conectado'); return { feito: 'sem_numero' }; }
 
   const k = proximoToque(cfg, fu.etapa);
@@ -701,6 +714,8 @@ export async function processarFollowup(id) {
   try {
     enviadas = await enviarComoPessoa(numeroId, fu.lead_id, escrito.mensagens);
   } catch (err) {
+    // Trava dos ambientes barrou (número de outro ambiente / Alice desligada nele): não insiste
+    if (err?.bloqueado) { encerrar(fu, 'pulado', err.message.slice(0, 300)); return { feito: 'bloqueado', motivo: err.message }; }
     falhaDeEnvio();
     return falhou(fu, `Envio: ${err.message}`, 10);
   }
@@ -747,14 +762,14 @@ export function painelFollowup() {
   const agoraMs = deps.agora();
   const ativos = all(
     `SELECT f.*, l.name, l.phone, s.name AS stage_name FROM ia_followups f JOIN leads l ON l.id = f.lead_id JOIN stages s ON s.id = l.stage_id
-      WHERE f.status = 'ativo' ORDER BY f.proximo_em`
+      WHERE f.status = 'ativo' AND amb_ok(l.ambiente_id) ORDER BY f.proximo_em`
   );
   const recentes = all(
     `SELECT f.id, f.lead_id, f.status, f.motivo, f.etapa, f.encerrado_em, l.name, l.phone FROM ia_followups f JOIN leads l ON l.id = f.lead_id
-      WHERE f.status <> 'ativo' AND f.motivo <> 'Recomeçou do toque 1' ORDER BY f.encerrado_em DESC LIMIT 30`
+      WHERE f.status <> 'ativo' AND f.motivo <> 'Recomeçou do toque 1' AND amb_ok(l.ambiente_id) ORDER BY f.encerrado_em DESC LIMIT 30`
   );
   const desde30 = iso(agoraMs - 30 * DIA);
-  const contar = (status) => get('SELECT count(*) AS n FROM ia_followups WHERE status = ? AND encerrado_em >= ?', [status, desde30]).n;
+  const contar = (status) => get('SELECT count(*) AS n FROM ia_followups WHERE status = ? AND encerrado_em >= ? AND amb_ok(ambiente_id)', [status, desde30]).n;
   return {
     config: cfg,
     modelos: MODELOS,
@@ -780,24 +795,31 @@ export function painelFollowup() {
 // ------------------------------------------------------------------ relógio
 
 let relogio = null;
-let rodando = false;
+// Ambientes com um follow-up sendo escrito/enviado agora
+const rodando = new Set();
 
+// Cada ambiente tem o seu follow-up (configuração, números e travas)
 export async function verificarFollowups() {
-  if (rodando) return;
+  await paraCadaAmbiente(() => verificarFollowupsDoAmbiente());
+}
+
+async function verificarFollowupsDoAmbiente() {
+  const amb = ambienteAtual() || 0;
+  if (rodando.has(amb)) return;
   const cfg = lerConfigFollowup();
   if (!cfg.ativo) return;
   // Um envio por vez no número: espera a Alice ou um lembrete terminar
   if (await deps.emAtendimentoAlice()) return;
-  const venc = get("SELECT id FROM ia_followups WHERE status = 'ativo' AND proximo_em IS NOT NULL AND proximo_em <= ? ORDER BY proximo_em LIMIT 1", [iso(deps.agora())]);
+  const venc = get("SELECT id FROM ia_followups WHERE status = 'ativo' AND proximo_em IS NOT NULL AND proximo_em <= ? AND amb_ok(ambiente_id) ORDER BY proximo_em LIMIT 1", [iso(deps.agora())]);
   if (!venc) return;
   if (!ocuparEnvio('followup')) return;
-  rodando = true;
+  rodando.add(amb);
   try {
     await processarFollowup(venc.id);
   } catch (err) {
     console.error(`[follow-up] #${venc.id}:`, err.message);
   } finally {
-    rodando = false;
+    rodando.delete(amb);
     liberarEnvio('followup');
   }
 }

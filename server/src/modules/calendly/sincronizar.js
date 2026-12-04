@@ -1,6 +1,9 @@
 // Sincronização com o Calendly: busca as reuniões recentes e futuras, liga cada uma a um lead
 // (criando o lead se preciso), avança o lead para "Reunião agendada" e registra cancelamentos.
-import { get, tx, run, agora } from '../../db.js';
+import { get, all, tx, run, agora } from '../../db.js';
+import { ambienteAtual, ambientePrincipal, ambienteParaGravar, semAmbiente, estadoPorAmbiente, nomeDoAmbiente } from '../../ambiente.js';
+import { variantesTelefone } from '../../util.js';
+import { avisarConflito } from '../ambientes/avisos.js';
 import { registrarEvento } from '../../events.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { normalizarTelefone, normalizarEmail, texto } from '../../util.js';
@@ -20,7 +23,20 @@ const RE_ID_RESPOSTA = /^[A-Za-z0-9_-]{8,64}$/;
 
 // Etapa marcada como "reuniões do Calendly" no editor de etapas
 function etapaReuniao() {
-  return get("SELECT id FROM stages WHERE role = 'reuniao' AND kind = 'open' LIMIT 1")?.id || null;
+  return get("SELECT id FROM stages WHERE role = 'reuniao' AND kind = 'open' AND amb_ok(ambiente_id) LIMIT 1")?.id || null;
+}
+
+// O contato existe como lead em OUTRO ambiente? (para avisar: "agendou com X, mas está no ambiente de Y")
+function emOutrosAmbientes(convidado) {
+  if (!convidado || (!convidado.phone && !convidado.email)) return [];
+  const conds = [];
+  const params = [];
+  const v = variantesTelefone(convidado.phone);
+  if (v.length) { conds.push(`phone IN (${v.map(() => '?').join(',')})`); params.push(...v); }
+  if (convidado.email) { conds.push('lower(email) = ?'); params.push(String(convidado.email).toLowerCase()); }
+  const daqui = ambienteAtual();
+  return semAmbiente(() => all(`SELECT id, ambiente_id FROM leads WHERE (${conds.join(' OR ')}) ORDER BY created_at DESC LIMIT 10`, params))
+    .filter((l) => (l.ambiente_id ?? ambientePrincipal()) !== daqui);
 }
 
 export function dadosDoConvidado(convidados) {
@@ -42,8 +58,10 @@ export function dadosDoConvidado(convidados) {
 export function aplicarEvento(ev, convidado) {
   return tx(() => {
     const anterior = get('SELECT * FROM calendly_events WHERE uri = ?', [ev.uri]);
+    // Reunião já ligada a um lead continua com ele (mesmo que o lead tenha sido transferido para outro ambiente)
     let leadId = anterior?.lead_id && get('SELECT id FROM leads WHERE id = ?', [anterior.lead_id]) ? anterior.lead_id : null;
     let novoLead = false;
+    let conflito = null;
 
     // 1º o ID da resposta do Yay! Forms (exato), 2º telefone ou e-mail. Se o ID aponta para outro lead diferente do
     // já ligado (ex.: um lead criado só pelo Calendly), a reunião passa para o lead do formulário.
@@ -61,6 +79,11 @@ export function aplicarEvento(ev, convidado) {
     if (!leadId && convidado) {
       leadId = encontrarExistente({ phone: convidado.phone, email: convidado.email });
       if (!leadId) {
+        // Ambientes: o lead pode existir em outro ambiente (ex.: distribuído para o Rodrigo e agendou no Calendly do
+        // Marcelo). A reunião fica no ambiente do dono do Calendly, num cartão aqui, e todo mundo é avisado — o CRM
+        // nunca muda o lead de ambiente sozinho.
+        const outros = emOutrosAmbientes(convidado);
+        if (outros.length) conflito = outros;
         leadId = criarLead({
           name: convidado.name,
           phone: convidado.phone,
@@ -102,8 +125,8 @@ export function aplicarEvento(ev, convidado) {
     run(
       `INSERT INTO calendly_events (uri, lead_id, event_name, start_time, end_time, status, join_url,
                                     invitee_name, invitee_email, invitee_phone, remote_updated_at, updated_at,
-                                    booked_at, yay_response_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    booked_at, yay_response_id, ambiente_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(uri) DO UPDATE SET
          lead_id = excluded.lead_id, event_name = excluded.event_name, start_time = excluded.start_time,
          end_time = excluded.end_time, status = excluded.status, join_url = excluded.join_url,
@@ -114,20 +137,27 @@ export function aplicarEvento(ev, convidado) {
       [
         ev.uri, leadId, ev.name, ev.start_time, ev.end_time, ev.status, ev.location?.join_url || null,
         convidado?.name || null, convidado?.email || null, convidado?.phone || null, ev.updated_at || null, agora(),
-        convidado?.agendadoEm || ev.created_at || null, convidado?.respostaId || null,
+        convidado?.agendadoEm || ev.created_at || null, convidado?.respostaId || null, ambienteParaGravar(),
       ]
     );
+    if (conflito && leadId) {
+      registrarEvento({
+        leadId, type: 'ambiente_conflito',
+        data: { evento: ev.name, inicio: ev.start_time, outros: conflito.map((o) => ({ lead_id: o.id, ambiente_id: o.ambiente_id, ambiente: nomeDoAmbiente(o.ambiente_id) })) },
+      });
+    }
     if (sairNoShow) {
       // Reunião remarcada no mesmo evento: deixa de ser a reunião perdida
       run('UPDATE calendly_events SET no_show = 0 WHERE uri = ?', [ev.uri]);
       sairDoNoShow(leadId, { motivo: 'reagendou', etapaReuniaoId: etapaReuniao(), dados: { inicio: ev.start_time } });
     }
-    return { novo: !anterior, novoLead, religado, leadId, agendou };
+    return { novo: !anterior, novoLead, religado, leadId, agendou, conflito };
   });
 }
 
-let rodando = false;
-let emAndamento = null;
+// Cada ambiente sincroniza o Calendly dele
+const RODANDO = estadoPorAmbiente(false);
+const EM_ANDAMENTO = estadoPorAmbiente(null);
 
 /**
  * Sincroniza só se a última sincronização tiver mais de maxIdadeMs (ou espera a que já está rodando). Usado pela IA logo
@@ -135,7 +165,7 @@ let emAndamento = null;
  */
 export async function sincronizarSeAntigo({ maxIdadeMs = 60 * 1000 } = {}) {
   if (!tokenCalendly()) return { sem_token: true };
-  if (emAndamento) return emAndamento;
+  if (EM_ANDAMENTO.get()) return EM_ANDAMENTO.get();
   const ultima = new Date(lerEstado('calendly').ultima_sincronizacao || 0).getTime();
   if (Date.now() - ultima < maxIdadeMs) return { recente: true };
   return sincronizarCalendly();
@@ -143,13 +173,12 @@ export async function sincronizarSeAntigo({ maxIdadeMs = 60 * 1000 } = {}) {
 
 // dias: quantos dias para trás buscar (omitido = 7, ou 90 na primeira sincronização)
 export function sincronizarCalendly(opcoes = {}) {
-  if (rodando) return Promise.resolve({ ignorado: true });
-  emAndamento = sincronizar(opcoes).finally(() => { emAndamento = null; });
-  return emAndamento;
+  if (RODANDO.get()) return Promise.resolve({ ignorado: true });
+  return EM_ANDAMENTO.set(sincronizar(opcoes).finally(() => { EM_ANDAMENTO.set(null); }));
 }
 
 async function sincronizar({ dias } = {}) {
-  rodando = true;
+  RODANDO.set(true);
   const inicio = Date.now();
   try {
     let estado = lerEstado('calendly');
@@ -183,6 +212,7 @@ async function sincronizar({ dias } = {}) {
       // Reunião nova ligada a um lead: a IA que esperava para a 1ª mensagem chama já sabendo da reunião
       // e os celulares com o app instalado recebem a notificação
       if (r.agendou && r.leadId) avisarGancho('calendly:agendou', { leadId: r.leadId, uri: ev.uri, inicio: ev.start_time });
+      if (r.conflito) avisarConflito({ leadId: r.leadId, ev, outros: r.conflito });
       if (r.novo) novos++; else if (r.religado) religados++; else atualizados++;
       if (r.novoLead) leadsCriados++;
     }
@@ -197,6 +227,6 @@ async function sincronizar({ dias } = {}) {
     console.error('[calendly] erro na sincronização:', err.message);
     throw err;
   } finally {
-    rodando = false;
+    RODANDO.set(false);
   }
 }

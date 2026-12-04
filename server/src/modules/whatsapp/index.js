@@ -6,9 +6,11 @@ import QRCode from 'qrcode';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { all, run } from '../../db.js';
+import { all, get, run } from '../../db.js';
 import { config } from '../../config.js';
-import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
+import { exigirLogin, exigirConfigAmbiente, exigirPermissao } from '../auth/middleware.js';
+import { ehAdm } from '../auth/permissoes.js';
+import { ambienteAtual, ambienteParaGravar, numeroNoContexto, recarregarAmbientes, auditar, nomeDoAmbiente } from '../../ambiente.js';
 import { idValido, texto, ErroHttp } from '../../util.js';
 import { apagarMensagensDoCrm, apagarConversaDoCrm } from './apagar.js';
 import { abrirCanal, fecharCanais } from '../../tempoReal.js';
@@ -89,66 +91,115 @@ export default {
       return envia ? precisaEnviar(req, res, next) : next();
     });
 
+    // Qualquer pedido que cite um número (numero_id / ?numero=) só vale para números do ambiente ativo
+    r.use((req, res, next) => {
+      const citados = [req.body?.numero_id, req.query?.numero_id, req.query?.numero].map((v) => idValido(v)).filter(Boolean);
+      if (citados.some((n) => !numeroNoContexto(n))) return res.status(404).json({ erro: 'Número não encontrado neste ambiente' });
+      return next();
+    });
 
     // ------------------------------------------------------------ números
+    // Números do ambiente ativo: os dele (dono) e os compartilhados com ele (só acesso; a Alice não atende neles)
     r.get('/numeros', async (req, res) => {
+      const podeConfigurar = ehAdm(req.user) || Boolean(req.user.permissoesEfetivas?.configurar);
       res.json({
-        numeros: await comQr(listarNumeros(), req.user.role === 'admin'),
+        numeros: await comQr(listarNumeros(), podeConfigurar),
+        ambiente_id: ambienteAtual(),
         ativo: config.whatsapp.ativo,
         historico_dias: config.whatsapp.historicoDias,
       });
     });
 
-    r.post('/numeros', exigirAdmin, async (req, res) => {
+    // Um número novo nasce no ambiente ativo (é o "dono"); a Alice só passa a atender nele quando alguém ligar
+    r.post('/numeros', exigirConfigAmbiente, async (req, res) => {
       const nome = texto(req.body?.nome, 60) || 'WhatsApp';
-      const id = criarNumero(nome);
+      const ambienteId = ambienteParaGravar();
+      const id = criarNumero(nome, ambienteId);
+      recarregarAmbientes();
+      auditar({ userId: req.user.id, ambienteId, acao: 'numero_criado', detalhe: { numero_id: id, nome } });
       await conectar(id);
       res.status(201).json({ id });
     });
 
-    r.post('/numeros/:id/conectar', exigirAdmin, async (req, res) => {
+    // Conectar, desconectar, importar, renomear e remover: só no ambiente dono do número (ou ADM)
+    const doDono = (req, res) => {
       const id = idValido(req.params.id);
-      if (!numeroExiste(id)) return res.status(404).json({ erro: 'Número não encontrado' });
+      const n = id && numeroExiste(id) ? get('SELECT id, ambiente_id FROM wa_instances WHERE id = ?', [id]) : null;
+      if (!n || !numeroNoContexto(id)) { res.status(404).json({ erro: 'Número não encontrado' }); return null; }
+      const atual = ambienteAtual();
+      if (atual && n.ambiente_id !== atual && !ehAdm(req.user)) {
+        res.status(403).json({ erro: `Este número é do ambiente de ${nomeDoAmbiente(n.ambiente_id)}. Só lá dá para mexer nele.` });
+        return null;
+      }
+      return id;
+    };
+
+    r.post('/numeros/:id/conectar', exigirConfigAmbiente, async (req, res) => {
+      const id = doDono(req, res);
+      if (!id) return;
       await conectar(id);
       res.json({ ok: true });
     });
 
-    r.post('/numeros/:id/desconectar', exigirAdmin, async (req, res) => {
-      const id = idValido(req.params.id);
-      if (!numeroExiste(id)) return res.status(404).json({ erro: 'Número não encontrado' });
+    r.post('/numeros/:id/desconectar', exigirConfigAmbiente, async (req, res) => {
+      const id = doDono(req, res);
+      if (!id) return;
       await desconectar(id);
       res.json({ ok: true });
     });
 
     // "Importar 3 meses de histórico" sem desconectar (roda em segundo plano; progresso pelo evento "importacao")
-    r.post('/numeros/:id/importar-historico', exigirAdmin, (req, res) => {
-      const id = idValido(req.params.id);
-      if (!numeroExiste(id)) return res.status(404).json({ erro: 'Número não encontrado' });
+    r.post('/numeros/:id/importar-historico', exigirConfigAmbiente, (req, res) => {
+      const id = doDono(req, res);
+      if (!id) return;
       verificarImportacao(id);
       importarHistorico(id).catch((err) => console.error(`[whatsapp #${id}] importação:`, err.message));
       res.json({ ok: true, historico: progressoDe(id) });
     });
 
     r.get('/numeros/:id/historico', (req, res) => {
-      res.json({ historico: progressoDe(idValido(req.params.id)) });
-    });
-
-    r.post('/numeros/:id/figurinhas/sincronizar', exigirAdmin, async (req, res) => {
-      res.json({ ok: true, sincronizacao: await sincronizarFavoritas(idValido(req.params.id)) });
-    });
-
-    r.patch('/numeros/:id', exigirAdmin, (req, res) => {
       const id = idValido(req.params.id);
-      const nome = texto(req.body?.nome, 60);
-      if (!nome) return res.status(400).json({ erro: 'Informe o nome' });
-      run('UPDATE wa_instances SET name = ? WHERE id = ?', [nome, id]);
+      if (!id || !numeroNoContexto(id)) return res.status(404).json({ erro: 'Número não encontrado' });
+      res.json({ historico: progressoDe(id) });
+    });
+
+    r.post('/numeros/:id/figurinhas/sincronizar', exigirConfigAmbiente, async (req, res) => {
+      const id = doDono(req, res);
+      if (!id) return;
+      res.json({ ok: true, sincronizacao: await sincronizarFavoritas(id) });
+    });
+
+    // { nome?, ia_atende?, rodizio? } — "ia_atende": a Alice SDR deste ambiente atende por este número.
+    // Só o ambiente dono liga a Alice: um número nunca tem duas IAs.
+    r.patch('/numeros/:id', exigirConfigAmbiente, (req, res) => {
+      const id = doDono(req, res);
+      if (!id) return;
+      const mudou = {};
+      if (req.body?.nome !== undefined) {
+        const nome = texto(req.body.nome, 60);
+        if (!nome) return res.status(400).json({ erro: 'Informe o nome' });
+        run('UPDATE wa_instances SET name = ? WHERE id = ?', [nome, id]);
+        mudou.nome = nome;
+      }
+      for (const campo of ['ia_atende', 'rodizio']) {
+        if (req.body?.[campo] === undefined) continue;
+        run(`UPDATE wa_instances SET ${campo} = ? WHERE id = ?`, [req.body[campo] ? 1 : 0, id]);
+        mudou[campo] = Boolean(req.body[campo]);
+      }
+      if (!Object.keys(mudou).length) return res.status(400).json({ erro: 'Nada para alterar' });
+      recarregarAmbientes();
+      const dono = get('SELECT ambiente_id FROM wa_instances WHERE id = ?', [id])?.ambiente_id;
+      auditar({ userId: req.user.id, ambienteId: dono, acao: 'numero_alterado', detalhe: { numero_id: id, ...mudou } });
       res.json({ ok: true });
     });
 
-    r.delete('/numeros/:id', exigirAdmin, async (req, res) => {
-      const id = idValido(req.params.id);
-      if (!numeroExiste(id)) return res.status(404).json({ erro: 'Número não encontrado' });
+    r.delete('/numeros/:id', exigirConfigAmbiente, async (req, res) => {
+      const id = doDono(req, res);
+      if (!id) return;
+      const dono = get('SELECT ambiente_id FROM wa_instances WHERE id = ?', [id])?.ambiente_id;
       await removerNumero(id);
+      recarregarAmbientes();
+      auditar({ userId: req.user.id, ambienteId: dono, acao: 'numero_removido', detalhe: { numero_id: id } });
       res.json({ ok: true });
     });
 
@@ -449,9 +500,11 @@ export default {
     });
 
     // ------------------------------------------------------------ chamadas
-    r.get('/chamadas', (req, res) => res.json({ chamadas: chamadasAtivas() }));
+    r.get('/chamadas', (req, res) => res.json({ chamadas: chamadasAtivas().filter((c) => numeroNoContexto(c.numero)) }));
     // Recusar ({ mensagem } opcional: manda uma mensagem ao contato logo depois)
     r.post('/chamadas/:id/recusar', async (req, res) => {
+      const ativa = chamadasAtivas().find((x) => x.id === String(req.params.id));
+      if (ativa && !numeroNoContexto(ativa.numero)) return res.status(404).json({ erro: 'Esta chamada já terminou' });
       const c = await recusarChamada(String(req.params.id));
       const msg = texto(req.body?.mensagem, 1000);
       let enviada = null;
@@ -474,10 +527,11 @@ export default {
              FROM wa_messages m
              LEFT JOIN wa_instances i ON i.id = m.instance_id
              LEFT JOIN users u ON u.id = m.sent_by
-            WHERE m.lead_id = ? AND m.hidden_at IS NULL
+            WHERE m.lead_id = ? AND m.hidden_at IS NULL AND num_ok(m.instance_id)
+              AND m.lead_id IN (SELECT id FROM leads WHERE id = ? AND amb_ok(ambiente_id))
             ORDER BY m.timestamp DESC, m.id DESC LIMIT 300
          ) ORDER BY timestamp ASC, id ASC`,
-        [id]
+        [id, id]
       ).map((m) => ({ ...m, from_me: Boolean(m.from_me) }));
       // Abrir não marca como lida: vira lida quando a equipe responde (envio.js)
       const ultimoNumero = mensagens.length ? mensagens[mensagens.length - 1].instance_id : null;

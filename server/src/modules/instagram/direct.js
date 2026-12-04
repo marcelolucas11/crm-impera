@@ -17,6 +17,7 @@ import { criarLead, encontrarExistente, registrarContatoLead } from '../leads/se
 import { chamar, paginar, baixarArquivo, ErroMeta } from './graph.js';
 import { tokenDoPerfil, obterPerfil, atualizarPerfil, registrarErro, limparErro, registrar, perfilPausado, motorDoPerfil } from './perfis.js';
 import { linkPublico } from './publico.js';
+import { noAmbiente, donoDoPerfil } from '../../ambiente.js';
 import { PASTA } from './conexao.js';
 
 export const JANELA_HORAS = 24;
@@ -599,7 +600,7 @@ const FILTROS = {
 };
 
 export function listarConversas({ perfilId = null, filtro = 'todas', busca = '', limite = 500 } = {}) {
-  const where = [FILTROS[filtro] || FILTROS.todas, 'c.ultima_em IS NOT NULL', 'p.ativo = 1'];
+  const where = [FILTROS[filtro] || FILTROS.todas, 'c.ultima_em IS NOT NULL', 'p.ativo = 1 AND perfil_ok(p.id)'];
   const valores = [];
   if (perfilId) { where.push('c.perfil_id = ?'); valores.push(perfilId); }
   const termo = String(busca || '').trim();
@@ -623,7 +624,7 @@ export function listarConversas({ perfilId = null, filtro = 'todas', busca = '',
       ORDER BY c.fixada DESC, c.ultima_em DESC LIMIT ?`,
     [...valores, limite]
   );
-  const arquivadas = get(`SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE c.arquivada = 1 AND p.ativo = 1 ${perfilId ? 'AND c.perfil_id = ?' : ''}`, perfilId ? [perfilId] : []).n;
+  const arquivadas = get(`SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE c.arquivada = 1 AND p.ativo = 1 AND perfil_ok(p.id) ${perfilId ? 'AND c.perfil_id = ?' : ''}`, perfilId ? [perfilId] : []).n;
   return { conversas: linhas.map(conversaParaTela), arquivadas };
 }
 
@@ -721,7 +722,13 @@ function nomeDoContato(c) {
  * telefone (com e sem o 9º dígito) ou cria um novo — as conversas do WhatsApp desse telefone se ligam sozinhas.
  * dados: { telefone, nome, extra } · Devolve { leadId, novo }.
  */
-export function ligarAoLead(conversaId, { telefone = null, nome = null, extra = {}, userId = null, origemEvento = 'manual' } = {}) {
+// O lead do Direct entra sempre no ambiente dono do perfil do Instagram (onde a Alice dele atende)
+export function ligarAoLead(conversaId, opcoes = {}) {
+  const c = obterConversa(conversaId);
+  return noAmbiente(donoDoPerfil(c.perfil_id), () => ligarAoLeadNoDono(conversaId, opcoes));
+}
+
+function ligarAoLeadNoDono(conversaId, { telefone = null, nome = null, extra = {}, userId = null, origemEvento = 'manual' } = {}) {
   const c = obterConversa(conversaId);
   const perfil = obterPerfil(c.perfil_id);
   const contato = nomeDoContato(c);
@@ -772,11 +779,11 @@ export function dadosDoContato(conversaId) {
 
 /** Encontra a conversa do Instagram ligada a um lead (para abrir a partir do kanban) */
 export function conversasDoLead(leadId) {
-  return all('SELECT c.id, c.perfil_id, p.username AS perfil_username, c.ultima_em FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE c.lead_id = ? ORDER BY c.ultima_em DESC', [leadId]);
+  return all('SELECT c.id, c.perfil_id, p.username AS perfil_username, c.ultima_em FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE c.lead_id = ? AND perfil_ok(p.id) ORDER BY c.ultima_em DESC', [leadId]);
 }
 
 export const naoLidasTotal = () => get(
-  'SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND c.arquivada = 0 AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)'
+  'SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.arquivada = 0 AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)'
 ).n;
 
 export { registrarErro };

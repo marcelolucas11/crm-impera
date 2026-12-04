@@ -16,6 +16,7 @@
 //  - acha conversa "na fila" cuja hora já passou e ninguém atendeu (relógio parado) e destrava;
 //  - conta quem a IA ainda não abordou ("IA irá atender") e diz por que está esperando (travas de proteção, horário).
 import { get, all, agora } from '../../db.js';
+import { estadoPorAmbiente, paraCadaAmbiente } from '../../ambiente.js';
 import { emitir } from '../../tempoReal.js';
 import { lerConfig } from './config.js';
 import { registrar } from './cliente.js';
@@ -35,7 +36,8 @@ const ATENDIMENTO_TRAVADO_MS = 10 * 60000;
 const PRIMEIRA_REVISAO_MS = 90 * 1000;
 const INTERVALO_REVISAO_MS = 5 * 60000;
 
-let ultimaRevisao = null;
+// Última revisão de cada ambiente
+const ULTIMA = estadoPorAmbiente(null);
 
 /**
  * Situação de uma conversa ativa. Devolve null se está em dia (a última mensagem é nossa) ou
@@ -89,7 +91,7 @@ function nomeDe(c) {
  */
 export function diagnosticar() {
   const cfg = lerConfig();
-  const ativas = all("SELECT * FROM ia_conversas WHERE status = 'ativa' ORDER BY id");
+  const ativas = all("SELECT * FROM ia_conversas WHERE status = 'ativa' AND amb_ok(ambiente_id) ORDER BY id");
   const atendendo = new Map(emAtendimento().map((a) => [a.id, a.desde]));
   const lista = [];
   let iraAtender = 0;
@@ -127,19 +129,20 @@ export async function revisarAtendimentos({ origem = 'automatica' } = {}) {
     passadas_para_equipe: 0, soltas: 0, destravadas: 0, na_fila: 0, aguardando_aprovacao: 0, proxima: null, motivo_espera: null, pendencias: [],
   };
   if (!cfg.ativo) {
-    ultimaRevisao = resultado;
+    ULTIMA.set(resultado);
     return resultado;
   }
   // 1) Solta todo atendimento preso há mais de 10 min — com "um lead por vez", um só preso parava a fila inteira
   for (const { id, desde } of emAtendimento()) {
     if (Date.now() - desde <= ATENDIMENTO_TRAVADO_MS) continue;
+    if (!get('SELECT 1 AS ok FROM ia_conversas WHERE id = ? AND amb_ok(ambiente_id)', [id])) continue;
     soltarAtendimento(id);
     resultado.soltas++;
     registrar(id, 'revisao', 'Atendimento preso há mais de 10 min foi solto pela revisão');
     console.log(`[ia] revisão: soltou o atendimento preso da conversa #${id}`);
   }
   // 2) Equipe já falou com o lead (ex.: pelo celular com o CRM fora): a IA sai, esteja a conversa na fila ou não
-  for (const c of all("SELECT * FROM ia_conversas WHERE status = 'ativa'")) {
+  for (const c of all("SELECT * FROM ia_conversas WHERE status = 'ativa' AND amb_ok(ambiente_id)")) {
     if (!teveContatoHumano(contatoDaConversa(c), c.ativada_em)) continue;
     atualizar(c.id, { status: 'humano', motivo: 'Equipe assumiu a conversa', proxima_em: null });
     registrar(c.id, 'humano_assumiu', 'Visto na revisão');
@@ -196,7 +199,7 @@ export async function revisarAtendimentos({ origem = 'automatica' } = {}) {
     // Não espera os 3 s do relógio: já chama quem ficou pronto
     verificarPendentes().catch(() => {});
   }
-  ultimaRevisao = resultado;
+  ULTIMA.set(resultado);
   return resultado;
 }
 
@@ -205,7 +208,7 @@ export function estadoRevisao() {
   const d = diagnosticar();
   return {
     conversas_ativas: d.total_ativas, ira_atender: d.ira_atender, atendendo: d.atendendo, proxima: d.proxima,
-    pendencias: d.lista.map(publico), ultima_revisao: ultimaRevisao,
+    pendencias: d.lista.map(publico), ultima_revisao: ULTIMA.get(),
   };
 }
 
@@ -216,7 +219,8 @@ let periodica = null;
 
 export function iniciarRevisao() {
   if (periodica) return;
-  const rodar = () => revisarAtendimentos().catch((err) => console.error('[ia] revisão:', err.message));
+  // Cada ambiente revisa os atendimentos da Alice dele
+  const rodar = () => paraCadaAmbiente(() => revisarAtendimentos()).catch((err) => console.error('[ia] revisão:', err.message));
   // Espera o WhatsApp reconectar e gravar as mensagens que chegaram com o CRM fora antes da primeira revisão
   primeira = setTimeout(rodar, PRIMEIRA_REVISAO_MS);
   periodica = setInterval(rodar, INTERVALO_REVISAO_MS);

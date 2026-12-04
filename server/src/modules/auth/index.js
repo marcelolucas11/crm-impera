@@ -4,7 +4,8 @@ import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
 import { get, run, agora } from '../../db.js';
 import { exigirLogin } from './middleware.js';
-import { resolverPermissoes } from './permissoes.js';
+import { resolverPermissoes, cargoDe, ambientesDoUsuario } from './permissoes.js';
+import { nomeDoAmbiente, dadosDoAmbiente, ambientePrincipal } from '../../ambiente.js';
 import { encerrarSessoesDoUsuario } from '../../sessoes.js';
 
 // Por endereço: 10 erros em 15 minutos. Logins certos não contam (uma equipe inteira atrás do mesmo IP do escritório
@@ -34,7 +35,21 @@ const limitePorConta = rateLimit({
 const HASH_FALSO = bcrypt.hashSync('senha-que-nao-existe-' + Math.random(), 12);
 
 // permissoes: telas e funções liberadas para a pessoa (a tela esconde o que não está liberado)
-const publico = (u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, foto: u.photo_at || null, permissoes: resolverPermissoes(u) });
+// cargo: adm | gerente | funcionario. Em /me as permissões são as do AMBIENTE ATIVO e vem a lista de ambientes que a
+// pessoa pode abrir (o seletor do topo só aparece quando há mais de um)
+const publico = (u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, cargo: cargoDe(u), foto: u.photo_at || null, permissoes: u.permissoesEfetivas || resolverPermissoes(u) });
+
+function ambienteParaTela(req) {
+  const a = req.ambiente || {};
+  if (!a.id) return null;
+  const dados = dadosDoAmbiente(a.id);
+  return {
+    ativo: { id: a.id, nome: nomeDoAmbiente(a.id), dono_id: dados?.user_id ?? null, arquivado: Boolean(a.arquivado), principal: a.id === ambientePrincipal() },
+    meu: a.meu,
+    proprio: a.proprio,
+    lista: ambientesDoUsuario(req.user).map((x) => ({ id: x.id, nome: x.nome, meu: x.meu, principal: x.principal, arquivado: x.arquivado })),
+  };
+}
 
 export default {
   name: 'auth',
@@ -64,7 +79,7 @@ export default {
       });
     });
 
-    r.get('/me', exigirLogin, (req, res) => res.json({ user: publico(req.user) }));
+    r.get('/me', exigirLogin, (req, res) => res.json({ user: publico(req.user), ambiente: ambienteParaTela(req) }));
 
     r.post('/senha', exigirLogin, async (req, res) => {
       const atual = String(req.body?.atual || '');

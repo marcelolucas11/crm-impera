@@ -14,13 +14,16 @@ import InstagramConexao from './instagram/InstagramConexao.jsx';
 import { ConfigModoLive } from './ModoLive.jsx';
 import { ConfigAparencia } from './ConfigAparencia.jsx';
 import { useT } from '../i18n/index.jsx';
-import { Camera, Trash2, KeyRound, ShieldCheck, Settings, BellRing, ScrollText } from 'lucide-react';
+import { Camera, Trash2, KeyRound, ShieldCheck, Settings, BellRing, ScrollText, Building2 } from 'lucide-react';
+import Administracao from './ambientes/Administracao.jsx';
+import BaseDoAmbiente from './ambientes/BaseDoAmbiente.jsx';
+import Modal from './Modal.jsx';
 import NotificacoesApp from './notificacoes/NotificacoesApp.jsx';
 import LogsSistema, { ultimoVisto } from './logs/LogsSistema.jsx';
 import { pode } from '../permissoes.js';
 import { useEvento } from '../tempoReal.js';
 
-const NOVO_VAZIO = { name: '', email: '', senha: '', role: 'member', foto: '' };
+const NOVO_VAZIO = { name: '', email: '', senha: '', cargo: 'funcionario', foto: '' };
 
 // Foto na tabela da equipe: clicar troca, o ✕ remove
 function FotoDaLinha({ u, executar, aoErro }) {
@@ -97,7 +100,7 @@ function abaInicial() {
   window.__crmEquipeAba = undefined;
   if (pedida) return pedida;
   const [, sub] = window.location.hash.replace('#', '').split('/');
-  return sub === 'notificacoes' || sub === 'logs' ? sub : 'geral';
+  return sub === 'notificacoes' || sub === 'logs' || sub === 'admin' ? sub : 'geral';
 }
 
 // Bolinha na aba Logs: erros e quedas que chegaram depois da última vez que a pessoa abriu os logs
@@ -122,8 +125,11 @@ function useLogsNovos(ligado) {
 export default function Equipe(props) {
   const t = useT();
   const veLogs = pode(props.user, 'logs');
-  const [aba, setAbaEstado] = useState(() => { const a = abaInicial(); return a === 'logs' && !veLogs ? 'geral' : a; });
-  const setAba = (a) => setAbaEstado(a === 'logs' && !veLogs ? 'geral' : a);
+  // Administração: ADM (tudo) e gerente (equipe de funcionários e acessos)
+  const gestor = props.user?.role === 'admin' || props.user?.cargo === 'gerente';
+  const permitida = (a) => (a === 'logs' && !veLogs) || (a === 'admin' && !gestor) ? 'geral' : a;
+  const [aba, setAbaEstado] = useState(() => permitida(abaInicial()));
+  const setAba = (a) => setAbaEstado(permitida(a));
   const logsNovos = useLogsNovos(veLogs && aba !== 'logs');
   useEffect(() => {
     const ouvir = (e) => { window.__crmEquipeAba = undefined; setAba(e.detail || 'geral'); };
@@ -134,10 +140,13 @@ export default function Equipe(props) {
     <>
       <div className="abas-pagina" role="tablist">
         <button type="button" role="tab" aria-selected={aba === 'geral'} className={aba === 'geral' ? 'ativa' : ''} onClick={() => setAba('geral')}>
-          <Settings size={15} /> {props.user?.role === 'admin'
-            ? <><span className="aba-pag-longo">{t('notif.aba.geral')}</span><span className="aba-pag-curto">{t('notif.aba.geralCurto')}</span></>
-            : t('topo.minhaConta')}
+          <Settings size={15} /> <span className="aba-pag-longo">{t('ambientes.aba.meu')}</span><span className="aba-pag-curto">{t('ambientes.aba.meuCurto')}</span>
         </button>
+        {gestor && (
+          <button type="button" role="tab" aria-selected={aba === 'admin'} className={aba === 'admin' ? 'ativa' : ''} onClick={() => setAba('admin')}>
+            <Building2 size={15} /> <span className="aba-pag-longo">{t('ambientes.admin.titulo')}</span><span className="aba-pag-curto">{t('ambientes.aba.adminCurto')}</span>
+          </button>
+        )}
         <button type="button" role="tab" aria-selected={aba === 'notificacoes'} className={aba === 'notificacoes' ? 'ativa' : ''} onClick={() => setAba('notificacoes')}>
           <BellRing size={15} /> <span className="aba-pag-longo">{t('notif.aba.notificacoes')}</span><span className="aba-pag-curto">{t('notif.aba.notificacoesCurto')}</span>
         </button>
@@ -148,16 +157,23 @@ export default function Equipe(props) {
           </button>
         )}
       </div>
-      {aba === 'notificacoes' ? <div className="pagina"><NotificacoesApp user={props.user} /></div>
+      {aba === 'notificacoes' ? <div className="pagina"><NotificacoesApp user={props.user} ambiente={props.ambiente} /></div>
         : aba === 'logs' ? <div className="pagina"><LogsSistema user={props.user} /></div>
-          : <EquipeGeral {...props} />}
+          : aba === 'admin' ? <EquipeGeral key="admin" {...props} parte="admin" />
+            : <EquipeGeral key="meu" {...props} parte="meu" />}
     </>
   );
 }
 
-function EquipeGeral({ user, aoMudarUsuarios, aoMudarMinhaFoto }) {
-  const admin = user?.role === 'admin';
+// parte "meu": minha conta e a configuração do ambiente aberto (números, Calendly, base do ambiente)
+// parte "admin": Administração (atualização, equipe e cargos, ambientes e acessos, Instagram, Yay! Forms)
+function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte = 'meu' }) {
+  const adm = user?.role === 'admin';
+  const gestor = adm || user?.cargo === 'gerente';
+  const admin = parte === 'admin' ? gestor : false;
+  const podeConfigurar = adm || pode(user, 'configurar');
   const t = useT();
+  const [desativar, setDesativar] = useState(null); // { usuario, leads, ambientes }
   const [users, setUsers] = useState([]);
   const [permissoesDe, setPermissoesDe] = useState(null);
   const [novo, setNovo] = useState(NOVO_VAZIO);
@@ -167,15 +183,28 @@ function EquipeGeral({ user, aoMudarUsuarios, aoMudarMinhaFoto }) {
   const [eventos, setEventos] = useState([]);
 
   const carregar = useCallback(async () => {
-    if (!admin) return; // quem não é admin só vê "Minha conta"
+    if (!admin) return; // "Meu ambiente" não carrega a equipe
     try {
-      const [u, c, ev] = await Promise.all([api('/users'), api('/yayforms/config'), api('/yayforms/eventos')]);
-      setUsers(u.users);
+      const u = await api('/users');
+      setUsers(adm ? u.users : u.users.filter((x) => x.cargo === 'funcionario'));
       aoMudarUsuarios?.(u.users);
-      setYay(c);
-      setEventos(ev.eventos);
+      if (adm) {
+        const [c, ev] = await Promise.all([api('/yayforms/config'), api('/yayforms/eventos')]);
+        setYay(c);
+        setEventos(ev.eventos);
+      }
     } catch (e) { setErro(e.message); }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Desativar alguém: se a pessoa tem leads em aberto, pergunta para qual ambiente eles vão
+  const pedirDesativar = async (u) => {
+    setErro(''); setMsg('');
+    try {
+      const { leads } = await api(`/users/${u.id}/leads-abertos`);
+      const { ambientes } = await api('/ambientes/destinos');
+      setDesativar({ usuario: u, leads, ambientes: ambientes.filter((a) => a.id !== u.ambiente_id), destino: '' });
+    } catch (e) { setErro(e.message); }
+  };
 
   useEffect(() => { carregar(); }, [carregar]);
 
@@ -205,18 +234,26 @@ function EquipeGeral({ user, aoMudarUsuarios, aoMudarMinhaFoto }) {
         {erro && <div className="erro">{erro}</div>}
         {msg && <div className="sucesso">{msg}</div>}
 
-        <MinhaConta user={user} aoMudarFoto={(u) => { aoMudarMinhaFoto?.(u); carregar(); }} aoMensagem={setMsg} aoErro={setErro} />
-
-        {!admin && <ConfigModoLive />}
-        {!admin && <ConfigAparencia />}
+        {parte === 'meu' && <>
+          <MinhaConta user={user} aoMudarFoto={(u) => { aoMudarMinhaFoto?.(u); carregar(); }} aoMensagem={setMsg} aoErro={setErro} />
+          <ConfigModoLive />
+          <ConfigAparencia />
+          {podeConfigurar && <>
+            {ambiente?.ativo && <p className="suave pequeno">{t('ambientes.meu.explica', { nome: ambiente.ativo.nome })}</p>}
+            <WhatsAppNumeros aoMensagem={setMsg} aoErro={setErro} />
+            <CalendlyStatus aoMensagem={setMsg} aoErro={setErro} />
+            <BaseDoAmbiente ambiente={ambiente} aoMensagem={setMsg} aoErro={setErro} />
+          </>}
+        </>}
 
         {admin && <>
-        <Atualizacao />
+        {adm && <Atualizacao />}
 
         <section className="cartao-secao">
-          <h2>Equipe</h2>
+          <h2>{t('ambientes.equipe.titulo')}</h2>
+          {!adm && <p className="suave pequeno">{t('ambientes.equipe.gerenteExplica')}</p>}
           <table className="tabela">
-            <thead><tr><th>Foto</th><th>Nome</th><th>E-mail</th><th>Papel</th><th>Último acesso</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Foto</th><th>Nome</th><th>E-mail</th><th>{t('ambientes.equipe.cargo')}</th><th>Último acesso</th><th>Status</th><th /></tr></thead>
             <tbody>
               {users.map((u) => (
                 <tr key={u.id} className={u.active ? '' : 'inativo'}>
@@ -224,10 +261,9 @@ function EquipeGeral({ user, aoMudarUsuarios, aoMudarMinhaFoto }) {
                   <td>{u.name}</td>
                   <td>{u.email}</td>
                   <td>
-                    <select value={u.role} disabled={u.id === user.id}
-                      onChange={(e) => executar(() => api(`/users/${u.id}`, { method: 'PATCH', body: { role: e.target.value } }), 'Papel atualizado.')}>
-                      <option value="member">Equipe</option>
-                      <option value="admin">Administrador</option>
+                    <select value={u.cargo} disabled={u.id === user.id || !adm}
+                      onChange={(e) => executar(() => api(`/users/${u.id}`, { method: 'PATCH', body: { cargo: e.target.value } }), t('ambientes.equipe.cargoSalvo', { nome: u.name }))}>
+                      {['adm', 'gerente', 'funcionario'].map((c) => <option key={c} value={c}>{t(`ambientes.cargo.${c}`)}</option>)}
                     </select>
                   </td>
                   <td>{u.last_login_at ? tempoDesde(u.last_login_at) : 'nunca'}</td>
@@ -240,7 +276,7 @@ function EquipeGeral({ user, aoMudarUsuarios, aoMudarMinhaFoto }) {
                       <button className="btn btn-pequeno" onClick={() => redefinir(u)}>Senha</button>
                       {u.id !== user.id && (
                         <button className="btn btn-pequeno"
-                          onClick={() => executar(() => api(`/users/${u.id}`, { method: 'PATCH', body: { active: !u.active } }), u.active ? 'Usuário desativado.' : 'Usuário reativado.')}>
+                          onClick={() => (u.active ? pedirDesativar(u) : executar(() => api(`/users/${u.id}`, { method: 'PATCH', body: { active: true } }), 'Usuário reativado.'))}>
                           {u.active ? 'Desativar' : 'Reativar'}
                         </button>
                       )}
@@ -257,22 +293,19 @@ function EquipeGeral({ user, aoMudarUsuarios, aoMudarMinhaFoto }) {
             <input placeholder="Nome" value={novo.name} onChange={(e) => setNovo({ ...novo, name: e.target.value })} required />
             <input type="email" placeholder="E-mail" value={novo.email} onChange={(e) => setNovo({ ...novo, email: e.target.value })} required />
             <input type="text" placeholder="Senha inicial (mín. 8)" value={novo.senha} onChange={(e) => setNovo({ ...novo, senha: e.target.value })} minLength={8} required />
-            <select value={novo.role} onChange={(e) => setNovo({ ...novo, role: e.target.value })}>
-              <option value="member">Equipe</option>
-              <option value="admin">Administrador</option>
+            <select value={novo.cargo} onChange={(e) => setNovo({ ...novo, cargo: e.target.value })} disabled={!adm}>
+              {(adm ? ['funcionario', 'gerente', 'adm'] : ['funcionario']).map((c) => <option key={c} value={c}>{t(`ambientes.cargo.${c}`)}</option>)}
             </select>
             <button className="btn btn-ouro">Adicionar</button>
           </form>
+          <p className="suave pequeno">{t('ambientes.equipe.novoExplica')}</p>
         </section>
 
-        <ConfigModoLive />
-        <ConfigAparencia />
+        <Administracao user={user} aoMensagem={setMsg} aoErro={setErro} />
 
-        <WhatsAppNumeros aoMensagem={setMsg} aoErro={setErro} />
-        <InstagramConexao aoMensagem={setMsg} aoErro={setErro} />
-        <CalendlyStatus aoMensagem={setMsg} aoErro={setErro} />
+        {adm && <InstagramConexao aoMensagem={setMsg} aoErro={setErro} />}
 
-        <section className="cartao-secao">
+        {adm && <section className="cartao-secao">
           <h2>Yay! Forms</h2>
           <p className="suave">Cole esta URL em <b>Integrar → Webhooks → Add webhook</b> no formulário e escolha o formato <b>V2</b>.</p>
           <div className="copiar">
@@ -312,9 +345,32 @@ function EquipeGeral({ user, aoMudarUsuarios, aoMudarMinhaFoto }) {
               </tbody>
             </table>
           )}
-        </section>
+        </section>}
         </>}
       </div>
+      {desativar && (
+        <Modal titulo={t('ambientes.equipe.desativarTitulo', { nome: desativar.usuario.name })} onFechar={() => setDesativar(null)}>
+          <div className="perm-corpo">
+            <p>{t('ambientes.equipe.desativarExplica')}</p>
+            {desativar.leads > 0 && (
+              <label>{t('ambientes.admin.transferirLeads', { n: desativar.leads })}
+                <select value={desativar.destino} onChange={(e) => setDesativar({ ...desativar, destino: e.target.value })}>
+                  <option value="">{t('ambientes.admin.naoTransferir')}</option>
+                  {desativar.ambientes.map((a) => <option key={a.id} value={a.id}>{a.nome}</option>)}
+                </select>
+              </label>
+            )}
+            <div className="acoes-linha">
+              <button type="button" className="btn" onClick={() => setDesativar(null)}>{t('ambientes.cancelar')}</button>
+              <button type="button" className="btn btn-ouro" onClick={() => {
+                const { usuario, destino } = desativar;
+                setDesativar(null);
+                executar(() => api(`/users/${usuario.id}`, { method: 'PATCH', body: { active: false, transferir_leads_para: Number(destino) || null } }), 'Usuário desativado.');
+              }}>{t('ambientes.equipe.desativar')}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {permissoesDe && (
         <Permissoes usuario={permissoesDe} onFechar={() => setPermissoesDe(null)}
           onSalvo={(u) => { setMsg(t('equipe.permissoes.salvo', { nome: u.name })); carregar(); }} />

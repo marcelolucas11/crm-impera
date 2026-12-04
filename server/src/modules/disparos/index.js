@@ -7,7 +7,8 @@ import { enviarArquivoSeguro } from '../../arquivos.js';
 import { Router } from 'express';
 import { get, all } from '../../db.js';
 import { lerJson } from '../../events.js';
-import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
+import { exigirLogin, exigirConfigAmbiente, exigirPermissao } from '../auth/middleware.js';
+import { ehAdm } from '../auth/permissoes.js';
 import { idValido, ErroHttp } from '../../util.js';
 import { listarContatos, identificarTelefone } from './contatos.js';
 import { variaveisDoContato, VARIAVEIS_PADRAO, FUSO } from './texto.js';
@@ -23,7 +24,7 @@ import {
 
 function variaveisDoLead(leadId) {
   const l = leadId
-    ? get('SELECT l.name, l.phone, l.email, l.extra, s.name AS etapa FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [leadId])
+    ? get('SELECT l.name, l.phone, l.email, l.extra, s.name AS etapa FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ? AND amb_ok(l.ambiente_id)', [leadId])
     : null;
   if (!l) return null;
   return variaveisDoContato({ nome: l.name, phone: l.phone, email: l.email, etapa: l.etapa, extra: lerJson(l.extra, {}) });
@@ -43,7 +44,7 @@ export default {
     r.get('/contatos', (req, res) => {
       res.json({
         contatos: listarContatos(),
-        etapas: all('SELECT id, name AS nome, color AS cor, position FROM stages ORDER BY position, id'),
+        etapas: all('SELECT id, name AS nome, color AS cor, position FROM stages WHERE amb_ok(ambiente_id) ORDER BY position, id'),
         etiquetas: all('SELECT id, name AS nome, color AS cor FROM wa_labels ORDER BY name'),
       });
     });
@@ -57,7 +58,7 @@ export default {
     // Variáveis de um lead (para a prévia mostrar dados reais). Sem lead: o lead mais recente do Yay! Forms
     r.get('/variaveis', (req, res) => {
       let leadId = idValido(req.query.lead_id);
-      if (!leadId) leadId = get("SELECT id FROM leads WHERE source = 'yayforms' ORDER BY created_at DESC LIMIT 1")?.id || get('SELECT id FROM leads ORDER BY created_at DESC LIMIT 1')?.id;
+      if (!leadId) leadId = get("SELECT id FROM leads WHERE source = 'yayforms' AND amb_ok(ambiente_id) ORDER BY created_at DESC LIMIT 1")?.id || get('SELECT id FROM leads WHERE amb_ok(ambiente_id) ORDER BY created_at DESC LIMIT 1')?.id;
       res.json({ lead_id: leadId || null, variaveis: variaveisDoLead(leadId) || variaveisDoContato({ nome: 'Maria Souza', phone: '5511987654321', email: 'maria@exemplo.com', etapa: 'Novo lead' }), padroes: VARIAVEIS_PADRAO, fuso: FUSO });
     });
 
@@ -147,9 +148,9 @@ export default {
     // ------------------------------------------------------------ saudação automática do Yay! Forms
     r.get('/yayforms', (req, res) => {
       const c = campanhaYay();
-      res.json({ config: lerConfigYay(), campanha_id: c.id, pode_editar: req.user.role === 'admin' });
+      res.json({ config: lerConfigYay(), campanha_id: c.id, pode_editar: ehAdm(req.user) || Boolean(req.user.permissoesEfetivas?.configurar) });
     });
-    r.put('/yayforms', exigirAdmin, (req, res) => res.json({ config: salvarConfigYay(req.body || {}) }));
+    r.put('/yayforms', exigirConfigAmbiente, (req, res) => res.json({ config: salvarConfigYay(req.body || {}) }));
     r.get('/yayforms/payload', (req, res) => res.json(inspecionarUltimoPayload()));
 
     app.use('/api/disparos', r);
