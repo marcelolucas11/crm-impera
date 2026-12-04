@@ -1,4 +1,5 @@
 // Kanban de grupos: todo grupo aparece em "Novos grupos", colunas, mover com ordem, ocultar, tags e comentários.
+// Colunas, tags, posições e ocultos são de cada usuário (0.42.0); comentários são da equipe.
 import { prepararBanco, limparBanco, mensagem } from './ajuda.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,8 +14,8 @@ const G2 = '120363000000000002@g.us';
 const G3 = '120363000000000003@g.us';
 
 async function preparar() {
-  exec(`DELETE FROM wa_grupo_comentarios; DELETE FROM wa_grupo_card_tags; DELETE FROM wa_grupo_tags; DELETE FROM wa_grupo_cards;
-        DELETE FROM wa_grupo_colunas;`);
+  exec(`DELETE FROM wa_grupo_comentarios; DELETE FROM wa_gk_card_tags; DELETE FROM wa_gk_tags; DELETE FROM wa_gk_cards;
+        DELETE FROM wa_gk_colunas;`);
   await limparBanco();
   run("INSERT OR IGNORE INTO users (id, name, email, password_hash, role) VALUES (1, 'Marcelo', 'm@t.com', 'x', 'admin')");
   run("INSERT OR IGNORE INTO users (id, name, email, password_hash, role, permissoes) VALUES (2, 'Ana', 'a@t.com', 'x', 'member', '{}')");
@@ -33,7 +34,7 @@ async function preparar() {
 
 test('todo grupo aparece em "Novos grupos", o mais recente primeiro, com prévia e não lidas', async () => {
   await preparar();
-  const k = grupos.montarKanban();
+  const k = grupos.montarKanban(1);
   assert.deepEqual(k.colunas, []);
   assert.deepEqual(k.cards.map((c) => c.jid), [G2, G1, G3]);
   const g2 = k.cards[0];
@@ -47,37 +48,92 @@ test('todo grupo aparece em "Novos grupos", o mais recente primeiro, com prévia
 
 test('colunas: criar, mover grupos com ordem, excluir coluna devolve os grupos para "Novos grupos"', async () => {
   await preparar();
-  const ativos = grupos.criarColuna('Clientes ativos', '#4FBF73');
-  const pausados = grupos.criarColuna('Pausados', 'cor-invalida');
-  let k = grupos.montarKanban();
+  const ativos = grupos.criarColuna(1, 'Clientes ativos', '#4FBF73');
+  const pausados = grupos.criarColuna(1, 'Pausados', 'cor-invalida');
+  let k = grupos.montarKanban(1);
   assert.deepEqual(k.colunas.map((c) => [c.nome, c.cor]), [['Clientes ativos', '#4fbf73'], ['Pausados', '#d7b870']]);
 
-  grupos.moverGrupo(G1, ativos);
-  grupos.moverGrupo(G2, ativos);
-  grupos.moverGrupo(G3, ativos, G1); // antes do G1
-  k = grupos.montarKanban();
+  grupos.moverGrupo(1, G1, ativos);
+  grupos.moverGrupo(1, G2, ativos);
+  grupos.moverGrupo(1, G3, ativos, G1); // antes do G1
+  k = grupos.montarKanban(1);
   assert.deepEqual(k.cards.filter((c) => c.coluna_id === ativos).map((c) => c.jid), [G3, G1, G2]);
 
-  grupos.moverGrupo(G2, pausados);
-  grupos.moverGrupo(G2, null); // volta para Novos grupos
-  k = grupos.montarKanban();
+  grupos.moverGrupo(1, G2, pausados);
+  grupos.moverGrupo(1, G2, null); // volta para Novos grupos
+  k = grupos.montarKanban(1);
   assert.equal(k.cards.find((c) => c.jid === G2).coluna_id, null);
 
-  assert.throws(() => grupos.moverGrupo(G1, 9999), /Coluna não encontrada/);
-  assert.throws(() => grupos.criarColuna('  '), /Escreva o nome/);
+  assert.throws(() => grupos.moverGrupo(1, G1, 9999), /Coluna não encontrada/);
+  assert.throws(() => grupos.criarColuna(1, '  '), /Escreva o nome/);
 });
 
 test('tags: criar com cor, não repetir nome, pôr e tirar dos cartões; apagar a tag tira dos cartões', async () => {
   await preparar();
-  const vip = grupos.criarTag('VIP', '#e5634b', 1);
-  const novo = grupos.criarTag('Contrato novo', '#3987e5', 1);
-  assert.throws(() => grupos.criarTag('vip', '#000000'), /Já existe uma tag/);
-  grupos.definirTags(G1, [vip, novo, vip, 999]);
-  let card = grupos.montarKanban().cards.find((c) => c.jid === G1);
+  const vip = grupos.criarTag(1, 'VIP', '#e5634b');
+  const novo = grupos.criarTag(1, 'Contrato novo', '#3987e5');
+  assert.throws(() => grupos.criarTag(1, 'vip', '#000000'), /já tem uma tag/);
+  grupos.definirTags(1, G1, [vip, novo, vip, 999]);
+  let card = grupos.montarKanban(1).cards.find((c) => c.jid === G1);
   assert.deepEqual(card.tags.sort(), [vip, novo].sort());
-  run('DELETE FROM wa_grupo_tags WHERE id = ?', [vip]);
-  card = grupos.montarKanban().cards.find((c) => c.jid === G1);
+  grupos.apagarTag(1, vip);
+  card = grupos.montarKanban(1).cards.find((c) => c.jid === G1);
   assert.deepEqual(card.tags, [novo]);
+});
+
+test('cada usuário tem o seu setup: colunas, tags, posições e ocultos não aparecem para outra pessoa', async () => {
+  await preparar();
+  // Marcelo organiza do jeito dele
+  const ativos = grupos.criarColuna(1, 'Clientes ativos', '#4fbf73');
+  const vip = grupos.criarTag(1, 'VIP', '#e5634b');
+  grupos.moverGrupo(1, G1, ativos);
+  grupos.definirTags(1, G1, [vip]);
+  grupos.ocultarGrupo(1, G3, true);
+
+  // Ana vê tudo em "Novos grupos", sem colunas nem tags do Marcelo, e pode criar as dela (até com o mesmo nome)
+  let ana = grupos.montarKanban(2);
+  assert.deepEqual(ana.colunas, []);
+  assert.deepEqual(ana.tags, []);
+  assert.ok(ana.cards.every((c) => c.coluna_id === null && !c.oculto && !c.tags.length));
+  const onboarding = grupos.criarColuna(2, 'Onboarding', '#7fb2ff');
+  const vipAna = grupos.criarTag(2, 'VIP', '#3987e5');
+  grupos.moverGrupo(2, G2, onboarding);
+  grupos.definirTags(2, G2, [vipAna, vip]); // a tag do Marcelo é ignorada
+  ana = grupos.montarKanban(2);
+  assert.deepEqual(ana.colunas.map((c) => c.nome), ['Onboarding']);
+  assert.deepEqual(ana.cards.find((c) => c.jid === G2).tags, [vipAna]);
+
+  // A Ana não mexe no que é do Marcelo
+  assert.throws(() => grupos.moverGrupo(2, G1, ativos), /Coluna não encontrada/);
+  assert.throws(() => grupos.editarColuna(2, ativos, { nome: 'Meu' }), /Coluna não encontrada/);
+  assert.throws(() => grupos.excluirColuna(2, ativos), /Coluna não encontrada/);
+  assert.throws(() => grupos.editarTag(2, vip, { cor: '#000000' }), /Tag não encontrada/);
+  grupos.apagarTag(2, vip); // não é dela: nada acontece
+  grupos.ordenarColunas(2, [ativos]);
+
+  // O kanban do Marcelo continua igual
+  const marcelo = grupos.montarKanban(1);
+  assert.deepEqual(marcelo.colunas.map((c) => c.nome), ['Clientes ativos']);
+  assert.deepEqual(marcelo.tags.map((x) => [x.nome, x.cor]), [['VIP', '#e5634b']]);
+  assert.equal(marcelo.cards.find((c) => c.jid === G1).coluna_id, ativos);
+  assert.deepEqual(marcelo.cards.find((c) => c.jid === G1).tags, [vip]);
+  assert.equal(marcelo.cards.find((c) => c.jid === G2).coluna_id, null);
+  assert.equal(marcelo.cards.find((c) => c.jid === G3).oculto, true);
+  assert.throws(() => grupos.montarKanban(null), /login/);
+});
+
+test('não lidas por WhatsApp: num grupo com os dois números a mensagem não conta em dobro', async () => {
+  await preparar();
+  run("INSERT OR IGNORE INTO wa_instances (id, name) VALUES (1, 'MARCELO ZAP'), (2, 'RODRIGO')");
+  const quando = new Date().toISOString();
+  // Cliente escreve no G1: cada número guarda a sua cópia; o número 1 já respondeu (leu), o 2 não
+  run(`INSERT INTO wa_messages (instance_id, chat_jid, wa_id, from_me, type, body, timestamp, read_at) VALUES
+       (1, ?, 'DUP1', 0, 'texto', 'tem novidade?', ?, ?), (2, ?, 'DUP1', 0, 'texto', 'tem novidade?', ?, NULL)`, [G1, quando, quando, G1, quando]);
+  const card = grupos.montarKanban(1).cards.find((c) => c.jid === G1);
+  assert.equal(card.numeros[1].nao_lidas, 0);
+  assert.equal(card.numeros[2].nao_lidas, 1);
+  assert.equal(card.nao_lidas, 1); // a maior entre os números, nunca a soma das cópias
+  assert.equal(card.ultima_em, quando);
 });
 
 async function comServidor(fn) {
@@ -125,9 +181,14 @@ test('rotas: comentários que todos veem (só o autor ou admin edita), ocultar g
     assert.deepEqual(lista.map((c) => c.texto), ['Relatório toda segunda às 10h.', 'Combinado.']);
     assert.ok(lista[0].editado_em);
 
-    // Ocultar grupo que não é de cliente
+    // Ocultar grupo que não é de cliente (só no kanban de quem ocultou)
     assert.equal((await pedir(`/cards/${G3}`, 'PATCH', { oculto: true })).status, 200);
     assert.equal((await pedir('/')).dados.cards.find((c) => c.jid === G3).oculto, true);
+    // A coluna do Marcelo não existe para a Ana
+    assert.equal((await pedir(`/colunas/${col.dados.id}`, 'PATCH', { nome: 'Da Ana' })).status, 404);
+    assert.equal((await pedir(`/cards/${G1}/mover`, 'PUT', { coluna_id: col.dados.id })).status, 404);
+    comoUsuario(1);
+    assert.equal((await pedir('/')).dados.cards.find((c) => c.jid === G3).oculto, false);
 
     // Excluir a coluna: o grupo volta para Novos grupos com tudo (comentários e tags)
     assert.equal((await pedir(`/colunas/${col.dados.id}`, 'DELETE')).status, 200);

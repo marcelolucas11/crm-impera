@@ -308,8 +308,8 @@ button, a, .cartao, .chip { touch-action: manipulation; }
   .aba-contador { position: absolute; top: 1px; left: calc(50% + 6px); margin: 0; min-width: 17px; height: 17px; font-size: 10px; padding: 0 4px; }
 
   /* Conversa aberta no WhatsApp ou digitando: a barra de baixo sai do caminho */
-  .app:has(.whatsapp-tela .chat-topo) { padding-bottom: env(safe-area-inset-bottom, 0px); }
-  .app:has(.whatsapp-tela .chat-topo) .abas { display: none; }
+  .app:has(.whatsapp-tela .chat-topo), .app:has(.whatsapp-tela .gk-chat-topo) { padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .app:has(.whatsapp-tela .chat-topo) .abas, .app:has(.whatsapp-tela .gk-chat-topo) .abas { display: none; }
 
   /* Barra do kanban: busca + Reuniões + Novo lead; os filtros rolam para o lado numa faixa */
   .barra-ferramentas { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 8px; padding: 10px 10px 2px; }

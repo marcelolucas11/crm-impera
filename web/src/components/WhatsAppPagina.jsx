@@ -236,10 +236,8 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
     setUltimaAberta(c);
     if (estreita()) setPainel(null);
     setPularPara(mensagemId ? { id: mensagemId, t: Date.now() } : null);
-    // A lista atualiza a contagem de não lidas no próximo ciclo; zera já na tela
-    setConversas((cs) => cs.map((x) => (x.chave === c.chave ? { ...x, nao_lidas: 0, marcada_nao_lida: false } : x)));
-    setTimeout(aoMudarAlgo, 800);
-  }, [aoMudarAlgo]);
+    // Abrir não marca como lida (nem manda o visto): o "não lida" fica até alguém responder ou usar "Marcar como lida"
+  }, []);
 
   // Conversa aberta de outra tela (aviso de chamada, IA, kanban de grupos): abre no WhatsApp em que ela existe.
   // Se o número da tela tem a conversa, fica nele; senão vai para o número com a mensagem mais recente.
@@ -408,8 +406,12 @@ export default function WhatsAppPagina({ user, stages, users, horas, aoMudarAlgo
         <Suspense fallback={<div className="gk-carregando"><div className="carregando" /></div>}>
           <GruposKanban
             user={user}
+            numeros={numeros}
+            numeroFiltro={numeroFiltro}
+            porNumero={porNumero}
+            aoMudarNumero={(v) => { setNumeroFiltro(v); setAberta(null); setCarregou(false); }}
             onVoltar={() => setModoGrupos(false)}
-            onAbrirConversa={(c) => { setModoGrupos(false); abrirDeFora(c); }}
+            onAbrirConversa={(c) => { setModoGrupos(false); if (c.numero) abrir(c); else abrirDeFora(c); }}
           />
         </Suspense>
       </div>
