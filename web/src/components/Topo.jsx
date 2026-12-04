@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FotoUsuario } from './FotoUsuario.jsx';
 import logo from '../assets/logo-impera.png';
-import { Users, UserRound, LogOut, Radio, SquareKanban, MessageCircle, Camera, Send, Bot, ChartColumn, BellRing, Download, ScrollText, Building2 } from 'lucide-react';
+import { Users, UserRound, LogOut, Radio, SquareKanban, MessageCircle, Camera, Send, Bot, ChartColumn, BellRing, Download, ScrollText, Building2, Settings } from 'lucide-react';
 import { useInstalacao } from '../pwa.js';
 import { SeloModoLive } from './ModoLive.jsx';
 import { useModoLive, alternarModoLive } from '../modoLive.js';
@@ -44,6 +44,13 @@ export default function Topo({ user, ambiente, pagina, setPagina, resumo, sair }
     return 0;
   };
   const dicaContador = (id) => (id === 'kanban' ? t('topo.aguardando') : id === 'instagram' ? t('topo.instagramPendencias') : t('topo.naoLidas'));
+  // Abre uma seção da tela de configurações (Equipe e integrações)
+  const irEquipe = (secao) => {
+    setMenu(false);
+    window.__crmEquipeAba = secao;
+    setPagina('equipe');
+    window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: secao }));
+  };
 
   return (
     <header className="topo">
@@ -72,40 +79,47 @@ export default function Topo({ user, ambiente, pagina, setPagina, resumo, sair }
         ))}
       </nav>
 
-      <SeletorAmbiente ambiente={ambiente} />
-      <SeloModoLive />
-      <div className="usuario">
-        <button className={`avatar ${user.foto ? 'avatar-com-foto' : ''}`} onClick={() => setMenu(!menu)} title={user.name}>
-          <FotoUsuario usuario={user} tamanho={34} titulo="" />
+      {/* Lado direito: ambiente, Modo Live, configurações e conta, sempre juntos e alinhados */}
+      <div className="topo-acoes">
+        <SeletorAmbiente ambiente={ambiente} />
+        <SeloModoLive />
+        <button type="button" className={`botao-topo ${pagina === 'equipe' ? 'ativo' : ''}`} onClick={() => irEquipe('geral')}
+          title={t('topo.configuracoes')} aria-label={t('topo.configuracoes')} aria-current={pagina === 'equipe' ? 'page' : undefined}>
+          <Settings size={18} strokeWidth={1.9} />
         </button>
-        {menu && (
-          <div className="menu menu-conta" onMouseLeave={() => setMenu(false)}>
-            <div className="menu-nome">{user.name}<small>{user.email}</small>{user.cargo && <small>{t(`ambientes.cargo.${user.cargo}`)}</small>}</div>
-            {/* Foto e senha ficam na aba Equipe e integrações (seção "Minha conta"); quem não é admin vê só essa seção */}
-            <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'geral'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'geral' })); }}>
-              {user.role === 'admin' || pode(user, 'configurar') ? <><Users size={15} /> {t('topo.equipe')}</> : <><UserRound size={15} /> {t('topo.minhaConta')}</>}
-            </button>
-            {(user.role === 'admin' || user.cargo === 'gerente') && (
-              <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'admin'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'admin' })); }}>
-                <Building2 size={15} /> {t('ambientes.admin.titulo')}
+        <div className="usuario">
+          <button className={`avatar ${user.foto ? 'avatar-com-foto' : ''}`} onClick={() => setMenu(!menu)} title={user.name}>
+            <FotoUsuario usuario={user} tamanho={34} titulo="" />
+          </button>
+          {menu && (
+            <div className="menu menu-conta" onMouseLeave={() => setMenu(false)}>
+              <div className="menu-nome">{user.name}<small>{user.email}</small>{user.cargo && <small>{t(`ambientes.cargo.${user.cargo}`)}</small>}</div>
+              {/* Foto e senha ficam na aba Equipe e integrações (seção "Minha conta"); quem não é admin vê só essa seção */}
+              <button onClick={() => irEquipe('geral')}>
+                {user.role === 'admin' || pode(user, 'configurar') ? <><Users size={15} /> {t('topo.equipe')}</> : <><UserRound size={15} /> {t('topo.minhaConta')}</>}
               </button>
-            )}
-            <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'notificacoes'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'notificacoes' })); }}>
-              <BellRing size={15} /> {t('topo.notificacoes')}
-            </button>
-            {pode(user, 'logs') && (
-              <button onClick={() => { setMenu(false); window.__crmEquipeAba = 'logs'; setPagina('equipe'); window.dispatchEvent(new CustomEvent('crm-equipe-aba', { detail: 'logs' })); }}>
-                <ScrollText size={15} /> {t('topo.logs')}
+              {(user.role === 'admin' || user.cargo === 'gerente') && (
+                <button onClick={() => irEquipe('admin')}>
+                  <Building2 size={15} /> {t('ambientes.admin.titulo')}
+                </button>
+              )}
+              <button onClick={() => irEquipe('notificacoes')}>
+                <BellRing size={15} /> {t('topo.notificacoes')}
               </button>
-            )}
-            {instalacao.podeInstalar && !instalacao.instalado && (
-              <button onClick={() => { setMenu(false); instalacao.instalar(); }}><Download size={15} /> {t('topo.instalarApp')}</button>
-            )}
-            <button onClick={() => { alternarModoLive(); setMenu(false); }}><Radio size={15} /> {live ? t('live.desligar') : t('live.ligar')}</button>
-            <button onClick={sair}><LogOut size={15} /> {t('topo.sair')}</button>
-            <SeletorIdioma />
-          </div>
-        )}
+              {pode(user, 'logs') && (
+                <button onClick={() => irEquipe('logs')}>
+                  <ScrollText size={15} /> {t('topo.logs')}
+                </button>
+              )}
+              {instalacao.podeInstalar && !instalacao.instalado && (
+                <button onClick={() => { setMenu(false); instalacao.instalar(); }}><Download size={15} /> {t('topo.instalarApp')}</button>
+              )}
+              <button onClick={() => { alternarModoLive(); setMenu(false); }}><Radio size={15} /> {live ? t('live.desligar') : t('live.ligar')}</button>
+              <button className="menu-sair" onClick={sair}><LogOut size={15} /> {t('topo.sair')}</button>
+              <SeletorIdioma />
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

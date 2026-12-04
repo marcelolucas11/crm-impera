@@ -14,6 +14,7 @@ import './liquid-glass.css';
 import './followup.css'; // ficha do lead (marcadores e follow-up) e a tela IA → Follow-up e lembretes
 import './modo-live.css';
 import './celular.css'; // app no celular/tablet (PWA), lista de reuniões e notificações
+import './refino.css'; // v2.0: tamanhos únicos de botões/abas/campos, cabeçalhos iguais, barra do kanban em 2 linhas, nada cortado
 import './modoLive.js'; // liga o Modo Live antes do 1º desenho, se ficou ligado
 import App from './App.jsx';
 import { IdiomaProvider } from './i18n/index.jsx';

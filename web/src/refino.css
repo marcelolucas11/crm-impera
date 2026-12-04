@@ -1,0 +1,437 @@
+/* ============================================================
+   Impera CRM — camada visual v2.0 · REFINO (organização, leitura e consistência)
+   Carregada por último. Só aparência e posição: nenhuma regra muda dados ou o que os botões fazem.
+
+   O que esta camada resolve:
+   - um só tamanho de botão, chip, aba e campo em todas as telas (antes cada tela tinha o seu);
+   - títulos das páginas iguais em todas as telas (título à esquerda, abas da página à direita);
+   - barra do kanban em duas linhas claras (buscar/filtrar + ações · situação dos leads + ordem);
+   - nada cortado ou sobreposto (ficha do lead, lista de conversas, barra de baixo do celular);
+   - mais contraste nos textos pequenos e cartões com um véu escuro leve (o logo 3D continua aparecendo);
+   - sombras mais simples em botões, chips e cartões: o mesmo vidro com menos trabalho para o computador.
+
+   As telas carregadas sob demanda (IA, Disparos, Estatísticas, Instagram) trazem o próprio CSS depois deste
+   arquivo; por isso as regras delas aqui começam com ".app" (ganham sem precisar de !important).
+   ============================================================ */
+
+:root {
+  /* Texto: o secundário ficou um pouco mais claro (contraste ≥ 7:1 sobre o fundo) */
+  --texto: #f3f4f8;
+  --texto-2: #d9dce6;
+  --suave: #a9aebf;
+
+  /* Medidas únicas de controles */
+  --r-ctrl: 10px;     /* botões, chips, campos, abas */
+  --r-cartao: 14px;   /* cartões do kanban, itens */
+  --r-painel: 16px;   /* colunas, seções, painéis */
+  --h-ctrl: 36px;
+  --h-ctrl-p: 30px;
+
+  /* Vidro dos controles: borda de luz fina + sombra curta (antes eram 5 a 7 camadas de sombra por botão) */
+  --ctrl-borda: inset 0 0 0 1px rgba(255, 255, 255, .11), inset 0 1px 0 rgba(255, 255, 255, .13);
+  --ctrl-sombra: 0 2px 6px -2px rgba(0, 0, 0, .55);
+  --ctrl-fundo: linear-gradient(180deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, .035));
+  --ctrl-fundo-hover: linear-gradient(180deg, rgba(255, 255, 255, .13), rgba(255, 255, 255, .055));
+  --ouro-tinta: linear-gradient(180deg, rgba(240, 206, 125, .26), rgba(224, 190, 108, .11));
+  --ouro-anel: inset 0 0 0 1px rgba(232, 198, 118, .55), inset 0 1px 0 rgba(255, 240, 200, .2);
+  --foco: 0 0 0 3px rgba(240, 206, 125, .5);
+
+  /* Cartões do kanban: vidro com véu escuro leve (lê bem por cima do logo 3D) */
+  --cartao-vidro: linear-gradient(160deg, rgba(255, 255, 255, .085) 0%, rgba(255, 255, 255, .025) 55%, rgba(255, 255, 255, .03) 100%);
+  --cartao-veu: rgba(10, 12, 20, .46);
+  --cartao-sombra: inset 1px 1px 0 -.5px rgba(255, 255, 255, .42), inset 0 0 0 1px rgba(255, 255, 255, .085), 0 8px 18px -10px rgba(0, 0, 0, .7);
+}
+
+/* ============================================================
+   Tipografia base
+   ============================================================ */
+body { font-size: 14px; }
+.suave { color: var(--suave); }
+.pequeno { font-size: 12.5px; }
+/* Sombra no texto só onde há o logo 3D ou luz atrás (antes valia em telas inteiras e deixava a letra "borrada") */
+.topo, .indicador, .cartao-secao, .barra-ferramentas, .whatsapp-tela { text-shadow: none; }
+.coluna-topo h3 { text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+
+/* ============================================================
+   Botões — um tamanho só, sem "inchar" no hover (o zoom deixava o texto tremido)
+   ============================================================ */
+.btn {
+  min-height: var(--h-ctrl); padding: 7px 16px; gap: 8px; border-radius: var(--r-ctrl);
+  font-size: 13.5px; font-weight: 600; line-height: 1.2; letter-spacing: .003em;
+  background: var(--ctrl-fundo); box-shadow: var(--ctrl-borda), var(--ctrl-sombra);
+  transition: transform .2s var(--lg-suave), box-shadow .2s ease, background .2s ease, color .15s ease;
+}
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px); background: var(--ctrl-fundo-hover);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18), inset 0 1px 0 rgba(255, 255, 255, .16), 0 6px 14px -6px rgba(0, 0, 0, .65);
+}
+.btn:active:not(:disabled) { transform: translateY(0) scale(.98); box-shadow: var(--ctrl-borda), inset 0 2px 6px rgba(0, 0, 0, .4); }
+.btn:focus-visible, .chip:focus-visible, .aba:focus-visible, .botao-topo:focus-visible, .seletor-ordem button:focus-visible {
+  outline: none; box-shadow: var(--ctrl-borda), var(--foco);
+}
+.btn-pequeno { min-height: var(--h-ctrl-p); padding: 5px 12px; font-size: 12.5px; border-radius: 9px; gap: 6px; }
+.btn svg { flex-shrink: 0; }
+
+/* Coloridos: mesma forma, cor sólida com brilho no topo (sem o halo grande embaixo) */
+.btn-ouro {
+  color: #1d1606; text-shadow: none;
+  background: linear-gradient(180deg, #f6dd9c 0%, #e4c071 55%, #c9a052 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), inset 0 0 0 1px rgba(255, 236, 180, .55), 0 4px 14px -4px rgba(224, 190, 108, .5);
+}
+.btn-ouro:hover:not(:disabled) {
+  background: linear-gradient(180deg, #fae6b0 0%, #ebc97e 55%, #d0a85a 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), inset 0 0 0 1px rgba(255, 240, 195, .7), 0 8px 20px -6px rgba(224, 190, 108, .6);
+}
+.btn-verde, .btn-whats {
+  color: #04170c; text-shadow: none;
+  background: linear-gradient(180deg, #7ae8ae 0%, #3ccb7f 55%, #26a463 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 0 0 1px rgba(170, 255, 210, .45), 0 4px 14px -4px rgba(52, 209, 123, .45);
+}
+.btn-whats { color: #fff; background: linear-gradient(180deg, #34b56c 0%, #1f8a4c 100%); }
+.btn-aviso {
+  color: #1f1303; text-shadow: none;
+  background: linear-gradient(180deg, #ffd690 0%, #f4ad48 55%, #d68b26 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 0 0 1px rgba(255, 225, 170, .5), 0 4px 14px -4px rgba(242, 165, 58, .45);
+}
+.btn-perigo-cheio {
+  color: #fff; text-shadow: none;
+  background: linear-gradient(180deg, #ff8a78 0%, #e5523e 55%, #c23e2c 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 0 0 1px rgba(255, 180, 170, .45), 0 4px 14px -4px rgba(229, 80, 61, .45);
+}
+/* "Leves": vidro com contorno colorido (mesma forma dos outros botões) */
+.btn-verde-leve, .btn-aviso-leve, .btn-perigo, .btn-perigo-leve, .btn-noshow-leve { background: var(--ctrl-fundo); }
+.btn-verde-leve { color: #8af2ba; box-shadow: inset 0 0 0 1px rgba(52, 209, 123, .42), inset 0 1px 0 rgba(255, 255, 255, .1), var(--ctrl-sombra); }
+.btn-aviso-leve { color: #ffcf8a; box-shadow: inset 0 0 0 1px rgba(242, 165, 58, .45), inset 0 1px 0 rgba(255, 255, 255, .1), var(--ctrl-sombra); }
+.btn-noshow-leve, .btn-perigo, .btn-perigo-leve { color: #ffaa9e; box-shadow: inset 0 0 0 1px rgba(255, 90, 71, .42), inset 0 1px 0 rgba(255, 255, 255, .1), var(--ctrl-sombra); }
+.btn-perigo { margin-top: 0; }
+.btn:disabled { opacity: .45; filter: none; cursor: not-allowed; }
+
+/* ============================================================
+   Chips (filtros rápidos) — cantos de "quadrado suave", altura única
+   ============================================================ */
+.chip {
+  min-height: 32px; padding: 5px 12px; gap: 6px; border-radius: var(--r-ctrl);
+  font-size: 12.5px; font-weight: 550; line-height: 1.2; color: var(--texto-2); white-space: nowrap;
+  background: var(--ctrl-fundo); box-shadow: var(--ctrl-borda), var(--ctrl-sombra);
+  transition: transform .2s var(--lg-suave), background .2s ease, color .15s ease, box-shadow .2s ease;
+}
+.chip:hover { transform: translateY(-1px); color: #fff; background: var(--ctrl-fundo-hover); }
+.chip:active { transform: scale(.97); }
+.chip.ativo, .chip.ativo:hover { color: #ffeec4; background: var(--ouro-tinta); box-shadow: var(--ouro-anel), 0 0 14px -6px rgba(224, 190, 108, .55); }
+.chip-pequeno { min-height: 28px; padding: 4px 10px; font-size: 12px; border-radius: 9px; }
+/* Chips de situação coloridos (ligados) */
+.chip-verde.ativo { color: #b6f7d2; background: linear-gradient(180deg, rgba(52, 209, 123, .3), rgba(52, 209, 123, .1)); box-shadow: inset 0 0 0 1px rgba(52, 209, 123, .55), 0 0 14px -6px rgba(52, 209, 123, .5); }
+.chip-azul.ativo { color: #c2deff; background: linear-gradient(180deg, rgba(61, 155, 255, .3), rgba(61, 155, 255, .1)); box-shadow: inset 0 0 0 1px rgba(61, 155, 255, .55), 0 0 14px -6px rgba(61, 155, 255, .5); }
+.chip-ambar.ativo, .chip-aviso.ativo { color: #ffdcab; background: linear-gradient(180deg, rgba(242, 165, 58, .3), rgba(242, 165, 58, .1)); box-shadow: inset 0 0 0 1px rgba(242, 165, 58, .55), 0 0 14px -6px rgba(242, 165, 58, .5); }
+.chip-vermelho.ativo, .chip-alerta.ativo, .chip-notif.ativo { color: #ffc0b6; background: linear-gradient(180deg, rgba(255, 90, 71, .3), rgba(255, 90, 71, .1)); box-shadow: inset 0 0 0 1px rgba(255, 90, 71, .55), 0 0 14px -6px rgba(255, 90, 71, .5); }
+.chip-ia.ativo { color: #dcc8ff; background: linear-gradient(180deg, rgba(168, 128, 255, .3), rgba(168, 128, 255, .1)); box-shadow: inset 0 0 0 1px rgba(168, 128, 255, .55), 0 0 14px -6px rgba(168, 128, 255, .5); }
+.chip-aguardando-lead.ativo { color: #bfe4ff; background: linear-gradient(180deg, rgba(90, 180, 255, .3), rgba(90, 180, 255, .1)); box-shadow: inset 0 0 0 1px rgba(90, 180, 255, .55), 0 0 14px -6px rgba(90, 180, 255, .5); }
+.chip-vermelho, .chip-alerta { color: #ffb0a5; }
+.chip-notif { color: #ffbdb2; }
+.chip-n { font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
+.chip.ativo .chip-n { color: inherit; }
+
+/* Seletor de ordem (segmentado) */
+.seletor-ordem { min-height: 32px; padding: 3px; border-radius: var(--r-ctrl); gap: 2px; }
+.seletor-ordem button { min-height: 26px; padding: 3px 11px; border-radius: 8px; font-size: 12.5px; }
+.seletor-ordem button.ativo { color: #ffeec4; background: var(--ouro-tinta); box-shadow: var(--ouro-anel); }
+
+/* ============================================================
+   Campos
+   ============================================================ */
+input, select, textarea { border-radius: var(--r-ctrl); }
+input::placeholder, textarea::placeholder { color: rgba(196, 201, 220, .55); }
+/* Busca do kanban: lupa dentro do campo e texto de ajuda com "…" em vez de cortado */
+.busca {
+  text-overflow: ellipsis; padding-left: 36px !important; border-radius: var(--r-ctrl);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a9aebf' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cpath d='m21 21-4.3-4.3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: 12px 50%; background-size: 16px 16px;
+}
+label { font-size: 12.5px; color: var(--suave); }
+
+/* ============================================================
+   Barra do topo — marca · abas (com ícone) · ambiente, Modo Live, configurações e conta
+   ============================================================ */
+.topo { flex-wrap: nowrap; gap: 14px; padding: 8px 10px 8px 16px; }
+.marca-topo { flex: none; }
+.abas { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; border-radius: 12px; }
+.abas::-webkit-scrollbar { display: none; }
+.aba { flex: none; min-height: 34px; padding: 6px 14px; gap: 7px; border-radius: 9px; font-size: 13.5px; font-weight: 550; color: #c7cbd8; white-space: nowrap; }
+.aba.ativa { color: #fff3d2; background: var(--ouro-tinta); box-shadow: var(--ouro-anel), 0 4px 12px -4px rgba(0, 0, 0, .55); }
+.aba-contador { min-width: 18px; height: 18px; border-radius: 6px; font-size: 11px; font-weight: 700; box-shadow: none; }
+.aba-contador.aviso { box-shadow: none; }
+@media (min-width: 1101px) {
+  .aba-icone { display: inline-flex; opacity: .85; }
+  .aba-icone svg { width: 16px; height: 16px; }
+  .aba.ativa .aba-icone { opacity: 1; color: var(--ouro); }
+}
+.topo-acoes { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
+.topo-acoes .seletor-ambiente { margin: 0; }
+.topo-acoes .usuario { margin-left: 0; }
+.botao-topo {
+  width: 36px; height: 36px; flex: none; display: inline-grid; place-items: center; padding: 0; border: 0; cursor: pointer;
+  border-radius: var(--r-ctrl); color: #c7cbd8; background: rgba(255, 255, 255, .05); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
+  transition: background .2s ease, color .15s ease, box-shadow .2s ease;
+}
+.botao-topo:hover { color: #fff; background: rgba(255, 255, 255, .1); }
+.botao-topo.ativo { color: #fff3d2; background: var(--ouro-tinta); box-shadow: var(--ouro-anel); }
+.avatar { width: 36px; height: 36px; }
+/* Menu da conta: "Sair" separado do resto */
+.menu-conta { min-width: 250px; }
+.menu-conta .menu-sair { margin-top: 4px; border-top: 1px solid rgba(255, 255, 255, .07); border-radius: 0 0 10px 10px; padding-top: 11px; }
+.menu-conta .menu-sair:hover { color: #ffaa9e; }
+.menu-conta .menu-sair:hover svg { color: #ffaa9e; }
+
+/* ============================================================
+   Cabeçalho das páginas: título à esquerda, abas da página à direita (igual em todas)
+   ============================================================ */
+.app .cabecalho-pagina { display: flex; align-items: center; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap; flex-shrink: 0; }
+.app .pagina .cabecalho-pagina h1, .app .cabecalho-pagina h1, .app .ig-titulo {
+  margin: 0; font-family: var(--lg-fonte); font-size: 22px; font-weight: 650; letter-spacing: -.012em; line-height: 1.2;
+  color: #fff; text-transform: none; text-shadow: none;
+}
+/* Abas internas das páginas (IA, Disparos, Instagram, Configurações, Estatísticas): um só controle segmentado */
+.app :is(.dp-subabas, .segmentado, .abas-pagina, .ia-abas) {
+  display: inline-flex; flex-wrap: nowrap; gap: 2px; padding: 3px; margin: 0; width: auto; max-width: 100%;
+  overflow-x: auto; scrollbar-width: none; border: 0; border-radius: 12px;
+  background: rgba(0, 0, 0, .3); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(255, 255, 255, .075);
+}
+.app :is(.dp-subabas, .segmentado, .abas-pagina, .ia-abas)::-webkit-scrollbar { display: none; }
+.app :is(.dp-subabas .dp-subaba, .segmentado button, .abas-pagina button, .ia-abas button) {
+  flex: none; display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 5px 14px; border: 0; border-radius: 9px;
+  background: none; color: #c7cbd8; font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer; box-shadow: none;
+  transition: background .2s ease, color .15s ease;
+}
+.app :is(.dp-subabas .dp-subaba, .segmentado button, .abas-pagina button, .ia-abas button):hover { color: #fff; background: rgba(255, 255, 255, .06); }
+.app :is(.dp-subabas .dp-subaba.ativa, .segmentado button.ativo, .abas-pagina button.ativa, .ia-abas button.ativo) {
+  color: #fff3d2; font-weight: 600; background: var(--ouro-tinta); box-shadow: var(--ouro-anel), 0 3px 10px -4px rgba(0, 0, 0, .5);
+}
+.app .segmentado-pequeno button { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+.app .seletor-periodo { gap: 6px; }
+/* Configurações (Equipe e integrações): mesmo cabeçalho, alinhado com o conteúdo */
+.app .cabecalho-equipe { max-width: 1100px; width: 100%; margin: 0 auto; padding: 20px 20px 2px; flex: none; }
+.app .cabecalho-equipe + .pagina, .app .cabecalho-equipe ~ .pagina { padding-top: 16px; }
+/* Instagram: título, perfis e abas na mesma ordem das outras telas */
+.app .ig-subtopo { padding: 16px 20px 4px; gap: 12px; }
+.app .ig-subtopo .ig-titulo { order: 0; }
+.app .ig-subtopo .espaco { order: 1; }
+.app .ig-subtopo .ig-perfis-mini { order: 2; }
+.app .ig-subtopo .segmentado { order: 3; }
+
+/* Seções (cartões de configuração) e indicadores */
+.cartao-secao { padding: 20px 22px; gap: 14px; border-radius: var(--r-painel); }
+.cartao-secao h2 { font-size: 17px; font-weight: 650; color: #fff; }
+.cartao-secao h3 { font-size: 14px; font-weight: 600; color: var(--texto-2); }
+.titulo-secao { font-size: 11.5px; font-weight: 650; letter-spacing: .1em; color: var(--ouro); margin: 6px 0 10px; }
+.indicador { padding: 15px 17px; border-radius: var(--r-cartao); }
+.indicador-rotulo { font-size: 12.5px; color: var(--texto-2); font-weight: 500; }
+.indicador-detalhe { font-size: 12px; color: var(--suave); }
+
+/* ============================================================
+   Kanban — barra de ferramentas em duas linhas claras
+   ============================================================ */
+@media (min-width: 1101px) {
+  /* 1ª linha: busca + Reuniões · filtros · ações (à direita). 2ª linha: situação dos leads · ordem (à direita) */
+  .barra-ferramentas { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 14px 24px 2px; }
+  .barra-ferramentas::after { content: ''; order: 4; flex-basis: 100%; height: 0; }
+  .barra-principal { order: 1; display: flex; align-items: center; gap: 8px; min-width: 0; flex: none; }
+  .barra-chips { display: contents; }
+  .barra-grupo { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .grupo-filtros { order: 2; flex: 1 1 auto; }
+  .grupo-acoes { order: 3; flex: none; justify-content: flex-end; }
+  .grupo-status { order: 5; flex: 1 1 0; flex-wrap: wrap; gap: 6px; }
+  .grupo-ordem { order: 6; flex: none; align-self: flex-start; }
+  .grupo-status .chip { flex: none; min-height: 30px; padding: 4px 10px; gap: 5px; font-size: 12px; }
+  .grupo-ordem .seletor-ordem button { padding: 3px 9px; font-size: 12px; }
+  .grupo-ordem .seletor-ordem-icone { margin: 0 2px 0 6px; }
+  .barra-principal .busca { width: clamp(200px, 21vw, 340px); flex: none; }
+}
+/* Computador menor: as ações da direita ficam só com o ícone (o nome aparece ao parar o mouse) */
+@media (min-width: 1101px) and (max-width: 1379px) {
+  .grupo-acoes .rotulo-acao { display: none; }
+  .grupo-acoes .chip { width: 34px; padding: 0; justify-content: center; }
+}
+.botao-novo-lead { padding-left: 14px; padding-right: 16px; }
+/* Tablet e celular: os grupos somem e tudo vira uma faixa só que rola para o lado, nesta ordem */
+@media (max-width: 1100px) {
+  .barra-chips > .barra-grupo { display: contents; }
+  .barra-chips .barra-grupo > * { flex: 0 0 auto; }
+  .grupo-filtros > * { order: 1; }
+  .grupo-status > * { order: 2; }
+  .grupo-ordem > * { order: 3; }
+  .grupo-acoes > * { order: 4; }
+}
+.faixa-filtros { margin: 8px 24px 0; padding: 8px 14px; border-radius: var(--r-ctrl); font-size: 12.5px; }
+.painel-filtros, .painel-campos { margin: 10px 24px 0; border-radius: var(--r-painel); }
+
+/* ============================================================
+   Kanban — colunas e cartões
+   ============================================================ */
+.kanban { gap: 14px; padding: 16px 24px 20px; }
+.coluna { flex-basis: 296px; border-radius: var(--r-painel); }
+.coluna-topo { padding: 14px 16px 10px; gap: 9px; }
+.coluna-topo h3 { font-size: 12px; font-weight: 650; letter-spacing: .08em; color: #eef0f6; }
+.contagem { font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 7px; }
+.coluna-cartoes { padding: 8px 10px 14px; gap: 14px; }
+
+.cartao {
+  border-radius: var(--r-cartao); padding: 13px 14px 12px; gap: 5px;
+  background: var(--cartao-vidro), var(--cartao-veu);
+  box-shadow: var(--cartao-sombra);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, .45);
+}
+.cartao:hover {
+  transform: perspective(900px) translateY(-3px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  box-shadow: inset 1px 1px 0 -.5px rgba(255, 255, 255, .5), inset 0 0 0 1px rgba(232, 198, 118, .38), 0 16px 30px -14px rgba(0, 0, 0, .8);
+}
+.cartao.atrasado { background: linear-gradient(135deg, rgba(255, 90, 71, .2), rgba(255, 90, 71, .03) 60%), var(--cartao-vidro), var(--cartao-veu); }
+.cartao.aguardando { background: linear-gradient(135deg, rgba(242, 165, 58, .2), rgba(242, 165, 58, .03) 60%), var(--cartao-vidro), var(--cartao-veu); }
+.cartao.fechando { background: linear-gradient(135deg, rgba(52, 209, 123, .2), rgba(52, 209, 123, .04) 60%), var(--cartao-vidro), var(--cartao-veu); box-shadow: var(--cartao-sombra), inset 0 0 0 1px rgba(52, 209, 123, .32); }
+.cartao.com-notif { box-shadow: var(--cartao-sombra), inset 0 0 0 1px rgba(255, 110, 90, .5); }
+.cartao.selecionado { box-shadow: var(--cartao-sombra), inset 0 0 0 1.5px rgba(232, 198, 118, .85), 0 0 24px -6px rgba(224, 190, 108, .45); }
+.cartao::before { top: 16px; bottom: 16px; width: 3px; }
+/* Hierarquia: nome forte, o resto em peso normal (antes tudo era negrito e competia com o nome) */
+.cartao-titulo { font-size: 14.5px; font-weight: 650; color: #fff; }
+.cartao-linha { font-size: 13px; font-weight: 500; color: #e4e6ee; }
+.cartao-respostas { font-size: 12.5px; font-weight: 500; color: #d3d6e1; }
+.cartao-timers, .cartao-rodape { font-weight: 600; }
+.cartao .suave, .cartao .pequeno { font-weight: 500; color: #c3c7d4; }
+.cartao-data { font-size: 11.5px; font-weight: 500; color: #b7bccb; }
+.cartao-status { gap: 5px; margin-bottom: 5px; }
+.selo { font-size: 10.5px; padding: 2px 8px 2px 6px; border-radius: 7px; gap: 5px; }
+.tag { font-size: 11px; padding: 2px 7px; border-radius: 6px; }
+.cartao .selo, .cartao .tag { font-weight: 650; }
+/* Selos que saem pela borda de cima do cartão (reunião / mensagem sem resposta): com um contorno que
+   "recorta" o cartão de baixo, para não parecer sobreposto */
+.cartao-notif, .cartao-agenda { top: -10px; border-radius: 9px; box-shadow: 0 0 0 2.5px #0b0d14, 0 4px 12px -2px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .45); }
+.cartao-agenda.passada { box-shadow: 0 0 0 2.5px #0b0d14, 0 4px 10px -2px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .35); }
+.cartao-caixa { box-shadow: 0 0 0 2.5px #0b0d14; }
+.vazio { padding: 22px 10px; font-size: 12.5px; }
+
+/* ============================================================
+   Painel lateral (ficha do lead) e janelas
+   ============================================================ */
+.painel-topo, .modal-topo { padding: 16px 20px; }
+.painel-topo h2, .modal-topo h2 { font-size: 17px; font-weight: 650; }
+.painel-corpo { padding: 14px 20px 30px; gap: 12px; }
+.painel-corpo h4 { font-size: 11.5px; font-weight: 650; letter-spacing: .1em; margin-top: 14px; color: var(--ouro); }
+.fechar { width: 34px; height: 34px; font-size: 22px; flex: none; }
+.ficha { container-type: inline-size; }
+/* Marcadores: três botões iguais, ícone ao lado do nome; nome inteiro em até duas linhas, sem "Aguardan…" */
+.ficha-marcadores { gap: 8px; }
+.btn.btn-marcador { min-height: 42px; padding: 6px 10px; gap: 7px; font-size: 12px; font-weight: 600; line-height: 1.2; border-radius: var(--r-ctrl); }
+.btn.btn-marcador span { display: block; -webkit-line-clamp: unset; overflow: visible; white-space: normal; overflow-wrap: normal; word-break: normal; }
+.ficha-followup { gap: 8px; }
+.ficha-followup .btn { min-height: 34px; font-size: 12.5px; }
+/* Ficha estreita (aba WhatsApp, celular): ícone em cima e nome embaixo */
+@container (max-width: 460px) {
+  .btn.btn-marcador { flex-direction: column; gap: 4px; min-height: 50px; padding: 7px 6px; font-size: 11.5px; }
+  .ficha-followup .btn { font-size: 12px; padding: 6px 8px; white-space: normal; }
+}
+.marcador-info { font-size: 12.5px; padding: 7px 10px; border-radius: 9px; }
+
+/* Caixa de mensagem dentro da ficha: texto de ajuda numa linha só, com "…" */
+.barra-digitacao textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seletor-numero { border-radius: var(--r-ctrl); padding: 0 26px 0 10px; }
+@container (max-width: 460px) {
+  /* O número que envia vai para uma linha própria em cima; o campo de texto fica com a largura toda */
+  .barra-digitacao { flex-wrap: wrap; }
+  .barra-digitacao .seletor-numero { order: -1; flex: 1 0 100%; max-width: none; height: 34px; }
+}
+
+/* ============================================================
+   WhatsApp — cabeçalho da lista em duas linhas (nada some pela borda)
+   ============================================================ */
+.lista-cabecalho { flex-wrap: wrap; row-gap: 6px; padding: 12px 10px 4px 16px; min-height: 0; }
+.lista-cabecalho > .lista-titulo { order: 0; font-size: 19px; }
+.lista-cabecalho > .espaco { order: 0; }
+.lista-cabecalho > .botao-icone, .lista-cabecalho > .posicao-relativa { order: 1; }
+.lista-cabecalho::after { content: ''; order: 2; flex-basis: 100%; height: 0; }
+.lista-cabecalho > .botao-grupos-kanban { order: 3; }
+.lista-cabecalho > .chip-whatsapp, .lista-cabecalho > .chip-menu { order: 4; margin-left: auto; }
+.lista-cabecalho .botao-icone { width: 36px; height: 36px; flex-basis: 36px; border-radius: var(--r-ctrl); }
+.lista-cabecalho .botao-icone:hover { transform: none; }
+.lista-cabecalho .chip-whatsapp { max-width: 220px; }
+/* Filtros da lista: rolam para o lado com um degradê avisando que tem mais */
+.filtros-conversas {
+  gap: 6px; padding: 2px 22px 4px 1px;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 26px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 26px), transparent);
+}
+.filtros-conversas .chip { border-radius: 9px; flex: none; }
+.item-conversa:hover { transform: none; }
+.campo-busca { border-radius: var(--r-ctrl); min-height: 38px; }
+/* Cartão de contato dentro da conversa: nome e telefone um embaixo do outro */
+.cartao-contato > span:not(.foto-perfil) { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.cartao-contato b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cartao-contato-link { flex: none; padding-left: 8px; }
+
+/* WhatsApp no tema claro: botões, chips e selos com contraste de tela clara (antes o texto claro sumia no branco) */
+.wa-tela[data-tema='claro'] .btn:not(:is(.btn-ouro, .btn-verde, .btn-whats, .btn-aviso, .btn-perigo-cheio, .ligado)) {
+  background: #fff; box-shadow: inset 0 0 0 1px rgba(17, 27, 33, .15), 0 1px 2px rgba(11, 20, 26, .08);
+}
+.wa-tela[data-tema='claro'] .btn-aviso-leve:not(.ligado) { color: #9a5b00; box-shadow: inset 0 0 0 1px rgba(196, 125, 28, .5); }
+.wa-tela[data-tema='claro'] .btn-verde-leve:not(.ligado) { color: #13784a; box-shadow: inset 0 0 0 1px rgba(32, 138, 79, .45); }
+.wa-tela[data-tema='claro'] :is(.btn-noshow-leve, .btn-perigo, .btn-perigo-leve):not(.ligado) { color: #b3261e; box-shadow: inset 0 0 0 1px rgba(200, 60, 45, .45); }
+.wa-tela[data-tema='claro'] .chip:not(.chip-menu) { background: #fff; box-shadow: inset 0 0 0 1px #d1d7db; text-shadow: none; }
+.wa-tela[data-tema='claro'] .chip.ativo:not(.chip-menu) { color: #7a5c14; background: #fbf5e6; box-shadow: inset 0 0 0 1px #c9a85a; }
+.wa-tela[data-tema='claro'] .tag { background: rgba(17, 27, 33, .05); box-shadow: inset 0 0 0 1px rgba(17, 27, 33, .12); text-shadow: none; }
+.wa-tela[data-tema='claro'] .tag:not([class*='tag-']) { color: #3b4a54; }
+
+/* ============================================================
+   Configurações (Minha conta etc.)
+   ============================================================ */
+.minha-conta { gap: 12px 14px; }
+.minha-conta .acoes-linha { flex-wrap: wrap; }
+.numero { border-radius: 12px; }
+.tabela th { font-size: 12px; font-weight: 600; color: var(--suave); }
+
+/* ============================================================
+   Tablet
+   ============================================================ */
+@media (min-width: 721px) and (max-width: 1100px) {
+  .barra-ferramentas { padding: 12px 16px 2px; }
+  /* "Novo lead" sempre à vista ao lado da busca (antes ficava no fim da faixa que rola) */
+  .barra-principal .botao-novo-lead-celular { display: inline-flex !important; width: 38px; height: 38px; padding: 0; flex: none; }
+  .grupo-acoes .botao-novo-lead { display: none !important; }
+  .kanban { padding: 14px 16px 18px; }
+  .faixa-filtros, .painel-filtros, .painel-campos { margin-left: 16px; margin-right: 16px; }
+}
+
+/* ============================================================
+   Celular
+   ============================================================ */
+@media (max-width: 720px) {
+  .topo { gap: 10px; padding: 7px 8px 7px 12px; }
+  .topo-acoes { gap: 6px; }
+  .botao-topo, .avatar { width: 34px; height: 34px; }
+  /* Barra de baixo: as 6 abas cabem sempre (antes "Métricas" saía pela borda) */
+  .abas { gap: 0; padding: 4px; }
+  .aba, .app .topo .aba { flex: 1 1 0; min-width: 0; padding: 6px 2px 5px; font-size: 10px; border-radius: 16px; }
+  .aba.ativa { box-shadow: var(--ouro-anel); }
+  .aba-rotulo-curto { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .app .cabecalho-pagina h1, .app .pagina .cabecalho-pagina h1, .app .ig-titulo { font-size: 19px; }
+  .app .cabecalho-pagina > :is(.dp-subabas, .segmentado, .abas-pagina, .ia-abas) { flex: 1 1 100%; }
+  .app .cabecalho-equipe { padding: 12px 10px 0; }
+  .app .ig-subtopo { padding: 10px 10px 2px; }
+  .barra-ferramentas { padding: 10px 10px 2px; }
+  .faixa-filtros, .painel-filtros, .painel-campos { margin-left: 10px; margin-right: 10px; }
+  .kanban { padding: 10px 10px 12px; }
+  .minha-conta .acoes-linha { flex: 1 1 100%; }
+  .minha-conta .btn { flex: 1 1 auto; }
+  .cartao-secao { padding: 16px 14px; }
+  .btn, .chip { -webkit-tap-highlight-color: transparent; }
+}
+@media (max-width: 380px) {
+  .aba { font-size: 9.5px; }
+}
+
+/* ============================================================
+   Acessibilidade: movimento reduzido e contraste alto continuam valendo
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  .btn:hover:not(:disabled), .chip:hover, .cartao:hover { transform: none; }
+}
+@media (prefers-contrast: more) {
+  :root { --cartao-veu: rgba(10, 12, 20, .8); --suave: #c9cdd9; }
+}
