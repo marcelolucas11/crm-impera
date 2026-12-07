@@ -368,13 +368,22 @@ export default {
     });
 
     // ------------------------------------------------------------ fotos de perfil
+    // Participante de grupo pode vir só pelo LID: tenta também o número de telefone, quando conhecido
+    const jidsParaFoto = (chave) => {
+      const jids = jidsDaChave(chave);
+      if (jids.length === 1 && jids[0].endsWith('@lid')) {
+        const tel = get('SELECT phone FROM wa_contacts WHERE jid = ? AND phone IS NOT NULL', [jids[0]])?.phone;
+        if (tel) jids.push(`${tel}@s.whatsapp.net`);
+      }
+      return jids;
+    };
     // Quais contatos têm foto de perfil: { chaves: ["l:12", "t:5511..."] } → { fotos: { "l:12": "versão" | null } }
     r.post('/fotos/consultar', (req, res) => {
       const chaves = (Array.isArray(req.body?.chaves) ? req.body.chaves : []).slice(0, 500).map(String);
       const validas = [];
       const jids = [];
       for (const chave of chaves) {
-        try { jids.push(jidsDaChave(chave)); validas.push(chave); } catch { /* chave inválida */ }
+        try { jids.push(jidsParaFoto(chave)); validas.push(chave); } catch { /* chave inválida */ }
       }
       const versoes = consultarFotos(jids);
       res.json({ fotos: Object.fromEntries(validas.map((c, i) => [c, versoes[i]])) });
@@ -382,7 +391,7 @@ export default {
 
     // Foto de perfil (só a que já foi baixada; ?v= muda quando a foto muda)
     r.get('/fotos/:chave', (req, res) => {
-      const caminho = arquivoDaFoto(jidsDaChave(req.params.chave));
+      const caminho = arquivoDaFoto(jidsParaFoto(req.params.chave));
       if (!caminho) return res.status(404).json({ erro: 'Sem foto' });
       res.setHeader('Cache-Control', 'private, max-age=604800, immutable');
       res.setHeader('X-Content-Type-Options', 'nosniff');
