@@ -487,6 +487,16 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
   };
 
   const avatarContato = useMemo(() => <Avatar chave={chave} nome={nome} tamanho={40} />, [chave, nome]);
+  // Em grupo, cada participante tem a própria foto (no áudio de voz); antes todos usavam a foto do grupo
+  const avataresParticipantes = useMemo(() => new Map(), [chave, nomeDe]);
+  const avatarDoParticipante = useCallback((jid) => {
+    const limpo = String(jid || '').replace(/:\d+@/, '@');
+    if (!/@(s\.whatsapp\.net|lid)$/.test(limpo)) return <Avatar nome={nomeDe(jid)} tamanho={40} />;
+    if (!avataresParticipantes.has(limpo)) {
+      avataresParticipantes.set(limpo, <Avatar chave={`j:${limpo}`} nome={nomeDe(jid)} tamanho={40} />);
+    }
+    return avataresParticipantes.get(limpo);
+  }, [avataresParticipantes, nomeDe]);
   const mostrarNumero = numeros.length > 1;
 
   const itemContent = useCallback((indice, m) => {
@@ -503,7 +513,7 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
           grupo={grupo}
           primeiraDoGrupo={primeiraDoGrupo}
           nomeContato={nome || 'Contato'}
-          avatarVoz={m.from_me ? null : avatarContato}
+          avatarVoz={m.from_me ? null : grupo ? avatarDoParticipante(m.participant_jid) : avatarContato}
           mostrarNumero={mostrarNumero}
           destaque={destaque === m.id}
           selecionando={Boolean(selecionadas)}
@@ -513,7 +523,7 @@ export default function Conversa({ chave, nome = '', onEnviado, cheia = false, p
         />
       </div>
     );
-  }, [primeiroIndice, mensagens, grupo, nome, avatarContato, mostrarNumero, destaque, selecionadas, acoes, nomeDe]);
+  }, [primeiroIndice, mensagens, grupo, nome, avatarContato, avatarDoParticipante, mostrarNumero, destaque, selecionadas, acoes, nomeDe]);
 
   const Cabecalho = useCallback(() => (
     <div className="topo-lista-mensagens">
