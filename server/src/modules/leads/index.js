@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { get, all, run, tx, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
-import { exigirLogin, exigirPermissao } from '../auth/middleware.js';
+import { exigirLogin, exigirPermissao, TELAS_COM_LEADS } from '../auth/middleware.js';
 import { normalizarTelefone, normalizarEmail, texto, idValido, ErroHttp } from '../../util.js';
 import { buscarLead, listarLeads, criarLead, registrarContatoLead, vincularConversasExistentes, alterarLeadsEmMassa, alternarMarcador, marcarLeadsEmMassa, marcarNoShow, sairDoNoShow, noShowAoMoverAMao, TABELAS_DO_KANBAN } from './service.js';
 import { responderJson } from '../../cache.js';
@@ -26,8 +26,9 @@ export default {
   register(app) {
     const r = Router();
     r.use(exigirLogin);
-    // Ler leads é livre para a equipe (WhatsApp, Instagram e disparos mostram a ficha). Mudar exige "editar leads";
-    // excluir exige "excluir leads" (administrador sempre pode).
+    // Ler leads é livre para quem usa alguma tela que mostra leads (WhatsApp, Instagram e disparos mostram a ficha). Mudar
+    // exige "editar leads"; excluir exige "excluir leads" (administrador sempre pode).
+    r.use(exigirPermissao(...TELAS_COM_LEADS));
     const podeEditar = exigirPermissao('leads_editar');
     r.use((req, res, next) => (req.method === 'GET' || req.method === 'DELETE' ? next() : podeEditar(req, res, next)));
 

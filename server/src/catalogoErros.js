@@ -22,6 +22,7 @@ export const ORIGENS = {
   yayforms: 'Yay! Forms',
   notificacoes: 'Notificações do app',
   disparos: 'Disparos',
+  email: 'E-mail do CRM',
 };
 
 const GRUPOS = {
@@ -34,6 +35,7 @@ const GRUPOS = {
   calendly: 'Calendly',
   yayforms: 'Yay! Forms',
   notificacoes: 'Notificações do app',
+  email: 'E-mail do CRM',
   disparos: 'Disparos',
   midia: 'Áudio, vídeo e transcrição',
 };
@@ -388,6 +390,22 @@ export const CATALOGO = [
     fazer: 'Confira o segredo do webhook em Equipe e integrações → Yay! Forms.',
   },
 
+  // ------------------------------------------------------------------ e-mail do CRM (códigos de senha e avisos da conta)
+  {
+    codigo: 'EMAIL_LOGIN_RECUSADO', nome: 'E-mail do CRM: usuário ou senha recusados', grupo: 'email', nivel: 'erro',
+    padroes: [/recusou o usuário ou a senha/i],
+    origens: ['email'],
+    significa: 'O servidor de e-mail não aceitou o login do CRM, então os códigos de "esqueci minha senha" não estão saindo. Acontece quando a senha do e-mail foi trocada ou a senha de app foi apagada.',
+    fazer: 'Em Configurações → Administração → E-mail do CRM, digite a senha de novo e clique em Salvar (no Gmail, gere uma senha de app nova).',
+  },
+  {
+    codigo: 'EMAIL_NAO_SAIU', nome: 'E-mail do CRM não saiu', grupo: 'email', nivel: 'erro',
+    padroes: [/não saiu/i, /e-mail/i],
+    origens: ['email'],
+    significa: 'O CRM tentou mandar um código de senha ou um aviso de segurança e o servidor de e-mail não aceitou ou não respondeu.',
+    fazer: 'Em Configurações → Administração → E-mail do CRM, clique em Enviar teste: a tela mostra o motivo.',
+  },
+
   // ------------------------------------------------------------------ notificações, disparos e mídia
   {
     codigo: 'PUSH_APARELHO_SAIU', nome: 'Aparelho saiu das notificações', grupo: 'notificacoes', nivel: 'info', tecnico: true,
@@ -553,6 +571,7 @@ const TAGS = [
   [/^\s*\[yayforms/i, 'yayforms'],
   [/^\s*\[notifica/i, 'notificacoes'],
   [/^\s*\[disparos/i, 'disparos'],
+  [/^\s*\[e-mail/i, 'email'],
   [/^\s*\[tela\]/i, 'navegador'],
 ];
 
@@ -572,6 +591,7 @@ export function origemDaRota(caminho = '') {
   if (parte === 'yayforms') return 'yayforms';
   if (parte === 'notificacoes') return 'notificacoes';
   if (parte === 'disparos') return 'disparos';
+  if (parte === 'email') return 'email';
   return 'servidor';
 }
 

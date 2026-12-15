@@ -1,6 +1,7 @@
 // Comandos administrativos (rodados pelos scripts .sh):
 //   node server/src/cli.js criar-usuario [--admin] [--nome X --email Y --senha Z]
 //   node server/src/cli.js redefinir-senha email@exemplo.com [--senha Z]
+//   node server/src/cli.js remover-2fa email@exemplo.com
 //   node server/src/cli.js contar-usuarios
 //   node server/src/cli.js backup <arquivo-destino.db>
 //   node server/src/cli.js verificar <arquivo.db>
@@ -13,6 +14,7 @@ import { RAIZ_APP } from './config.js';
 import { abrirBanco, fecharBanco, get, run, copiarBanco } from './db.js';
 import { aplicarMigracoes } from './migrar.js';
 import { normalizarEmail } from './util.js';
+import { encerrarSessoesDoUsuario } from './sessoes.js';
 
 const args = process.argv.slice(2);
 const comando = args[0];
@@ -94,8 +96,19 @@ async function redefinirSenha() {
   const { changes } = run('UPDATE users SET password_hash = ?, active = 1 WHERE lower(email) = ?', [await bcrypt.hash(senha, 12), email]);
   if (!changes) throw new Error('Usuário não encontrado');
   // Quem estava logado com a senha antiga (em qualquer aparelho) precisa entrar de novo
-  run("DELETE FROM sessions WHERE json_extract(sess, '$.userId') = (SELECT id FROM users WHERE lower(email) = ?)", [email]);
+  encerrarSessoesDoUsuario(get('SELECT id FROM users WHERE lower(email) = ?', [email]).id);
   console.log(`✔ Senha redefinida para ${email}`);
+}
+
+// Saída de emergência: a única pessoa ADM perdeu o celular e os códigos reserva, ou o SESSION_SECRET do .env mudou
+async function remover2fa() {
+  prepararBanco();
+  const email = normalizarEmail(args[1] || (await perguntar('E-mail do usuário: ')));
+  const user = email && get('SELECT id FROM users WHERE lower(email) = ?', [email]);
+  if (!user) throw new Error('Usuário não encontrado');
+  run('DELETE FROM login_2fa_reserva WHERE user_id = ?', [user.id]);
+  const { changes } = run('DELETE FROM login_2fa WHERE user_id = ?', [user.id]);
+  console.log(changes ? `✔ Dois fatores removidos de ${email}. O login volta a pedir só a senha.` : `${email} não tinha dois fatores ligados.`);
 }
 
 function contarUsuarios() {
@@ -130,6 +143,7 @@ function verificar() {
 const comandos = {
   'criar-usuario': criarUsuario,
   'redefinir-senha': redefinirSenha,
+  'remover-2fa': remover2fa,
   'contar-usuarios': contarUsuarios,
   backup,
   verificar,
@@ -137,7 +151,7 @@ const comandos = {
 
 const executar = comandos[comando];
 if (!executar) {
-  console.log('Comandos: criar-usuario [--admin], redefinir-senha <email>, contar-usuarios, backup <destino>, verificar <arquivo>');
+  console.log('Comandos: criar-usuario [--admin], redefinir-senha <email>, remover-2fa <email>, contar-usuarios, backup <destino>, verificar <arquivo>');
   process.exit(1);
 }
 

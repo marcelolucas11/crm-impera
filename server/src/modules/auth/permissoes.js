@@ -32,6 +32,10 @@ export const PERMISSOES = [
 ];
 const CHAVES = new Set(PERMISSOES.map((p) => p.chave));
 
+// Telas que mostram leads (cartão, ficha, conversa). Quem não tem NENHUMA delas não lê leads, nem chamando a API direto
+// pelo F12; quem tem alguma lê a ficha como sempre.
+export const TELAS_COM_LEADS = ['kanban', 'whatsapp', 'instagram', 'instagram_comentarios', 'disparos', 'ia'];
+
 /** Permissões efetivas de um usuário ({ chave: true|false } com todas as chaves). Administrador = tudo liberado. */
 export function resolverPermissoes(user) {
   const admin = user?.role === 'admin';

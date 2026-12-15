@@ -9,6 +9,10 @@ import Atualizacao from './Atualizacao.jsx';
 import { FotoUsuario, CampoFoto, prepararFoto } from './FotoUsuario.jsx';
 import { TextoSecreto } from './Segredo.jsx';
 import TrocarSenha from './TrocarSenha.jsx';
+import DoisFatores from './DoisFatores.jsx';
+import CampoSenha from './CampoSenha.jsx';
+import AcessoPessoa from './AcessoPessoa.jsx';
+import EmailCrm from './EmailCrm.jsx';
 import Permissoes from './Permissoes.jsx';
 import InstagramConexao from './instagram/InstagramConexao.jsx';
 import { ConfigModoLive } from './ModoLive.jsx';
@@ -54,8 +58,12 @@ function FotoDaLinha({ u, executar, aoErro }) {
 
 // Minha conta: minha foto (aparece nos cartões dos leads de que sou responsável) e minha senha
 function MinhaConta({ user, aoMudarFoto, aoMensagem, aoErro }) {
+  const t = useT();
   const entrada = useRef(null);
   const [trocandoSenha, setTrocandoSenha] = useState(false);
+  const [vendo2fa, setVendo2fa] = useState(false);
+  const [tem2fa, setTem2fa] = useState(null); // null = ainda não sei
+  useEffect(() => { api('/auth/2fa').then((d) => setTem2fa(d.ativo)).catch(() => {}); }, []);
   const escolher = async (e) => {
     const arquivo = e.target.files?.[0];
     e.target.value = '';
@@ -86,10 +94,14 @@ function MinhaConta({ user, aoMudarFoto, aoMensagem, aoErro }) {
           <button className="btn btn-pequeno" onClick={() => entrada.current?.click()}><Camera size={14} /> {user.foto ? 'Trocar minha foto' : 'Adicionar minha foto'}</button>
           {user.foto && <button className="btn btn-pequeno" onClick={remover}><Trash2 size={14} /> Remover minha foto</button>}
           <button className="btn btn-pequeno" onClick={() => setTrocandoSenha(true)}><KeyRound size={14} /> Trocar minha senha</button>
+          <button className="btn btn-pequeno" onClick={() => setVendo2fa(true)}>
+            <ShieldCheck size={14} /> {t('doisFatores.titulo')}{tem2fa !== null && `: ${t(tem2fa ? 'doisFatores.ligado' : 'doisFatores.desligado')}`}
+          </button>
         </div>
       </div>
       <input ref={entrada} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={escolher} />
       {trocandoSenha && <TrocarSenha onFechar={() => setTrocandoSenha(false)} />}
+      {vendo2fa && <DoisFatores onFechar={() => setVendo2fa(false)} aoMudar={(d) => setTem2fa(d.ativo)} />}
     </section>
   );
 }
@@ -179,6 +191,7 @@ function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte 
   const [desativar, setDesativar] = useState(null); // { usuario, leads, ambientes }
   const [users, setUsers] = useState([]);
   const [permissoesDe, setPermissoesDe] = useState(null);
+  const [acessoDe, setAcessoDe] = useState(null);
   const [novo, setNovo] = useState(NOVO_VAZIO);
   const [erro, setErro] = useState('');
   const [msg, setMsg] = useState('');
@@ -224,11 +237,6 @@ function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte 
     }, 'Usuário criado.');
   };
 
-  const redefinir = (u) => {
-    const senha = prompt(`Nova senha para ${u.name} (mín. 8 caracteres):`);
-    if (senha) executar(() => api(`/users/${u.id}`, { method: 'PATCH', body: { senha } }), `Senha de ${u.name} redefinida.`);
-  };
-
   const urlWebhook = yay ? yay.url || `${window.location.origin}${yay.caminho}` : '';
 
   return (
@@ -270,13 +278,13 @@ function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte 
                     </select>
                   </td>
                   <td>{u.last_login_at ? tempoDesde(u.last_login_at) : 'nunca'}</td>
-                  <td>{u.active ? 'Ativo' : 'Desativado'}</td>
+                  <td>{u.active ? 'Ativo' : 'Desativado'}{u.dois_fatores && <span className="tag tag-2fa" title={t('acesso.tem2fa')}>2FA</span>}</td>
                   <td>
                     <div className="acoes-linha">
                       <button className="btn btn-pequeno" onClick={() => setPermissoesDe(u)} title={u.role === 'admin' ? t('equipe.permissoes.adminCurto') : t('equipe.permissoes.botaoDica')}>
                         <ShieldCheck size={13} /> {t('equipe.permissoes.botao')}
                       </button>
-                      <button className="btn btn-pequeno" onClick={() => redefinir(u)}>Senha</button>
+                      <button className="btn btn-pequeno" onClick={() => setAcessoDe(u)} title={t('acesso.botaoDica')}><KeyRound size={13} /> {t('acesso.botao')}</button>
                       {u.id !== user.id && (
                         <button className="btn btn-pequeno"
                           onClick={() => (u.active ? pedirDesativar(u) : executar(() => api(`/users/${u.id}`, { method: 'PATCH', body: { active: true } }), 'Usuário reativado.'))}>
@@ -295,7 +303,7 @@ function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte 
             <CampoFoto valor={novo.foto} aoMudar={(foto) => setNovo({ ...novo, foto })} aoErro={setErro} nome={novo.name} rotulo="Foto (aparece nos cartões)" />
             <input placeholder="Nome" value={novo.name} onChange={(e) => setNovo({ ...novo, name: e.target.value })} required />
             <input type="email" placeholder="E-mail" value={novo.email} onChange={(e) => setNovo({ ...novo, email: e.target.value })} required />
-            <input type="text" placeholder="Senha inicial (mín. 8)" value={novo.senha} onChange={(e) => setNovo({ ...novo, senha: e.target.value })} minLength={8} required />
+            <CampoSenha autoComplete="new-password" placeholder="Senha inicial (mín. 8)" value={novo.senha} onChange={(e) => setNovo({ ...novo, senha: e.target.value })} minLength={8} maxLength={200} required />
             <select value={novo.cargo} onChange={(e) => setNovo({ ...novo, cargo: e.target.value })} disabled={!adm}>
               {(adm ? ['funcionario', 'gerente', 'adm'] : ['funcionario']).map((c) => <option key={c} value={c}>{t(`ambientes.cargo.${c}`)}</option>)}
             </select>
@@ -303,6 +311,8 @@ function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte 
           </form>
           <p className="suave pequeno">{t('ambientes.equipe.novoExplica')}</p>
         </section>
+
+        {adm && <EmailCrm aoMensagem={setMsg} aoErro={setErro} />}
 
         <Administracao user={user} aoMensagem={setMsg} aoErro={setErro} />
 
@@ -373,6 +383,10 @@ function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte 
             </div>
           </div>
         </Modal>
+      )}
+      {acessoDe && (
+        <AcessoPessoa usuario={acessoDe} proprio={acessoDe.id === user.id} onFechar={() => setAcessoDe(null)}
+          onSalvo={(m) => { setErro(''); setMsg(m); carregar(); }} />
       )}
       {permissoesDe && (
         <Permissoes usuario={permissoesDe} onFechar={() => setPermissoesDe(null)}

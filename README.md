@@ -4,7 +4,9 @@ CRM da agência: leads do Yay! Forms caindo direto num kanban, alerta de follow-
 Roda direto no Mac, a partir do SSD externo, sem Docker e sem instalar nada no sistema.
 A mesma pasta funciona depois na VPS da Contabo.
 
-**Versão atual: 0.44.1** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+**Versão atual: 0.45.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+
+**Versão 0.45.0:** **Login seguro: esqueci a senha, dois fatores e olho nas senhas.** **Esqueci minha senha** na tela de entrada: a pessoa digita o e-mail, recebe um **código de 6 dígitos** (vale 10 min, 5 tentativas, até 3 códigos por hora e 8 por dia) e cria a senha nova; os outros aparelhos saem da conta e ela recebe um aviso por e-mail. O código **nunca vai para o navegador** (nem na aba Rede do F12), não aparece em log e no banco fica só o HMAC dele; o envio exige conexão criptografada; só funciona no navegador que fez o pedido; e a resposta é igual para e-mail com e sem conta. **Dois fatores** em **Configurações → Meu ambiente → Minha conta → Dois fatores**: cada pessoa liga o seu com um aplicativo autenticador (QR code) e guarda 8 códigos reserva; 5 erros seguidos bloqueiam por 15 min (dobra a cada bloqueio). Perdeu o celular: o ADM remove em **Administração → Equipe → Acesso**, ou pelo terminal com `./scripts/remover-2fa.sh`. **Olho** no canto direito de todos os campos de senha. **Precisa configurar uma vez:** **Configurações → Administração → E-mail do CRM** (Gmail com senha de app, Hostinger, Titan ou outro SMTP); o CRM confere o login antes de salvar e guarda a senha cifrada. **Equipe:** o botão "Senha" virou **Acesso** (e-mail, senha nova e dois fatores da pessoa); trocar a própria senha ou o próprio e-mail agora sempre pede a senha atual. **Brechas fechadas (F12):** quem não tem nenhuma tela de leads liberada conseguia ler leads, reuniões e telefones chamando a API direto; agora o servidor recusa. A lista da equipe não manda mais o e-mail de login dos colegas para quem não é gestor. Um teste novo chama **todas** as rotas do CRM sem login, com login pela metade e sem permissão, e falha se alguma nascer aberta. Três bibliotecas com falhas conhecidas foram atualizadas (`body-parser`, `ws` e `qs`). Banco: migração 030 (só acrescenta).
 
 **Versão 0.44.1:** **Foto de cada pessoa nos grupos.** Nos áudios de voz de um grupo, a foto ao lado do player era a do grupo para todo mundo; agora é a foto de perfil de quem mandou o áudio (ou as iniciais, se a pessoa não tem foto ou a deixa privada). Vale na aba WhatsApp, no kanban de grupos e na ficha do lead. Participante que chega só pelo identificador interno do WhatsApp (LID) tem a foto buscada também pelo número de telefone, quando o CRM conhece. Nada muda no banco.
 
@@ -211,6 +213,7 @@ pede nome, e-mail e senha do primeiro administrador e liga o CRM. Depois, abra *
 | Restaurar um backup | `./scripts/restaurar.sh ../backups/crm_AAAA-MM-DD_HHMMSS.db` |
 | Criar usuário pelo terminal | `./scripts/criar-usuario.sh` (ou `--admin`) |
 | Redefinir senha | `./scripts/redefinir-senha.sh email@exemplo.com` |
+| Remover os dois fatores de alguém | `./scripts/remover-2fa.sh email@exemplo.com` |
 | Simular leads do Yay! Forms | `./scripts/lead-teste.sh 5` |
 | Conectar o Calendly | `./scripts/configurar-calendly.sh` |
 | Ver o log | `tail -f ../logs/crm.log` |
@@ -675,6 +678,21 @@ campanhas. Também **Logs do sistema** (ver os erros, quedas e reinícios) e **C
 números, Calendly, follow-up e organizador do ambiente — nasce liberado: cada pessoa monta o próprio ambiente). O que estava liberado antes continua liberado; o Instagram, os logs e **excluir leads** nascem fechados. Administrador pode tudo. O
 servidor confere cada pedido (não adianta só esconder o botão).
 
+## Login e segurança da conta
+
+**Ligar o e-mail (uma vez, ADM):** Configurações → Administração → **E-mail do CRM** → Configurar e-mail → **Conferir e salvar** →
+**Enviar teste para mim**. Sem isso, "Esqueci minha senha" avisa a pessoa para falar com um administrador.
+
+**Regras para quem mexe no código** (detalhes e motivos em `docs/prompts/0.45.0-login-seguro.md`):
+
+- A tela não decide nada. A sessão só ganha `userId` no fim do login; os passos do meio (`aguardando2fa`, `recuperacao`) ficam no
+  servidor. Rota nova de `/api` começa com `exigirLogin` e a permissão certa — `testes/rotas-fechadas.test.js` chama todas e falha
+  se alguma responder sem isso.
+- Rota que devolve nome, telefone ou conversa de lead usa `exigirPermissao(...TELAS_COM_LEADS)` ou a permissão da tela dela.
+- Código, segredo e senha nunca vão em resposta, log ou `console`. O que precisa ser lido de volta usa `cifrar()`; o que só
+  precisa ser conferido usa `hmac()` (`server/src/cofre.js`).
+- Tabela com dado sigiloso entra em `PROIBIDAS` (`modules/agente/consulta.js`), para a assistente não ler.
+
 ## Calendly
 
 1. No Calendly: **Integrações → API e webhooks → Personal access tokens** → gere um token.
@@ -706,6 +724,8 @@ mostra a data da próxima reunião. Funciona em qualquer plano do Calendly e nã
 | `WHATSAPP_VERSAO` | Fixa a versão do WhatsApp Web (ex.: `2,3000,1043857760`). Em branco (padrão), o CRM consulta a versão atual sozinho, porque o WhatsApp recusa versões antigas ("Connection Terminated" em todos os números) |
 | `TRANSCRICAO_DIR` | Pasta da transcrição de áudio da assistente (biblioteca e modelos do Whisper). Padrão: `dados/transcricao`, ao lado do banco |
 | `META_APP_ID` / `META_APP_SECRET` | Opcional: ID e chave secreta do app da Meta (Instagram). Prefira colar pela tela (Equipe e integrações → Instagram) |
+| `SESSION_SECRET` | Texto aleatório gerado pelo instalador. Assina os logins e cifra os dois fatores e a senha do e-mail. Não troque: se mudar, todos saem do CRM, a senha do e-mail precisa ser digitada de novo e quem tem dois fatores precisa removê-los (`./scripts/remover-2fa.sh`) e ligar outra vez. Leve o `.env` junto ao mudar de servidor |
+| `EMAIL_HOST`, `EMAIL_PORTA`, `EMAIL_USUARIO`, `EMAIL_SENHA`, `EMAIL_REMETENTE` | Opcional: caixa de e-mail que manda os códigos de senha. Prefira configurar pela tela (Configurações → Administração → E-mail do CRM), que confere antes de salvar |
 | `META_API_VERSAO` | Versão da Graph API usada pelo Instagram (padrão `v25.0`; também dá para trocar pela tela) |
 | `LOG_MAX_MB` | Tamanho máximo do `logs/crm.log` antes de virar `crm.log.1` (padrão 20) |
 

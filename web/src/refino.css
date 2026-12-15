@@ -387,6 +387,52 @@ label { font-size: 12.5px; color: var(--suave); }
 .tabela th { font-size: 12px; font-weight: 600; color: var(--suave); }
 
 /* ============================================================
+   Senhas com olho, login em passos, dois fatores e e-mail do CRM (0.45)
+   ============================================================ */
+.campo-senha { width: 100%; }
+.campo-senha input { padding-right: 44px; }
+.campo-senha .segredo-olho { width: 34px; height: 34px; right: 5px; opacity: .75; }
+.campo-senha .segredo-olho:focus-visible { opacity: 1; outline: 2px solid var(--ouro); }
+/* O Edge desenha um olho próprio: fica só o do CRM */
+.campo-senha input::-ms-reveal, .campo-senha input::-ms-clear { display: none; }
+.login-passo { display: flex; flex-direction: column; gap: 6px; text-align: center; }
+.login-passo h1 { margin: 0; font-size: 19px; font-weight: 600; }
+.login-passo p { margin: 0; font-size: 13.5px; line-height: 1.5; color: #c3c7d6; overflow-wrap: anywhere; }
+/* O logo 3D passa por trás: avisos e links do login precisam de fundo firme e cor clara para ler bem */
+.login-caixa :is(.sucesso, .erro) { line-height: 1.5; overflow-wrap: anywhere; text-shadow: none; }
+.login-caixa .sucesso { background: rgba(8, 40, 24, .93); color: #a6f0c4; }
+.login-caixa .erro { background: rgba(52, 14, 12, .94); color: #ffc4bb; }
+.login-caixa .link-botao { color: #f7dc9c; text-shadow: 0 1px 4px #000, 0 0 10px rgba(0, 0, 0, .9); }
+.login-caixa .link-botao:disabled { color: #c3c7d6; }
+.login-senha { display: flex; flex-direction: column; gap: 10px; }
+.login-senha .link-botao { align-self: flex-end; padding: 2px 0; }
+.login-opcoes { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 16px; }
+.login-opcoes .link-botao, .login-opcoes .link-botao svg { vertical-align: -2px; }
+.link-botao:hover:not(:disabled) { text-decoration: underline; }
+.link-botao:disabled { color: var(--suave); cursor: default; }
+.campo-codigo { text-align: center; font-size: 24px; letter-spacing: .32em; text-indent: .32em; font-variant-numeric: tabular-nums; }
+.campo-codigo::placeholder { opacity: .25; }
+.campo-reserva { font-size: 19px; letter-spacing: .12em; text-indent: .12em; }
+.dois-fatores p { margin: 0; line-height: 1.5; }
+.dois-fatores .form { gap: 16px; }
+.dois-fatores-qr { align-self: center; border-radius: 10px; background: #fff; padding: 6px; }
+.dois-fatores-qr-coberto { padding: 22px 16px; border-radius: 10px; text-align: center; background: rgba(0, 0, 0, .3); color: var(--suave); }
+.dois-fatores details { font-size: 13px; }
+.dois-fatores summary { cursor: pointer; color: var(--ouro); }
+.dois-fatores details > * + * { margin-top: 8px; }
+.dois-fatores .segredo-texto { overflow-wrap: anywhere; }
+.dois-fatores-reserva { list-style: none; margin: 0; padding: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; border-radius: 10px; background: rgba(0, 0, 0, .3); text-align: center; }
+.dois-fatores-reserva code { font-size: 15px; letter-spacing: .06em; }
+.dois-fatores-ativo { display: flex; align-items: center; gap: 8px; }
+.dois-fatores .acoes-linha { flex-wrap: wrap; }
+.acesso-2fa { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 13px; min-height: 30px; }
+.tag-2fa { margin-left: 6px; color: var(--ouro); }
+.acoes-esquerda { justify-content: flex-start; flex-wrap: wrap; }
+.email-form { max-width: 460px; }
+.email-form p { margin: -4px 0 0; }
+.email-servidor { display: grid; grid-template-columns: 1fr 100px; gap: 10px; }
+
+/* ============================================================
    Tablet
    ============================================================ */
 @media (min-width: 721px) and (max-width: 1100px) {
