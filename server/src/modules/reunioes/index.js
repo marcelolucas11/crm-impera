@@ -1,7 +1,7 @@
 // Lista rápida de reuniões (botão "Reuniões" do kanban): programadas e anteriores, com o nome e o nicho de cada lead.
 // Vem das reuniões do Calendly já sincronizadas; só leitura.
 import { all } from '../../db.js';
-import { exigirLogin } from '../auth/middleware.js';
+import { exigirLogin, exigirPermissao } from '../auth/middleware.js';
 import { nichoDoLead } from './nicho.js';
 
 const DIA = 24 * 60 * 60 * 1000;
@@ -50,7 +50,7 @@ export function listarReunioes({ antes = 30, depois = 120 } = {}) {
 export default {
   name: 'reunioes',
   register(app) {
-    app.get('/api/reunioes', exigirLogin, (req, res) => {
+    app.get('/api/reunioes', exigirLogin, exigirPermissao('kanban'), (req, res) => {
       const antes = entre(req.query.antes, 1, 365, 30);
       const depois = entre(req.query.depois, 1, 365, 120);
       res.json({ reunioes: listarReunioes({ antes, depois }), agora: new Date().toISOString(), antes, depois });

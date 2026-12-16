@@ -69,10 +69,13 @@ export class LojaSessoes extends session.Store {
   }
 }
 
-/** Encerra as sessões abertas de um usuário (senha trocada, conta desativada), menos a sessão atual (opcional) */
+/**
+ * Encerra as sessões abertas de um usuário (senha trocada, conta desativada), menos a sessão atual (opcional).
+ * Inclui quem já passou da senha e ainda vai digitar o segundo fator: a senha usada ali não vale mais.
+ */
 export function encerrarSessoesDoUsuario(userId, exceto = null) {
   try {
-    run("DELETE FROM sessions WHERE json_extract(sess, '$.userId') = ? AND sid IS NOT ?", [Number(userId), exceto]);
+    run("DELETE FROM sessions WHERE ? IN (json_extract(sess, '$.userId'), json_extract(sess, '$.aguardando2fa.userId')) AND sid IS NOT ?", [Number(userId), exceto]);
   } catch (err) {
     console.error('[sessões] não consegui encerrar as sessões antigas:', err.message);
   }

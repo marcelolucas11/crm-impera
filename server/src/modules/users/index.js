@@ -11,6 +11,10 @@ import { arquivarAmbienteDoUsuario, reativarAmbienteDoUsuario, leadsAbertosDoUsu
 import { normalizarEmail, texto, idValido } from '../../util.js';
 import { salvarFoto, removerFoto, arquivoDaFoto, lerImagem } from './foto.js';
 import { encerrarSessoesDoUsuario } from '../../sessoes.js';
+import { conferirSenhaNova, conferirSenhaAtual, limiteConfirmar } from '../auth/senha.js';
+import { encerrarPedidosDoUsuario } from '../auth/recuperacao.js';
+import { temDoisFatores, desligar as desligarDoisFatores } from '../auth/doisFatores.js';
+import { avisarConta } from '../auth/avisos.js';
 
 // foto = versão da foto (data em que mudou) ou null; a imagem vem de /api/users/:id/foto?v=<foto>
 // cargo: adm (role admin, acesso total) | gerente (gestão da equipe, acessos dados pelos ADMs) | funcionario
@@ -22,7 +26,7 @@ const mapear = (u) => {
   let salvas = {};
   try { salvas = JSON.parse(permissoes || '{}') || {}; } catch { /* vazio */ }
   const ambiente = ambienteDoUsuario(u.id);
-  return { ...resto, cargo: cargoDe(u), active: Boolean(u.active), permissoes: resolverPermissoes(u), permissoes_salvas: salvas, ambiente_id: ambiente, ambiente_nome: ambiente ? nomeDoAmbiente(ambiente) : null };
+  return { ...resto, cargo: cargoDe(u), active: Boolean(u.active), permissoes: resolverPermissoes(u), permissoes_salvas: salvas, ambiente_id: ambiente, ambiente_nome: ambiente ? nomeDoAmbiente(ambiente) : null, dois_fatores: temDoisFatores(u.id) };
 };
 
 // Cargo pedido pela tela (aceita o "role" antigo: admin/member)
@@ -57,10 +61,12 @@ export default {
 
     r.get('/', (req, res) => {
       const lista = all(`SELECT ${CAMPOS} FROM users ORDER BY active DESC, name`).map(mapear);
-      // ADM e gerente veem as permissões (gerente: só as dos funcionários); os outros veem nomes e fotos dos cartões
+      // ADM e gerente veem tudo de quem gerenciam (gerente: só os funcionários). Os outros recebem o que as telas usam (nome e
+      // foto dos cartões): o e-mail é o login da pessoa, e quem tem dois fatores ou quando entrou não é da conta dos colegas
+      const daEquipe = ({ id, name, cargo, role, active, foto, ambiente_id, ambiente_nome }) => ({ id, name, cargo, role, active, foto, ambiente_id, ambiente_nome });
       const gestor = ehAdm(req.user) || req.user.cargo === 'gerente';
       res.json({
-        users: lista.map((u) => (gestor && (ehAdm(req.user) || u.cargo === 'funcionario') ? u : (({ permissoes, permissoes_salvas, ...x }) => x)(u))),
+        users: lista.map((u) => (gestor && (ehAdm(req.user) || u.cargo === 'funcionario') ? u : daEquipe(u))),
         cargos: CARGOS,
       });
     });
@@ -73,14 +79,12 @@ export default {
     r.post('/', exigirGestor, async (req, res) => {
       const name = texto(req.body?.name, 120);
       const email = normalizarEmail(req.body?.email);
-      const senha = String(req.body?.senha || '');
-      if (senha.length > 200) return res.status(400).json({ erro: 'Senha longa demais (máximo 200 caracteres)' });
       const cargo = cargoPedido(req.body) || 'funcionario';
       if (!ehAdm(req.user) && cargo !== 'funcionario') return res.status(403).json({ erro: 'Gerente só cadastra funcionários' });
       const role = roleDoCargo(cargo);
       const permissoes = JSON.stringify(limitarAoGerente(req, validarPermissoes(req.body?.permissoes)));
       if (!name || !email) return res.status(400).json({ erro: 'Nome e e-mail válidos são obrigatórios' });
-      if (senha.length < 8) return res.status(400).json({ erro: 'A senha precisa ter pelo menos 8 caracteres' });
+      const senha = conferirSenhaNova(req.body?.senha, email);
       // Foto opcional já no cadastro: confere antes de criar, para não sobrar usuário pela metade
       if (req.body?.foto) lerImagem(req.body.foto);
       if (get('SELECT 1 FROM users WHERE lower(email) = ?', [email])) {
@@ -127,10 +131,11 @@ export default {
       res.json({ user: buscar(req.alvoId) });
     });
 
-    r.patch('/:id', exigirGestor, async (req, res) => {
+    const seConfirmaSenha = (req, res, next) => (req.body?.senha_atual !== undefined ? limiteConfirmar(req, res, next) : next());
+    r.patch('/:id', exigirGestor, seConfirmaSenha, async (req, res) => {
       const id = idValido(req.params.id);
       if (!id) return res.status(400).json({ erro: 'ID inválido' });
-      const alvo = get('SELECT id, role, cargo, active FROM users WHERE id = ?', [id]);
+      const alvo = get('SELECT id, email, role, cargo, active FROM users WHERE id = ?', [id]);
       if (!alvo) return res.status(404).json({ erro: 'Usuário não encontrado' });
       if (!podeGerenciar(req, alvo)) return res.status(403).json({ erro: 'Gerente só altera funcionários' });
 
@@ -161,17 +166,35 @@ export default {
         // Guarda exatamente o que foi marcado na tela (chaves desconhecidas são ignoradas); gerente só dá o que tem
         add('permissoes', JSON.stringify(limitarAoGerente(req, validarPermissoes(req.body.permissoes))));
       }
+      // O e-mail é por onde chega o código de "esqueci minha senha": mudar o próprio pede a senha atual (uma sessão aberta
+      // esquecida num computador não basta para desviar os códigos)
+      const emailNovo = req.body?.email !== undefined ? normalizarEmail(req.body.email) : null;
+      if (req.body?.email !== undefined) {
+        if (!emailNovo) return res.status(400).json({ erro: 'E-mail inválido' });
+        if (get('SELECT 1 FROM users WHERE lower(email) = ? AND id <> ?', [emailNovo, id])) return res.status(409).json({ erro: 'Já existe um usuário com esse e-mail' });
+        if (id === req.user.id) await conferirSenhaAtual(id, req.body?.senha_atual);
+        add('email', emailNovo);
+      }
       if (req.body?.senha !== undefined) {
-        const senha = String(req.body.senha);
-        if (senha.length > 200) return res.status(400).json({ erro: 'Senha longa demais (máximo 200 caracteres)' });
-        if (senha.length < 8) return res.status(400).json({ erro: 'A senha precisa ter pelo menos 8 caracteres' });
-        add('password_hash', await bcrypt.hash(senha, 12));
+        // A própria senha só em Minha conta, que pede a atual
+        if (id === req.user.id) return res.status(400).json({ erro: 'Para trocar a sua própria senha, use Minha conta → Trocar minha senha' });
+        add('password_hash', await bcrypt.hash(conferirSenhaNova(req.body.senha, emailNovo || alvo.email), 12));
       }
       if (!sets.length) return res.status(400).json({ erro: 'Nada para alterar' });
 
       run(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, [...vals, id]);
+      // Código de senha que já tinha saído (para o e-mail antigo, ou antes desta troca) deixa de valer
+      if (emailNovo || req.body?.senha !== undefined || req.body?.active === false) encerrarPedidosDoUsuario(id);
+      if (emailNovo && emailNovo !== alvo.email) {
+        auditar({ userId: req.user.id, ambienteId: ambienteDoUsuario(id), acao: 'email_da_pessoa_alterado', detalhe: { usuario: id, de: alvo.email, para: emailNovo } });
+        avisarConta(id, 'email_trocado', { para: alvo.email });
+      }
+      if (req.body?.senha !== undefined) {
+        auditar({ userId: req.user.id, ambienteId: ambienteDoUsuario(id), acao: 'senha_redefinida', detalhe: { usuario: id } });
+        avisarConta(id, 'senha_trocada');
+      }
       // Senha trocada ou acesso desligado: as sessões abertas dessa pessoa terminam na hora
-      if (req.body?.senha !== undefined || req.body?.active === false) encerrarSessoesDoUsuario(id, id === req.user.id ? req.sessionID : null);
+      if (req.body?.senha !== undefined || req.body?.active === false) encerrarSessoesDoUsuario(id);
       // Saiu da equipe: o ambiente dela é arquivado (nada é apagado; dá para mandar os leads em aberto para outro ambiente).
       // Voltou: o ambiente volta (a Alice fica desligada até alguém ligar).
       let arquivo = null;
@@ -183,6 +206,20 @@ export default {
       recarregarAmbientes();
       if (cargo) auditar({ userId: req.user.id, ambienteId: ambienteDoUsuario(id), acao: 'cargo_alterado', detalhe: { usuario: id, cargo } });
       res.json({ user: buscar(id), arquivo });
+    });
+
+    // Perdeu o celular e os códigos reserva: o ADM (ou o gerente, para funcionários) remove os dois fatores; o login volta a
+    // pedir só a senha. Os próprios não: em Minha conta, com senha e código.
+    r.delete('/:id/2fa', exigirGestor, (req, res) => {
+      const id = idValido(req.params.id);
+      const alvo = id ? get('SELECT id, role, cargo FROM users WHERE id = ?', [id]) : null;
+      if (!alvo) return res.status(404).json({ erro: 'Usuário não encontrado' });
+      if (id === req.user.id) return res.status(400).json({ erro: 'Para desligar os seus dois fatores, use Minha conta' });
+      if (!podeGerenciar(req, alvo)) return res.status(403).json({ erro: 'Gerente só altera funcionários' });
+      desligarDoisFatores(id);
+      auditar({ userId: req.user.id, ambienteId: ambienteDoUsuario(id), acao: '2fa_removido', detalhe: { usuario: id } });
+      avisarConta(id, '2fa_desligado');
+      res.json({ user: buscar(id) });
     });
 
     // Antes de desativar: quantos leads em aberto a pessoa tem (a tela pergunta para quem transferir)

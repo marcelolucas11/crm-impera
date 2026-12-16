@@ -12,6 +12,7 @@ import { all } from '../../db.js';
 
 // Tabelas e colunas que a Alice nunca lê
 export const PROIBIDAS = ['integration_state', 'sessions', 'password_hash', 'sess', 'schema_migrations', 'ig_credenciais', 'ig_envios_publicos',
+  'recuperacao_senha', 'login_2fa', 'login_2fa_reserva',
   'ambiente_acessos', 'ambiente_numeros', 'ambiente_ig_perfis', 'ambiente_auditoria'];
 const PROIBIDAS_SET = new Set(PROIBIDAS);
 // Tabelas da assistente de cada usuário (conversas, memória, ações): são particulares de cada pessoa

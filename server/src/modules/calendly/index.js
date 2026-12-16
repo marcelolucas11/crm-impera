@@ -2,7 +2,7 @@
 // Não precisa de endereço público nem de plano pago: o CRM consulta a API com o token pessoal.
 import { all, get } from '../../db.js';
 import { config } from '../../config.js';
-import { exigirLogin, exigirConfigAmbiente as exigirAdmin } from '../auth/middleware.js';
+import { exigirLogin, exigirPermissao, TELAS_COM_LEADS, exigirConfigAmbiente as exigirAdmin } from '../auth/middleware.js';
 import { paraCadaAmbiente, estadoPorAmbiente } from '../../ambiente.js';
 import { idValido } from '../../util.js';
 import { sincronizarCalendly } from './sincronizar.js';
@@ -43,7 +43,7 @@ export default {
       }
     });
 
-    app.get('/api/leads/:id/reunioes', exigirLogin, (req, res) => {
+    app.get('/api/leads/:id/reunioes', exigirLogin, exigirPermissao(...TELAS_COM_LEADS), (req, res) => {
       const id = idValido(req.params.id);
       res.json({
         reunioes: all(

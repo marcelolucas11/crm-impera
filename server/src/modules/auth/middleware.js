@@ -5,7 +5,7 @@ import {
   resolverPermissoes, permissoesNoAmbiente, garantirAmbienteDoUsuario, cargoDe, ehAdm,
 } from './permissoes.js';
 
-export { exigirPermissao } from './permissoes.js';
+export { exigirPermissao, TELAS_COM_LEADS } from './permissoes.js';
 
 // Ambiente que a tela pediu: cabeçalho X-Ambiente (cada aba guarda o seu), ?amb= (tempo real, links) ou o último usado
 function ambientePedido(req) {

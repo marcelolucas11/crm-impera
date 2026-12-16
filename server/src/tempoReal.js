@@ -8,6 +8,7 @@
 // Ambientes: cada aviso leva o ambiente em que aconteceu e só vai para quem está naquele ambiente (ou num ambiente que
 // usa um número/perfil compartilhado daquele dono). Avisos sem ambiente (do sistema) vão para todos.
 import { ambienteAtual, numerosDoAmbiente, perfisDoAmbiente, donoDoNumero, donoDoPerfil } from './ambiente.js';
+import { TELAS_COM_LEADS } from './modules/auth/permissoes.js';
 
 const clientes = new Set(); // { res, userId, pode(chave) }
 const pendentes = new Map();
@@ -16,6 +17,10 @@ const MAX_LOTE = 40;
 
 // Quem recebe cada tipo de aviso (permissão da tela). Tipos fora da lista vão para todos os logados.
 const PERMISSAO_DO_TIPO = {
+  // Levam o telefone da conversa ou o nome do lead
+  whatsapp: TELAS_COM_LEADS,
+  ia: TELAS_COM_LEADS,
+  ambientes: TELAS_COM_LEADS,
   chamada: 'whatsapp',
   presenca: 'whatsapp',
   importacao: 'whatsapp',

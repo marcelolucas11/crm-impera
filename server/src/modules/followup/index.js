@@ -2,7 +2,8 @@
 import { Router } from 'express';
 import { config } from '../../config.js';
 import { get, all } from '../../db.js';
-import { exigirLogin } from '../auth/middleware.js';
+import { exigirLogin, TELAS_COM_LEADS } from '../auth/middleware.js';
+import { temPermissao } from '../auth/permissoes.js';
 import { responderJson } from '../../cache.js';
 
 // Atrasado = etapa em andamento e sem contato há mais de FOLLOWUP_HORAS (a mesma regra dos cartões do kanban)
@@ -38,8 +39,11 @@ export default {
     const r = Router();
     r.use(exigirLogin);
 
+    // Os contadores aparecem no topo de todos; os nomes e telefones da lista, só para quem usa alguma tela com leads
     r.get('/resumo', (req, res) => {
-      responderJson(req, res, { chave: 'followup|resumo', tabelas: ['leads', 'stages', 'users', 'wa_messages', 'wa_chats', 'wa_instances', 'ambiente_numeros'], ttlMs: 20000 }, calcularResumo);
+      const veLeads = TELAS_COM_LEADS.some((c) => temPermissao(req.user, c));
+      responderJson(req, res, { chave: `followup|resumo|${veLeads}`, tabelas: ['leads', 'stages', 'users', 'wa_messages', 'wa_chats', 'wa_instances', 'ambiente_numeros'], ttlMs: 20000 },
+        () => (veLeads ? calcularResumo() : { ...calcularResumo(), lista: [] }));
     });
 
     app.use('/api/followup', r);

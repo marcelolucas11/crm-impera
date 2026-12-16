@@ -2,6 +2,7 @@
 // crie a pasta em src/modules/<nome>/index.js exportando { name, register(app), start?(), stop?() }
 // e acrescente aqui. start() roda depois que o servidor liga; stop() antes de desligar.
 import auth from './auth/index.js';
+import email from './email/index.js';
 import users from './users/index.js';
 import stages from './stages/index.js';
 import leads from './leads/index.js';
@@ -25,4 +26,4 @@ import ambientes from './ambientes/index.js';
 // ambientes vem logo depois dos logs: prepara os ambientes (configurações antigas → ambiente principal) antes de os
 // outros módulos lerem configuração ou ligarem os relógios.
 // logs vem primeiro: ao ligar, ele registra como terminou a execução anterior antes dos outros módulos começarem
-export const modulos = [logs, ambientes, auth, users, stages, leads, followup, yayforms, calendly, whatsapp, grupos, instagram, disparos, estatisticas, ia, organizador, agente, reunioes, notificacoes, sistema];
+export const modulos = [logs, ambientes, auth, email, users, stages, leads, followup, yayforms, calendly, whatsapp, grupos, instagram, disparos, estatisticas, ia, organizador, agente, reunioes, notificacoes, sistema];

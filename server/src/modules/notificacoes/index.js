@@ -3,8 +3,8 @@
 // Em Equipe e integrações → Notificações do app: ligar neste aparelho, ver os aparelhos e disparar um teste com um lead
 // que já agendou. Lembretes antes da reunião (7 dias, 24 h, 30 min... com janelas de horário): ver lembretes.js.
 import { get, all, run, agora } from '../../db.js';
-import { exigirLogin, exigirAdmin, exigirConfigAmbiente } from '../auth/middleware.js';
-import { ehAdm, ambientesDoUsuario } from '../auth/permissoes.js';
+import { exigirLogin, exigirAdmin, exigirPermissao, exigirConfigAmbiente } from '../auth/middleware.js';
+import { ehAdm, ambientesDoUsuario, temPermissao } from '../auth/permissoes.js';
 import { lerJson } from '../../events.js';
 import { idValido } from '../../util.js';
 import { aoAcontecer } from '../../ganchos.js';
@@ -112,7 +112,9 @@ export default {
     });
 
     // Leads que já agendaram (para escolher no teste), as reuniões mais próximas primeiro
+    // Sem o kanban liberado a pessoa não recebe avisos de reunião, então também não vê a lista (nem testa com um lead)
     app.get('/api/notificacoes/leads-agendados', exigirLogin, (req, res) => {
+      if (!temPermissao(req.user, 'kanban')) return res.json({ leads: [] });
       const linhas = all(
         `SELECT c.lead_id, c.uri, c.start_time, l.name, l.extra
            FROM calendly_events c JOIN leads l ON l.id = c.lead_id
@@ -134,7 +136,7 @@ export default {
 
     // Teste: monta o aviso de um lead que agendou e manda já. Administrador escolhe o aparelho (ou todos);
     // os outros só testam nos próprios aparelhos.
-    app.post('/api/notificacoes/teste', exigirLogin, async (req, res) => {
+    app.post('/api/notificacoes/teste', exigirLogin, exigirPermissao('kanban'), async (req, res) => {
       const leadId = idValido(req.body?.lead_id);
       if (!leadId) return res.status(400).json({ erro: 'Escolha um lead que já agendou reunião' });
       let aviso = montarAvisoReuniao({ leadId, uri: req.body?.uri ? String(req.body.uri) : null, teste: true });
