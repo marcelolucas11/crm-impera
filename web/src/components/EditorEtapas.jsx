@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import Modal from './Modal.jsx';
 import { useT } from '../i18n/index.jsx';
@@ -18,6 +18,12 @@ export default function EditorEtapas({ stages, aoMudar, onFechar }) {
   const [apagando, setApagando] = useState(null);
   const [destino, setDestino] = useState('');
   const [novaNome, setNovaNome] = useState('');
+  // As etapas em memória podem estar velhas (a IA, o Calendly ou outra pessoa moveu leads): busca a contagem ao abrir
+  useEffect(() => {
+    let vivo = true;
+    api('/stages').then((d) => { if (vivo) { setEtapas(d.stages); aoMudar(d.stages); } }).catch(() => {});
+    return () => { vivo = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const aplicar = async (caminho, opcoes) => {
     setErro('');
