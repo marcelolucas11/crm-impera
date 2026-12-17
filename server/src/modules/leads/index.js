@@ -4,7 +4,7 @@ import { get, all, run, tx, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { exigirLogin, exigirPermissao, TELAS_COM_LEADS } from '../auth/middleware.js';
-import { normalizarTelefone, normalizarEmail, texto, idValido, ErroHttp } from '../../util.js';
+import { normalizarTelefone, normalizarEmail, texto, idValido, ErroHttp, semAcento } from '../../util.js';
 import { buscarLead, listarLeads, criarLead, registrarContatoLead, vincularConversasExistentes, alterarLeadsEmMassa, alternarMarcador, marcarLeadsEmMassa, marcarNoShow, sairDoNoShow, noShowAoMoverAMao, TABELAS_DO_KANBAN } from './service.js';
 import { responderJson } from '../../cache.js';
 import { mesmoContatoEmOutros } from '../ambientes/transferencia.js';
@@ -46,9 +46,9 @@ export default {
       const valores = [];
 
       if (busca) {
-        const termo = `%${busca}%`;
+        const termo = semAcento(busca);
         const digitos = busca.replace(/\D/g, '');
-        let cond = 'name LIKE ? OR email LIKE ? OR company LIKE ? OR form_name LIKE ?';
+        let cond = ['name', 'email', 'company', 'form_name'].map((c) => `instr(sem_acento(${c}), ?) > 0`).join(' OR ');
         valores.push(termo, termo, termo, termo);
         if (digitos.length >= 4) {
           cond += ' OR phone LIKE ?';

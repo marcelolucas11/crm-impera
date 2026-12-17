@@ -7,7 +7,7 @@
 import { get, all, run, tx, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { criarLead, encontrarExistente, vincularConversasExistentes } from '../leads/service.js';
-import { ErroHttp, idValido, variantesTelefone } from '../../util.js';
+import { ErroHttp, idValido, variantesTelefone, semAcento } from '../../util.js';
 import { lerJson } from '../../events.js';
 import { confirmarLeitura, refletirNoCelular } from './envio.js';
 import { digitandoAgora } from './presenca.js';
@@ -216,7 +216,7 @@ export function listarConversas({ busca = '', filtro = 'todas', numero = null, h
   const arquivadas = lista.filter((c) => c.arquivada && !c.oculta).length;
   lista = lista.filter((c) => {
     if (termo) {
-      const casa = (c.nome || '').toLowerCase().includes(termo) || (digitos.length >= 3 && (c.telefone || '').includes(digitos)) || chavesNoTexto.has(c.chave);
+      const casa = semAcento(c.nome).includes(semAcento(termo)) || (digitos.length >= 3 && (c.telefone || '').includes(digitos)) || chavesNoTexto.has(c.chave);
       if (!casa) return false;
     } else if (c.oculta) return false;
     if (filtro === 'arquivadas') return c.arquivada;

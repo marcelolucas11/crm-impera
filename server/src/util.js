@@ -2,6 +2,8 @@
 import crypto from 'node:crypto';
 import { logarErroDaRota } from './logs.js';
 
+export { semAcento } from './semAcento.js';
+
 export class ErroHttp extends Error {
   constructor(status, mensagem) {
     super(mensagem);

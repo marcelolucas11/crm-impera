@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { get, all, run } from '../../db.js';
 import { config } from '../../config.js';
 import { lerJson } from '../../events.js';
-import { idValido } from '../../util.js';
+import { idValido, semAcento } from '../../util.js';
 import { estado as estadoNumero } from '../whatsapp/instancias.js';
 import { baixarMidia, absoluto } from '../whatsapp/midia.js';
 import { rotuloFormulario, rotuloPergunta, formulariosConhecidos } from '../yayforms/catalogo.js';
@@ -472,7 +472,7 @@ const IMPL = {
   buscar_leads(e, ctx) {
     const f = ['amb_ok(l.ambiente_id)'];
     const v = [];
-    if (e.busca) { f.push('(l.name LIKE ? OR l.phone LIKE ? OR l.email LIKE ? OR l.company LIKE ?)'); const b = `%${e.busca}%`; v.push(b, `%${String(e.busca).replace(/\D/g, '') || '§'}%`, b, b); }
+    if (e.busca) { f.push('(instr(sem_acento(l.name), ?) > 0 OR l.phone LIKE ? OR instr(sem_acento(l.email), ?) > 0 OR instr(sem_acento(l.company), ?) > 0)'); const b = semAcento(e.busca); v.push(b, `%${String(e.busca).replace(/\D/g, '') || '§'}%`, b, b); }
     if (e.etapa) {
       const id = idValido(e.etapa);
       if (id) { f.push('l.stage_id = ?'); v.push(id); } else { f.push('s.name LIKE ?'); v.push(`%${e.etapa}%`); }
