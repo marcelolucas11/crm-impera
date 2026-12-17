@@ -39,7 +39,8 @@ export default {
       next();
     });
 
-    // Lista para o kanban. Etapas finais (ganho/perdido) mostram só os últimos 30 dias, exceto em buscas.
+    // Lista para o kanban. Etapas finais (ganho/perdido) mostram só os últimos 30 dias, exceto em buscas e nas colunas
+    // pedidas em ?antigos=<id>,<id> (botão "Ver antigos"). "totais" diz quantos leads cada etapa final tem ao todo.
     r.get('/', (req, res) => {
       const busca = String(req.query.q || '').trim();
       const filtros = [];
@@ -56,7 +57,9 @@ export default {
         }
         filtros.push(`(${cond})`);
       } else {
-        filtros.push("(stage_kind = 'open' OR julianday('now') - julianday(stage_changed_at) < 30)");
+        const antigos = String(req.query.antigos || '').split(',').map(idValido).filter(Boolean).slice(0, 50);
+        filtros.push(`(stage_kind = 'open' OR julianday('now') - julianday(stage_changed_at) < 30${antigos.length ? ` OR stage_id IN (${antigos.map(() => '?').join(',')})` : ''})`);
+        valores.push(...antigos);
       }
       if (req.query.atrasados === '1') filtros.push('followup_overdue');
       if (req.query.responsavel === 'eu') {
@@ -67,7 +70,14 @@ export default {
       // Kanban: várias abas e a atualização automática pedem a mesma lista; o cálculo é reaproveitado até algo mudar
       const chave = `leads|${JSON.stringify(filtros)}|${JSON.stringify(valores)}`;
       responderJson(req, res, { chave, tabelas: TABELAS_DO_KANBAN, ttlMs: 20000 },
-        () => ({ leads: listarLeads(filtros, valores), followup_horas: config.followupHours }));
+        () => ({
+          leads: listarLeads(filtros, valores),
+          totais: Object.fromEntries(all(
+            `SELECT s.id, count(l.id) AS n FROM stages s LEFT JOIN leads l ON l.stage_id = s.id AND amb_ok(l.ambiente_id)
+              WHERE s.kind <> 'open' AND amb_ok(s.ambiente_id) GROUP BY s.id`
+          ).map((s) => [s.id, s.n])),
+          followup_horas: config.followupHours,
+        }));
     });
 
     r.post('/', (req, res) => {

@@ -99,10 +99,14 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
     try { localStorage.setItem(CHAVE_FILTROS, JSON.stringify(f)); } catch { /* sem armazenamento */ }
   };
 
+  // Colunas finais em que a pessoa pediu "Ver antigos" (vale até sair do kanban)
+  const antigosRef = useRef([]);
+  const [antigosFora, setAntigosFora] = useState({});
   const cacheLeads = useRef(new Map());
   const carregarLeads = useCallback(async () => {
     const params = new URLSearchParams();
     if (buscaRef.current.trim()) params.set('q', buscaRef.current.trim());
+    if (antigosRef.current.length) params.set('antigos', antigosRef.current.join(','));
     try {
       const d = await api(`/leads?${params}`);
       // Reaproveita o objeto de cada lead que não mudou: os cartões iguais não são redesenhados
@@ -121,6 +125,15 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
         return igual ? antes : lista;
       });
       setHoras(d.followup_horas);
+      // Quantos leads antigos de Fechado/Perdido ficaram de fora em cada coluna (a busca já procura em todos)
+      const fora = {};
+      if (!buscaRef.current.trim()) {
+        for (const [id, total] of Object.entries(d.totais || {})) {
+          const vieram = d.leads.filter((l) => l.stage_id === Number(id)).length;
+          if (total > vieram) fora[id] = { n: total - vieram, total };
+        }
+      }
+      setAntigosFora((antes) => (JSON.stringify(antes) === JSON.stringify(fora) ? antes : fora));
     } catch (e) {
       setErro(e.message);
     }
@@ -298,6 +311,11 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
     aoMudarAlgo();
   };
 
+  const verAntigos = (stageId) => {
+    antigosRef.current = [...new Set([...antigosRef.current, stageId])];
+    return carregarLeads();
+  };
+
   const alternar = (campo) => setFiltros({ ...filtros, [campo]: !filtros[campo] });
 
   return (
@@ -407,7 +425,7 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
       {avisoMassa && selecionados && <div className="faixa-filtros faixa-sucesso">{avisoMassa} <button className="link" onClick={() => setAvisoMassa('')}>OK</button></div>}
 
       <Kanban
-        stages={stages} leads={visiveis} ocultos={ocultos} ordem={ordem} onMover={mover} onAbrir={(l) => setAberto(l.id)} onLimparNotificacao={limparNotificacao}
+        stages={stages} leads={visiveis} ocultos={ocultos} antigosFora={antigosFora} onVerAntigos={verAntigos} ordem={ordem} onMover={mover} onAbrir={(l) => setAberto(l.id)} onLimparNotificacao={limparNotificacao}
         users={users} onMudarResponsavel={mudarResponsavel}
         selecionados={selecionados} onAlternarSelecao={alternarSelecao} onMarcarVarios={marcarVarios}
       />

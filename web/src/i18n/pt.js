@@ -1612,6 +1612,10 @@ export default {
   'ia.followup.salvarTudo': 'Salvar alterações',
 
   // ---------- Aguardando o lead responder + marcadores em massa no kanban (0.38.0) ----------
+  'kanban.coluna.parcial': '{n} de {total}',
+  'kanban.coluna.antigosDica': 'Esta coluna mostra os últimos 30 dias. Mais {n} lead(s) antigo(s) no fim da coluna, em "Ver antigos".',
+  'kanban.coluna.verAntigos': 'Ver antigos ({n})',
+  'kanban.coluna.carregandoAntigos': 'Carregando…',
   'kanban.filtro.aguardandoLead': 'Aguardando o lead responder',
   'kanban.filtro.aguardandoLeadChip': '{n} aguardando o lead',
   'kanban.filtro.aguardandoLeadDica': 'Você (ou a Alice) mandou a última mensagem e o lead ainda não respondeu. Ligações não contam.',

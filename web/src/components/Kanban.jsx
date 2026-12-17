@@ -43,8 +43,11 @@ export function ordenarLeads(lista, ordem) {
  */
 export default function Kanban({
   stages, leads, onMover, onAbrir, onLimparNotificacao, ordem = 'formulario', ocultos = [],
-  users = [], onMudarResponsavel, selecionados = null, onAlternarSelecao, onMarcarVarios,
+  users = [], onMudarResponsavel, selecionados = null, onAlternarSelecao, onMarcarVarios, antigosFora = {}, onVerAntigos,
 }) {
+  const t = useT();
+  const [buscandoAntigos, setBuscandoAntigos] = useState(null);
+  const verAntigos = async (id) => { setBuscandoAntigos(id); try { await onVerAntigos?.(id); } finally { setBuscandoAntigos(null); } };
   const [sobre, setSobre] = useState(null);
   const [tique, setTique] = useState(0);
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) setTique((n) => n + 1); }, 60000); return () => clearInterval(t); }, []);
@@ -63,6 +66,8 @@ export default function Kanban({
     <main className={`kanban ${selecionados ? 'com-barra-selecao' : ''}`}>
       {stages.map((etapa) => {
         const doEstagio = ordenarLeads(leads.filter((l) => l.stage_id === etapa.id), ordem);
+        // Fechado/Perdido trazem só os últimos 30 dias: diz quantos ficaram de fora e deixa carregar
+        const antigos = antigosFora[etapa.id];
         return (
           <section
             key={etapa.id}
@@ -81,7 +86,9 @@ export default function Kanban({
               {selecionados && <MarcarColuna ids={doEstagio.map((l) => l.id)} selecionados={selecionados} onMarcarVarios={onMarcarVarios} nome={etapa.name} />}
               <span className="ponto" style={{ background: etapa.color }} />
               <h3>{etapa.name}</h3>
-              <span className="contagem">{doEstagio.length}</span>
+              <span className="contagem" title={antigos ? t('kanban.coluna.antigosDica', { n: antigos.n }) : undefined}>
+                {antigos ? t('kanban.coluna.parcial', { n: doEstagio.length, total: antigos.total }) : doEstagio.length}
+              </span>
             </header>
             <div className="coluna-cartoes">
               {doEstagio.map((lead) => (
@@ -90,6 +97,11 @@ export default function Kanban({
                   modoSelecao={Boolean(selecionados)} selecionado={Boolean(selecionados?.has(lead.id))} onAlternarSelecao={fn.onAlternarSelecao} />
               ))}
               {!doEstagio.length && <div className="vazio">Arraste leads para cá</div>}
+              {antigos && (
+                <button type="button" className="btn btn-pequeno coluna-antigos" disabled={buscandoAntigos === etapa.id} onClick={() => verAntigos(etapa.id)}>
+                  {t(buscandoAntigos === etapa.id ? 'kanban.coluna.carregandoAntigos' : 'kanban.coluna.verAntigos', { n: antigos.n })}
+                </button>
+              )}
             </div>
           </section>
         );
