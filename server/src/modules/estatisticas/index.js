@@ -39,6 +39,10 @@ function janela({ dias, inicio, fim }) {
   return { inicioMs: agoraMs - d * DIA_MS, fimMs: agoraMs + 1000 };
 }
 
+// Quando a pessoa entrou (não quando o cartão foi criado): um lote importado não conta como leads novos do dia.
+const entrada = (t = '') => `COALESCE(${t}entrada_em, ${t}created_at)`;
+// Lead que já tinha entrado há mais de um dia quando chegou ao CRM: a equipe não tinha como responder antes disso
+const naoImportado = (t = '') => `julianday(${t}created_at) - julianday(${entrada(t)}) <= 1`;
 // Data em que a pessoa marcou a reunião (created_at = quando a reunião foi importada para o CRM)
 const AGENDADA_EM = 'COALESCE(booked_at, created_at)';
 
@@ -52,7 +56,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   const horas = config.followupHours;
   const atrasoSql = `(julianday('now') - julianday(COALESCE(l.last_contact_at, l.created_at))) * 24 > ?`;
   // Ambientes: tudo filtrado pelo ambiente (ou pelos ambientes da visão "Todos") — leads e reuniões têm ambiente_id
-  const noPeriodo = 'created_at >= ? AND created_at < ? AND amb_ok(ambiente_id)';
+  const noPeriodo = `${entrada()} >= ? AND ${entrada()} < ? AND amb_ok(ambiente_id)`;
   const p = [desde, ate];
 
   // --- Entrada e resposta ---
@@ -65,9 +69,10 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   ).n;
   const tempos = all(
     `SELECT max(0, (julianday(first_contact_at) - julianday(created_at)) * 1440) AS minutos
-       FROM leads WHERE ${noPeriodo} AND first_contact_at IS NOT NULL`,
+       FROM leads WHERE ${noPeriodo} AND first_contact_at IS NOT NULL AND ${naoImportado()}`,
     p
   ).map((r) => r.minutos);
+  const novosNaHora = get(`SELECT count(*) n FROM leads WHERE ${noPeriodo} AND ${naoImportado()}`, p).n;
   const em1h = tempos.filter((m) => m <= 60).length;
 
   // --- Situação agora ---
@@ -103,7 +108,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
        FROM (
          SELECT COALESCE(json_extract(l.extra, '$.parcial'), 0) = 0 AS completo,
                 EXISTS (SELECT 1 FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'active') AS agendou
-           FROM leads l WHERE l.source = 'yayforms' AND l.created_at >= ? AND l.created_at < ? AND amb_ok(l.ambiente_id)
+           FROM leads l WHERE l.source = 'yayforms' AND ${entrada('l.')} >= ? AND ${entrada('l.')} < ? AND amb_ok(l.ambiente_id)
        )`,
     p
   );
@@ -113,7 +118,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   const diaLocal = (ms) => new Date(ms + fusoMin * 60000).toISOString().slice(0, 10);
   const porDiaBanco = new Map(
     all(
-      `SELECT date(created_at, ?) AS dia, count(*) AS entradas, sum(first_contact_at IS NOT NULL) AS respondidos
+      `SELECT date(${entrada()}, ?) AS dia, count(*) AS entradas, sum(first_contact_at IS NOT NULL) AS respondidos
          FROM leads WHERE ${noPeriodo} GROUP BY dia`,
       [fuso, ...p]
     ).map((r) => [r.dia, r])
@@ -165,7 +170,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
             sum(s.kind = 'open') AS abertos,
             sum(s.kind = 'open' AND ${atrasoSql}) AS atrasados,
             sum(s.kind = 'open' AND l.waiting_since IS NOT NULL) AS aguardando,
-            sum(l.created_at >= ? AND l.created_at < ? AND l.first_contact_at IS NOT NULL) AS respondidos_periodo,
+            sum(${entrada('l.')} >= ? AND ${entrada('l.')} < ? AND l.first_contact_at IS NOT NULL) AS respondidos_periodo,
             sum(s.kind = 'won' AND l.stage_changed_at >= ? AND l.stage_changed_at < ?) AS ganhos_periodo
        FROM leads l JOIN stages s ON s.id = l.stage_id LEFT JOIN users u ON u.id = l.owner_id
       WHERE amb_ok(l.ambiente_id)
@@ -180,7 +185,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   for (const h of all(
     `SELECT e.lead_id, json_extract(e.data, '$.para') AS para
        FROM lead_events e JOIN leads l ON l.id = e.lead_id
-      WHERE e.type = 'stage_changed' AND l.created_at >= ? AND l.created_at < ? AND amb_ok(l.ambiente_id)`,
+      WHERE e.type = 'stage_changed' AND ${entrada('l.')} >= ? AND ${entrada('l.')} < ? AND amb_ok(l.ambiente_id)`,
     p
   )) {
     const id = idPorNome.get(String(h.para || '').trim().toLowerCase());
@@ -190,9 +195,9 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   }
   const chavesUtm = new Set();
   const leadsPeriodo = all(
-    `SELECT id, name, created_at, stage_id, source, first_contact_at IS NOT NULL AS respondido,
+    `SELECT id, name, ${entrada()} AS entrou, stage_id, source, first_contact_at IS NOT NULL AS respondido,
             json_extract(extra, '$.utm') AS utm
-       FROM leads WHERE ${noPeriodo} ORDER BY created_at`,
+       FROM leads WHERE ${noPeriodo} ORDER BY entrou`,
     p
   ).map((l) => {
     const utm = {};
@@ -205,7 +210,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
     return {
       id: l.id,
       n: l.name || null,
-      c: l.created_at,
+      c: l.entrou,
       s: representante.get(l.stage_id) ?? l.stage_id,
       p: [...(passou.get(l.id) || [])],
       r: l.respondido ? 1 : 0,
@@ -227,7 +232,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
       tempo_resposta_mediana_min: tempos.length ? Math.round(mediana(tempos)) : null,
       tempo_resposta_media_min: tempos.length ? Math.round(tempos.reduce((a, b) => a + b, 0) / tempos.length) : null,
       respondidos_em_1h: em1h,
-      taxa_resposta_1h: pct(em1h, novos),
+      taxa_resposta_1h: pct(em1h, novosNaHora),
     },
     agora: {
       abertos,
@@ -275,10 +280,10 @@ export function rankingPorAmbiente(ids, { dias = 30, inicio, fim } = {}) {
   const horas = config.followupHours;
   return ids.map((id) => noAmbiente(id, () => {
     const p = [desde, ate];
-    const base = 'FROM leads l WHERE l.created_at >= ? AND l.created_at < ? AND amb_ok(l.ambiente_id)';
+    const base = `FROM leads l WHERE ${entrada('l.')} >= ? AND ${entrada('l.')} < ? AND amb_ok(l.ambiente_id)`;
     const recebidos = get(`SELECT count(*) n ${base}`, p).n;
     const respondidos = get(`SELECT count(*) n ${base} AND l.first_contact_at IS NOT NULL`, p).n;
-    const tempos = all(`SELECT max(0, (julianday(l.first_contact_at) - julianday(l.created_at)) * 1440) AS m ${base} AND l.first_contact_at IS NOT NULL`, p).map((r) => r.m);
+    const tempos = all(`SELECT max(0, (julianday(l.first_contact_at) - julianday(l.created_at)) * 1440) AS m ${base} AND l.first_contact_at IS NOT NULL AND ${naoImportado('l.')}`, p).map((r) => r.m);
     const abertos = get("SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND amb_ok(l.ambiente_id)").n;
     const atrasados = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND amb_ok(l.ambiente_id)
       AND (julianday('now') - julianday(COALESCE(l.last_contact_at, l.created_at))) * 24 > ?`, [horas]).n;

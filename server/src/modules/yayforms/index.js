@@ -6,7 +6,7 @@ import { get, all, run, tx, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
-import { criarLead, encontrarExistente, vincularConversasExistentes } from '../leads/service.js';
+import { criarLead, atualizarEntrada, encontrarExistente, vincularConversasExistentes } from '../leads/service.js';
 import { interpretarPayload, extrairInicio, extrairSituacao, extrairLocalizacao } from './parser.js';
 import { idValido, iguaisSeguro } from '../../util.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
@@ -118,6 +118,7 @@ function gravarFormularioNoLead(leadId, dados, { mesmaResposta }) {
      WHERE id = ?`,
     [JSON.stringify(novo), dados.name, dados.phone, dados.email, dados.iniciadoEm, agora(), leadId]
   );
+  atualizarEntrada(leadId);
   // Lead que chegou sem telefone (resposta parcial) e agora ganhou um: liga as conversas de WhatsApp
   if (!linha.phone && dados.phone) vincularConversasExistentes(leadId, dados.phone);
   return { eraParcial: Boolean(extra.parcial), ficouParcial: novo.parcial };
@@ -150,6 +151,7 @@ function processar(body) {
          WHERE id = ?`,
         [dados.name, dados.phone, dados.email, dados.iniciadoEm, agora(), existente]
       );
+      atualizarEntrada(existente);
       if (dados.localizacao) gravarLocalizacao(existente, dados.localizacao);
       registrarEvento({ leadId: existente, type: 'form_resubmitted', data: detalhes });
       // Telefone novo neste lead: puxa a conversa de WhatsApp que já existia com ele
@@ -159,7 +161,10 @@ function processar(body) {
     }
 
     const leadId = criarLead({ name: dados.name, phone: dados.phone, email: dados.email, source: 'yayforms', extra: { ...detalhes, localizacao: dados.localizacao } });
-    if (dados.iniciadoEm) run('UPDATE leads SET form_started_at = ? WHERE id = ?', [dados.iniciadoEm, leadId]);
+    if (dados.iniciadoEm) {
+      run('UPDATE leads SET form_started_at = ? WHERE id = ?', [dados.iniciadoEm, leadId]);
+      atualizarEntrada(leadId);
+    }
     registrarEvento({ leadId, type: dados.completo ? 'form_submitted' : 'form_partial', data: detalhes });
     return { leadId, novo: true };
   });
@@ -292,6 +297,7 @@ function preencherInicioDosAntigos() {
       const { iniciadoEm } = extrairInicio(lerJson(ev.payload) || {});
       if (!iniciadoEm) continue;
       run('UPDATE leads SET form_started_at = ? WHERE id = ? AND form_started_at IS NULL', [iniciadoEm, ev.lead_id]);
+      atualizarEntrada(ev.lead_id);
       feitos.add(ev.lead_id);
       preenchidos++;
     }
