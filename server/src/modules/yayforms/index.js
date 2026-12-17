@@ -7,6 +7,7 @@ import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
 import { criarLead, atualizarEntrada, encontrarExistente, vincularConversasExistentes } from '../leads/service.js';
+import { leadSoDoCalendly, passarReunioes } from '../calendly/duplicados.js';
 import { interpretarPayload, extrairInicio, extrairSituacao, extrairLocalizacao } from './parser.js';
 import { idValido, iguaisSeguro } from '../../util.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
@@ -129,12 +130,35 @@ function gravarLocalizacao(leadId, localizacao) {
   run("UPDATE leads SET extra = json_set(COALESCE(extra, '{}'), '$.localizacao', json(?)) WHERE id = ?", [JSON.stringify(localizacao), leadId]);
 }
 
+// Cartão criado pela reunião do Calendly que agora recebeu o formulário: passa a ser um lead do formulário
+function completarLeadDoCalendly(leadId, dados) {
+  const { name, extra } = get('SELECT name, extra FROM leads WHERE id = ?', [leadId]);
+  const antes = lerJson(extra) || {};
+  gravarFormularioNoLead(leadId, dados, { mesmaResposta: false });
+  // O telefone do formulário é o WhatsApp; o do Calendly é só o do lembrete por SMS
+  run(
+    `UPDATE leads SET source = 'yayforms', phone = COALESCE(?, phone),
+       extra = json_set(extra, '$.calendly', json(?), '$.parcial', json(?)) WHERE id = ?`,
+    [dados.phone, JSON.stringify({ evento: antes.formulario || null, nome: name || null, respostas: antes.respostas || [] }), JSON.stringify(!dados.completo), leadId]
+  );
+  if (dados.phone) vincularConversasExistentes(leadId, dados.phone);
+  atualizarEntrada(leadId);
+  registrarEvento({ leadId, type: dados.completo ? 'form_submitted' : 'form_partial', data: detalhesDe(dados) });
+}
+
 function processar(body) {
   const dados = lerDados(body);
   const detalhes = detalhesDe(dados);
 
   return tx(() => {
     const existente = encontrarExistente({ phone: dados.phone, email: dados.email });
+    // A reunião chegou antes do formulário e já criou um cartão: é ele que recebe o formulário, em vez de nascer outro
+    const doCalendly = leadSoDoCalendly(dados.respostaId);
+    if (doCalendly && (!existente || existente === doCalendly.id)) {
+      completarLeadDoCalendly(doCalendly.id, dados);
+      return { leadId: doCalendly.id, novo: true };
+    }
+    if (doCalendly) passarReunioes(doCalendly.id, existente); // a pessoa já era lead: a reunião vai para o cartão dela
     if (existente) {
       const extra = lerJson(get('SELECT extra FROM leads WHERE id = ?', [existente])?.extra) || {};
       if (extra.parcial && dados.completo) {
@@ -231,7 +255,10 @@ async function receberDistribuido(eventoId, body, { esperouMs = 0 } = {}) {
   let destino = anterior ? { ambienteId: anterior.ambiente_id ?? ambientePrincipal(), modo: 'existente', motivo: 'mesma resposta do formulário' } : null;
   if (!destino) {
     const dados = lerDados(body);
-    destino = await decidirDestino({ phone: dados.phone, email: dados.email }, { esperouMs });
+    // A reunião já criou um cartão para esta resposta: o formulário vai para o ambiente dele
+    const doCalendly = !semAmbiente(() => encontrarExistente({ phone: dados.phone, email: dados.email })) && semAmbiente(() => leadSoDoCalendly(respostaId));
+    if (doCalendly) destino = { ambienteId: doCalendly.ambiente_id ?? ambientePrincipal(), modo: 'existente', motivo: 'a reunião do Calendly chegou antes do formulário' };
+    else destino = await decidirDestino({ phone: dados.phone, email: dados.email }, { esperouMs });
   }
   if (destino.esperar) {
     run("UPDATE webhook_events SET status = 'aguardando_distribuicao' WHERE id = ?", [eventoId]);

@@ -5,6 +5,7 @@ import { config } from '../../config.js';
 import { exigirLogin, exigirPermissao, TELAS_COM_LEADS, exigirConfigAmbiente as exigirAdmin } from '../auth/middleware.js';
 import { paraCadaAmbiente, estadoPorAmbiente } from '../../ambiente.js';
 import { idValido } from '../../util.js';
+import { unirDuplicadosAntigos } from './duplicados.js';
 import { sincronizarCalendly } from './sincronizar.js';
 import { lembreteSeguradoPelaConversa } from '../ia/lembretes.js';
 import { tokenCalendly, conectarComToken, removerToken, montarStatus } from './token.js';
@@ -14,6 +15,11 @@ let timer = null;
 export default {
   name: 'calendly',
   register(app) {
+    try {
+      unirDuplicadosAntigos();
+    } catch (err) {
+      console.error('[calendly] não consegui unir os cartões duplicados antigos:', err.message);
+    }
     app.get('/api/calendly/status', exigirLogin, exigirAdmin, (req, res) => {
       res.json(montarStatus());
     });
