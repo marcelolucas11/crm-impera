@@ -41,6 +41,19 @@ test('catálogo: dá nome em português aos erros mais comuns', () => {
   // Código de desconexão do WhatsApp → nome
   assert.equal(cat.codigoDaDesconexao(401), 'WA_DESCONECTADO_CELULAR');
   assert.equal(cat.codigoDaDesconexao(440), 'WA_ABERTO_EM_OUTRO_LUGAR');
+  // 500 + "Stream Errored" é o WhatsApp fechando a conexão (volta sozinho), não sessão corrompida
+  assert.equal(cat.codigoDaDesconexao(500, 'Stream Errored (ack)'), 'WA_ENCERROU_CONEXAO');
+  assert.equal(cat.codigoDaDesconexao(500, 'Bad session'), 'WA_SESSAO_CORROMPIDA');
+  for (const [mensagem, esperado] of [
+    ['Número #1: Stream Errored (ack) (código 500)', 'WA_ENCERROU_CONEXAO'],
+    ['Número #1: Stream Errored (conflict) (código 440)', 'WA_ABERTO_EM_OUTRO_LUGAR'],
+    ['[whatsapp #1] importação pausada: O número desconectou no meio da importação.', 'WA_IMPORTACAO_PAUSADA'],
+    ['Closing open session in favor of incoming prekey bundle', 'WA_CHAVES_RENOVADAS'],
+  ]) {
+    const e = cat.classificar({ mensagem, origem: 'whatsapp' });
+    assert.equal(e.codigo, esperado, mensagem);
+    if (esperado !== 'WA_ABERTO_EM_OUTRO_LUGAR') assert.equal(e.nivel, 'aviso', mensagem);
+  }
   // Códigos únicos e todos com explicação
   const codigos = cat.CATALOGO.map((e) => e.codigo);
   assert.equal(new Set(codigos).size, codigos.length);

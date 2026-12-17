@@ -179,6 +179,26 @@ export const CATALOGO = [
 
   // ------------------------------------------------------------------ WhatsApp (mensagens da biblioteca Baileys, em inglês)
   {
+    codigo: 'WA_IMPORTACAO_PAUSADA', nome: 'Importação do histórico pausada', grupo: 'whatsapp', nivel: 'aviso',
+    padroes: [/importação pausada/i],
+    significa: 'O número caiu (ou a importação automática foi desligada) enquanto o CRM buscava mensagens antigas no celular. Nenhuma mensagem se perdeu.',
+    fazer: 'Nada: continua sozinha, da conversa em que parou, quando o número reconecta.',
+  },
+  {
+    codigo: 'WA_CHAVES_RENOVADAS', nome: 'WhatsApp renovou as chaves de um contato', grupo: 'whatsapp', nivel: 'aviso', tecnico: true,
+    padroes: [/closing (stale )?(open )?session/i, /incoming prekey bundle/i],
+    significa: 'Um contato trocou de aparelho ou reinstalou o WhatsApp, e o CRM trocou as chaves de segurança da conversa com ele. É o funcionamento normal.',
+    fazer: 'Nada.',
+  },
+  {
+    codigo: 'WA_ENCERROU_CONEXAO', nome: 'WhatsApp encerrou a conexão', grupo: 'whatsapp', nivel: 'aviso', tecnico: true,
+    padroes: [/stream errored \((?!conflict)[^)]*\)(?!.*código (401|440|515))/i],
+    origens: ['whatsapp'],
+    tela: 'O WhatsApp encerrou a conexão e o número está voltando sozinho. Espere ele aparecer como "Conectado" e tente de novo.',
+    significa: 'O WhatsApp fechou a conexão deste número e o CRM reconectou sozinho, em geral em segundos. O login continua valendo.',
+    fazer: 'Nada: não precisa ler o QR code de novo. Se repetir várias vezes por dia, veja no detalhe "motivo_do_whatsapp" e "minutos_conectado" e mande para quem cuida do CRM.',
+  },
+  {
     codigo: 'WA_DESCONECTADO_CELULAR', nome: 'WhatsApp desconectado pelo celular', grupo: 'whatsapp', nivel: 'erro', tecnico: true,
     padroes: [/intentional logout/i, /logged ?out/i, /desconectado pelo celular/i, /sessão encerrada pelo celular/i],
     significa: 'O número saiu do CRM: alguém removeu o CRM em "Aparelhos conectados" no celular, ou o próprio WhatsApp encerrou a sessão.',
@@ -634,7 +654,10 @@ export function textoParaTela(entrada, original) {
 }
 
 /** Converte o código de desconexão do Baileys (statusCode) no código do catálogo */
-export function codigoDaDesconexao(statusCode) {
+export function codigoDaDesconexao(statusCode, mensagem = '') {
+  // O Baileys usa 500 ("sessão ruim") para todo encerramento que ele não reconhece. "Stream Errored (ack)" é o WhatsApp
+  // fechando a conexão: o número volta sozinho, com o mesmo login.
+  if (Number(statusCode) === 500 && /stream errored/i.test(mensagem)) return 'WA_ENCERROU_CONEXAO';
   return {
     401: 'WA_DESCONECTADO_CELULAR',
     403: 'WA_RECUSOU_NUMERO',

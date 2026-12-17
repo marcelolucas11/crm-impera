@@ -1775,6 +1775,16 @@ export default {
   'logs.semPermissao': 'Você não tem acesso aos logs. Peça a um administrador para liberar em Equipe e integrações → Permissões.',
 
   // ---------- WhatsApp → Kanban de grupos ----------
+  'whatsapp.numeros.historicoAuto': 'Importar histórico automaticamente',
+  'whatsapp.numeros.historicoAutoDica': 'O CRM completa sozinho as conversas antigas, pedindo uma de cada vez ao celular. Desligado: só importa quando alguém clica em "Importar histórico".',
+  'whatsapp.numeros.historicoAutoLigado': 'Importação automática ligada no número {nome}.',
+  'whatsapp.numeros.historicoAutoDesligado': 'Importação automática desligada no número {nome}.',
+  'whatsapp.numeros.quedas': 'Quedas nas últimas 24 h: {hoje}',
+  'whatsapp.numeros.quedasComparadas': 'Quedas nas últimas 24 h: {hoje} (nas 24 h anteriores: {ontem})',
+  'whatsapp.numeros.quedasDica': 'Quantas vezes a conexão deste número caiu e voltou sozinha. O detalhe de cada queda fica em Configurações → Logs.',
+  'whatsapp.numeros.semResposta': 'O celular não respondeu em {n} conversa(s). O CRM tenta de novo depois de 24 h.',
+  'whatsapp.numeros.pausada': 'Importação pausada: {erro}',
+  'whatsapp.numeros.pausadaContinua': 'Importação pausada: {erro} Continua sozinha quando o número voltar.',
   'whatsapp.grupos.botao': 'Grupos',
   'whatsapp.grupos.botaoDica': 'Kanban de grupos: organizar os grupos de clientes em colunas, com a conversa, tags e comentários',
   'whatsapp.grupos.titulo': 'Kanban de grupos',

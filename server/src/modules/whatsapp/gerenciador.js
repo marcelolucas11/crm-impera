@@ -41,6 +41,8 @@ import * as ff from './ffmpeg.js';
 import { registrarLog } from '../../logs.js';
 import { avisarGancho } from '../../ganchos.js';
 import { codigoDaDesconexao } from '../../catalogoErros.js';
+import { confirmarStatusDosContatos } from './statusDosContatos.js';
+import { anotarPedido, retratoDaQueda, guardarQueda, resumoDasQuedas } from './quedas.js';
 
 const pastaMidia = () => path.join(config.filesDir, 'whatsapp');
 const absoluto = (rel) => path.join(config.filesDir, rel);
@@ -122,12 +124,12 @@ export function definirFabricaSocket(fn, libFalsa) {
 // conectar, renomear); senão é só para atendimento humano.
 export function listarNumeros({ todos = false } = {}) {
   const atual = ambienteAtual();
-  return all(`SELECT id, name, phone, created_at, ambiente_id, ia_atende, rodizio FROM wa_instances ${todos ? '' : 'WHERE num_ok(id)'} ORDER BY id`).map((n) => {
+  return all(`SELECT id, name, phone, created_at, ambiente_id, ia_atende, rodizio, historico_auto FROM wa_instances ${todos ? '' : 'WHERE num_ok(id)'} ORDER BY id`).map((n) => {
     const e = estado(n.id);
     return {
-      ...n, ia_atende: Boolean(n.ia_atende), rodizio: Boolean(n.rodizio),
+      ...n, ia_atende: Boolean(n.ia_atende), rodizio: Boolean(n.rodizio), historico_auto: Boolean(n.historico_auto),
       dono: !atual || n.ambiente_id === atual, ambiente_nome: nomeDoAmbiente(n.ambiente_id),
-      status: e.status, qr: e.qr, erro: e.erro, historico: progressoDe(n.id),
+      status: e.status, qr: e.qr, erro: e.erro, historico: progressoDe(n.id), quedas: resumoDasQuedas(n.id),
     };
   });
 }
@@ -170,6 +172,8 @@ export async function conectar(id) {
   const { sock, saveCreds } = criado;
   e.sock = sock;
   e.abriu = false;
+  // Sem isto o WhatsApp derruba a conexão a cada 50 minutos (ver statusDosContatos.js)
+  confirmarStatusDosContatos(sock, (err) => console.warn(`[whatsapp #${id}] não confirmei o status de um contato:`, err.message));
 
   // Tudo o que chega por este número roda no ambiente dono dele (o lead novo nasce lá, a IA de lá decide).
   // O dono é conferido a cada evento: se o ADM passar o número para outro ambiente, o próximo evento já vai para o novo.
@@ -234,6 +238,7 @@ function aoAtualizarConexao(id, sock, u, lib) {
     e.qr = null;
     e.erro = null;
     e.tentativas = 0;
+    e.conectadoEm = Date.now();
     const telefone = lib.jidDecode(sock.user?.id)?.user;
     if (telefone) run('UPDATE wa_instances SET phone = ? WHERE id = ?', [telefone, id]);
     console.log(`[whatsapp #${id}] conectado${telefone ? ` (${telefone})` : ''}`);
@@ -267,14 +272,18 @@ function aoAtualizarConexao(id, sock, u, lib) {
     // Logs: toda queda do número vira um registro com nome em português (o código do WhatsApp vai no detalhe).
     // Quedas que o CRM resolve sozinho (reconecta) são aviso; as que pedem ação (QR code de novo, número recusado) são erro.
     const textoQueda = u.lastDisconnect?.error?.message || (codigo ? `código ${codigo}` : 'sem resposta');
-    const exigeAcao = [motivos.loggedOut, motivos.forbidden, motivos.connectionReplaced, motivos.badSession, motivos.multideviceMismatch].includes(codigo);
-    const codigoLog = aguardavaQr && codigo !== motivos.restartRequired ? 'WA_QR_EXPIROU' : codigoDaDesconexao(codigo);
+    const codigoLog = aguardavaQr && codigo !== motivos.restartRequired ? 'WA_QR_EXPIROU' : codigoDaDesconexao(codigo, textoQueda);
+    const exigeAcao = codigoLog !== 'WA_ENCERROU_CONEXAO'
+      && [motivos.loggedOut, motivos.forbidden, motivos.connectionReplaced, motivos.badSession, motivos.multideviceMismatch].includes(codigo);
+    const retrato = retratoDaQueda(e, u.lastDisconnect?.error);
+    if (e.conectadoEm) guardarQueda(id, { codigo: codigo ?? null, ...retrato });
+    e.conectadoEm = null;
     registrarLog({
       origem: 'whatsapp',
       nivel: exigeAcao || ['WA_QR_EXPIROU', 'WA_REINICIO_PEDIDO'].includes(codigoLog) ? null : 'aviso',
       codigo: codigoLog,
       mensagem: `Número #${id}: ${textoQueda}${codigo ? ` (código ${codigo})` : ''}`,
-      contexto: { numero: id, codigo_whatsapp: codigo ?? null, tentativa: e.tentativas + 1 },
+      contexto: { numero: id, codigo_whatsapp: codigo ?? null, tentativa: e.tentativas + 1, ...retrato },
       agrupar: id,
     });
     if (codigo === motivos.loggedOut) {
@@ -361,6 +370,7 @@ function fotoNoCache(jid) {
 async function consultarFotoNoWhatsApp(e, jid) {
   let url = null;
   try {
+    anotarPedido(e, 'foto');
     url = await e.sock.profilePictureUrl(jid, 'preview', 8000);
   } catch (err) {
     const codigo = Number(err?.output?.statusCode || err?.data);
