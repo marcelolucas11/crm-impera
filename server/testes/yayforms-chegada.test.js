@@ -1,4 +1,4 @@
-// Chegada do webhook do Yay! Forms (formato V2) de ponta a ponta: localização do lead. Dados inventados.
+// Chegada do webhook do Yay! Forms (formato V2) de ponta a ponta: localização e formulário incompleto. Dados inventados.
 import { prepararBanco, limparBanco } from './ajuda.js';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ process.env.YAYFORMS_WEBHOOK_TOKEN = 'token-do-teste-123456';
 const db = await prepararBanco();
 const express = (await import('express')).default;
 const yay = await import('../src/modules/yayforms/index.js');
-const { extrairLocalizacao } = await import('../src/modules/yayforms/parser.js');
+const { extrairLocalizacao, extrairSituacao } = await import('../src/modules/yayforms/parser.js');
 const { buscarLead, listarLeads } = await import('../src/modules/leads/service.js');
 
 const app = express();
@@ -91,4 +91,45 @@ test('localização: leads antigos são preenchidos pelos webhooks guardados, e 
   assert.equal(buscarLead(sem).extra.localizacao, undefined);
   assert.equal(db.get('SELECT updated_at FROM leads WHERE id = ?', [id]).updated_at, antes);
   assert.equal(yay.preencherLocalizacaoDosAntigos(), 0);
+});
+
+// ------------------------------------------------------------------ formulário incompleto
+
+const incompleta = (op = {}) => { const b = resposta(op); delete b.response.submittedAt; return b; };
+
+test('formulário: resposta V2 sem "submittedAt" é incompleta; quando a pessoa termina, vira completa no mesmo cartão', async () => {
+  const b = incompleta({ id: 'respparcial0001' });
+  assert.deepEqual(extrairSituacao(b), { completo: false, sinal: 'sem submittedAt' });
+  const { lead_id: id, novo } = await enviar(b);
+  assert.equal(novo, true);
+  assert.equal(buscarLead(id).form_partial, true);
+  assert.equal(db.get("SELECT count(*) AS n FROM lead_events WHERE lead_id = ? AND type = 'form_partial'", [id]).n, 1);
+  b.response.submittedAt = '2026-12-01T12:20:00.000Z';
+  b.response.answers.p3 = { fieldTitle: 'Está de acordo?', content: 'Sim' };
+  const r = await enviar(b);
+  assert.equal(r.lead_id, id);
+  assert.equal(buscarLead(id).form_partial, false);
+  assert.equal(db.get("SELECT count(*) AS n FROM lead_events WHERE lead_id = ? AND type = 'form_completed'", [id]).n, 1);
+});
+
+test('formulário: outros formatos sem nenhum sinal continuam contando como completos', () => {
+  assert.equal(extrairSituacao({ response: { answers: {}, createdAt: '2026-12-01T12:00:00Z' } }).completo, true);
+  assert.equal(extrairSituacao({ answers: { a: 'x' } }).completo, true);
+  assert.equal(extrairSituacao(resposta()).completo, true);
+  assert.equal(extrairSituacao({ response: { answers: {}, startedAt: '2026-12-01T12:00:00Z', completed: true } }).completo, true);
+});
+
+test('formulário: leads antigos marcados como completos são corrigidos uma vez, sem criar evento', async () => {
+  const { lead_id: parou } = await enviar(incompleta());
+  const fone = '+5547977776666';
+  const { lead_id: terminou } = await enviar(incompleta({ fone }));
+  await enviar(resposta({ fone })); // respondeu de novo e terminou
+  db.run("UPDATE leads SET extra = json_set(extra, '$.parcial', json('false'))"); // como a versão 0.45 gravava
+  const eventos = () => db.get('SELECT count(*) AS n FROM lead_events').n;
+  const antes = eventos();
+  assert.equal(yay.corrigirParciaisAntigos(), 1);
+  assert.equal(buscarLead(parou).form_partial, true);
+  assert.equal(buscarLead(terminou).form_partial, false);
+  assert.equal(eventos(), antes);
+  assert.equal(yay.corrigirParciaisAntigos(), 0);
 });

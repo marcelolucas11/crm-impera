@@ -174,9 +174,11 @@ export function extrairInicio(body) {
 // ---- Resposta completa ou parcial ----
 // Com "Enviar respostas incompletas" ligado no formulário, o Yay! Forms manda a resposta parcial depois do tempo de
 // inatividade e, se a pessoa voltar e terminar, a completa com o MESMO ID de resposta. Procuramos primeiro um indicador
-// explícito; sem ele, "submittedAt" vazio = parcial. Sem nenhum sinal, conta como completa (comportamento de antes).
+// explícito; sem ele, "submittedAt" vazio = parcial. No formato V2 a parcial chega SEM o campo "submittedAt" (só com
+// "startedAt"), então a falta dele também é parcial. Em outros formatos, sem nenhum sinal, conta como completa.
 const CAMPOS_COMPLETO = ['completed', 'isCompleted', 'is_completed', 'complete', 'isComplete', 'finished', 'isFinished', 'submitted', 'isSubmitted'];
 const CAMPOS_PARCIAL = ['partial', 'isPartial', 'is_partial', 'incomplete', 'isIncomplete', 'draft', 'isDraft'];
+const SEM_ENVIO = 'sem submittedAt';
 const RE_PARCIAL = /partial|parcial|incomplet|draft|abandon/i;
 const RE_COMPLETO = /\b(complete|completed|completa|submitted|finished)\b/i;
 
@@ -197,6 +199,7 @@ export function extrairSituacao(body) {
   for (const c of CAMPOS_ENVIO) {
     if (r && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, c)) return { completo: Boolean(lerDataYay(r[c])), sinal: c };
   }
+  if (r && typeof r === 'object' && r.answers && r.startedAt) return { completo: false, sinal: SEM_ENVIO };
   return { completo: true, sinal: null };
 }
 

@@ -326,6 +326,36 @@ export function preencherLocalizacaoDosAntigos() {
   }
 }
 
+// Até a versão 0.45 a resposta parcial do formato V2 era gravada como completa. Uma vez só, confere os leads pelos webhooks
+// guardados: basta um webhook concluído para o lead ser completo. Não cria evento nem avisa ninguém (nada é enviado).
+export function corrigirParciaisAntigos() {
+  if (lerEstado('yayforms').parciais_corrigidos) return 0;
+  try {
+    const situacao = new Map(); // lead → { completo, sinal }
+    for (const ev of all("SELECT lead_id, payload FROM webhook_events WHERE source = 'yayforms' AND lead_id IS NOT NULL AND status IN ('processed', 'duplicado') ORDER BY id")) {
+      const s = extrairSituacao(lerJson(ev.payload) || {});
+      if (!situacao.get(ev.lead_id)?.completo) situacao.set(ev.lead_id, s);
+    }
+    let n = 0;
+    tx(() => {
+      for (const [leadId, s] of situacao) {
+        if (s.completo) continue;
+        n += Number(run(
+          `UPDATE leads SET extra = json_set(extra, '$.parcial', json('true'), '$.sinal_parcial', ?)
+            WHERE id = ? AND json_extract(extra, '$.form_id') IS NOT NULL AND COALESCE(json_extract(extra, '$.parcial'), 0) = 0`,
+          [s.sinal, leadId]
+        ).changes);
+      }
+      salvarEstado('yayforms', { parciais_corrigidos: agora() });
+    });
+    if (n) console.log(`[yayforms] ${n} lead(s) antigo(s) com formulário incompleto estavam como completo: corrigidos`);
+    return n;
+  } catch (err) {
+    console.error('[yayforms] não consegui conferir os formulários incompletos antigos:', err.message);
+    return 0;
+  }
+}
+
 let relogio = null;
 let relogioDistribuicao = null;
 
@@ -350,6 +380,7 @@ export default {
   register(app) {
     preencherInicioDosAntigos();
     preencherLocalizacaoDosAntigos();
+    corrigirParciaisAntigos();
     esquecerCache();
     const r = Router();
 
