@@ -177,6 +177,7 @@ export default {
   'estatisticas.funil.conversao': 'Conversão {de} → {para}',
   'estatisticas.funil.maiorQueda': 'Maior queda: {de} → {para}',
   'estatisticas.funil.passaram': '{p} seguiram',
+  'estatisticas.funil.desvio': '{p} passaram por aqui',
   'estatisticas.funil.agora': '{n} aqui agora',
 
   'estatisticas.hora.titulo': 'Entrada de leads por hora',

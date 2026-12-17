@@ -148,7 +148,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
   ).map(({ form_id, nome, ...r }) => ({ formulario: rotuloFormulario(form_id, nome), form_id, ...r }));
   // Na visão "Todos" as colunas de mesmo nome e tipo dos vários ambientes viram uma só
   const etapasBrutas = all(
-    `SELECT s.id, s.name AS nome, s.color AS cor, s.kind AS tipo, s.position AS posicao, count(l.id) AS total
+    `SELECT s.id, s.name AS nome, s.color AS cor, s.kind AS tipo, s.role AS papel, s.position AS posicao, count(l.id) AS total
        FROM stages s LEFT JOIN leads l ON l.stage_id = s.id
       WHERE amb_ok(s.ambiente_id)
       GROUP BY s.id ORDER BY s.position, s.id`
