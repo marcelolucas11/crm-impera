@@ -13,6 +13,7 @@ import { ChipResponsavel, ChipWhatsApp } from './SeletoresRapidos.jsx';
 import { BarraSelecao, CriarPublico } from './SelecaoKanban.jsx';
 import ListaReunioes from './reunioes/ListaReunioes.jsx';
 import { useT } from '../i18n/index.jsx';
+import { contarSituacoes } from '../situacoes.js';
 
 const ATUALIZAR_A_CADA_MS = 30000;
 const CHAVE_FILTROS = 'crm.filtros.kanban';
@@ -161,13 +162,7 @@ export default function KanbanPagina({ user, stages, users, carregarEtapas, aoMu
   useEvento('organizador', (d) => { if (d?.varredura || d?.movidos) carregarLeads(); });
 
   const visiveis = useMemo(() => aplicarFiltros(leads, filtros, user), [leads, filtros, user]);
-  const atrasados = useMemo(() => leads.filter((l) => l.followup_overdue).length, [leads]);
-  const aguardando = useMemo(() => leads.filter((l) => l.waiting_since).length, [leads]);
-  const nuncaContatados = useMemo(() => leads.filter((l) => !l.first_contact_at).length, [leads]);
-  const fechando = useMemo(() => leads.filter((l) => l.closing_since).length, [leads]);
-  const semResposta = useMemo(() => leads.filter((l) => l.sem_resposta).length, [leads]);
-  const iaChamou = useMemo(() => leads.filter((l) => l.ia_aguardando).length, [leads]);
-  const aguardandoLead = useMemo(() => leads.filter((l) => l.aguardando_lead_desde).length, [leads]);
+  const { atrasados, aguardando, nuncaContatado: nuncaContatados, fechando, semResposta, iaChamou, aguardandoLead } = useMemo(() => contarSituacoes(leads), [leads]);
   // Reuniões que ainda vão acontecer hoje (para o número no botão "Reuniões")
   const reunioesHoje = useMemo(() => {
     const hoje = new Date().toDateString();
