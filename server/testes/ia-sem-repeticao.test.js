@@ -119,3 +119,47 @@ test('Alice: saudação automática dos Disparos já cumprimentou — a 1ª mens
   assert.match(textoDoPedido(), /apresente-se sem cumprimentar de novo/);
   assert.deepEqual(enviadas, ['Aqui é a Alice, da Impera Services. Tudo ótimo!', 'Me conta do seu negócio?']);
 });
+
+// ------------------------------------------------------------------ 0.46.0: pergunta já respondida
+
+test('perguntas já feitas: cada uma com a resposta do lead, na conversa inteira', () => {
+  const eu = (texto) => ({ from_me: 1, texto });
+  const lead = (texto) => ({ from_me: 0, texto });
+  assert.deepEqual(rep.perguntasFeitas([
+    eu('Oi! Aqui é a Alice. Você já trabalha com sorteios?'), lead('sim'), lead('há 2 anos'),
+    eu('Que legal. Qual é o seu investimento por mês?'), eu('Consegue me contar?'), lead('uns 5 mil'),
+    eu('Anotado.'), lead('e vocês atendem todo o Brasil?'),
+    eu('Atendemos sim! Você prefere falar de manhã ou de tarde?'),
+  ]), [
+    { pergunta: 'Você já trabalha com sorteios?', resposta: 'sim / há 2 anos' },
+    { pergunta: 'Qual é o seu investimento por mês?', resposta: 'uns 5 mil' },
+    { pergunta: 'Consegue me contar?', resposta: 'uns 5 mil' },
+    { pergunta: 'Você prefere falar de manhã ou de tarde?', resposta: null },
+  ]);
+  // A mesma pergunta feita de novo não perde a resposta que já tinha
+  assert.deepEqual(rep.perguntasFeitas([eu('Qual o seu nicho hoje?'), lead('rifas'), eu('Qual o seu nicho hoje?')]), [{ pergunta: 'Qual o seu nicho hoje?', resposta: 'rifas' }]);
+  assert.deepEqual(rep.perguntasFeitas([lead('quanto custa isso aí?')]), []);
+});
+
+test('Alice: pergunta respondida lá no começo (fora das últimas 20 mensagens) vai no pedido como já respondida', async () => {
+  await preparar();
+  const jid = '5511911119009@s.whatsapp.net';
+  run('INSERT INTO wa_contacts (jid, phone, push_name) VALUES (?, ?, ?)', [jid, '5511911119009', 'Rita']);
+  msg(jid, 'oi', { minutosAtras: 200 });
+  const c = motor.aoReceberMensagem({ instanciaId: 1, chatJid: jid });
+  msg(jid, 'Você já anuncia na Meta hoje?', { deMim: true, minutosAtras: 190, origem: 'ia' });
+  msg(jid, 'ja sim, faz um ano', { minutosAtras: 189 });
+  for (let i = 0; i < 12; i++) {
+    msg(jid, `Comentário número ${i} da atendente`, { deMim: true, minutosAtras: 180 - i * 10, origem: 'ia' });
+    msg(jid, `resposta ${i}`, { minutosAtras: 179 - i * 10 });
+  }
+  msg(jid, 'e aí, como funciona?');
+  respostaModelo = { mensagens: ['Funciona assim.'], acao: 'responder' };
+  await motor.processarConversa(c.id);
+  const t = textoDoPedido();
+  assert.match(t, /Perguntamos: "Você já anuncia na Meta hoje\?" → o lead respondeu: "ja sim, faz um ano"/);
+  assert.doesNotMatch(t.split('<conversa>')[1], /faz um ano/); // já saiu das últimas mensagens
+  assert.match(t, /<ja_perguntado> e <conversa>/); // continua sendo só dado do lead
+  const sistema = JSON.stringify(pedidos.at(-1).system);
+  assert.match(sistema, /Pergunta já respondida não se repete/);
+});
