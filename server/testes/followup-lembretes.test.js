@@ -111,6 +111,26 @@ test('resposta que chegou sem passar pelo gancho (WhatsApp offline): quebra ante
   assert.equal(enviadas.length, 0);
 });
 
+test('o número caiu na hora do toque: espera ele voltar, sem contar como erro nem como envio', async () => {
+  await preparar();
+  const leadId = await criarLeadDireto({ nome: 'Ana Souza', telefone: '5511911113041' });
+  fu.colocarNoFollowup(leadId);
+  relogio += 24 * H + 60000;
+  fu.definirDependencias({ enviar: async () => { throw new Error('O WhatsApp não aceitou a mensagem: Connection Closed'); } });
+  for (let i = 0; i < 4; i++) {
+    vencer(leadId);
+    assert.equal((await fu.processarFollowup(linha(leadId).id)).feito, 'tentar_de_novo');
+  }
+  assert.equal(linha(leadId).status, 'ativo');
+  assert.equal(linha(leadId).falhas, 0);
+  assert.equal(linha(leadId).etapa, 0);
+  assert.match(linha(leadId).motivo, /reconectar/);
+  fu.definirDependencias({ enviar: async (n, destino, dados) => gravarEnviada(destino, dados) });
+  vencer(leadId);
+  assert.equal((await fu.processarFollowup(linha(leadId).id)).feito, 'enviado');
+  assert.equal(enviadas.length, 1);
+});
+
 test('a IA vê que o lead pediu para parar: não envia e encerra como "pulado"', async () => {
   await preparar();
   const leadId = await criarLeadDireto({ nome: 'Dani', telefone: '5511911113005' });

@@ -27,6 +27,7 @@ import { jaCumprimentouHoje, tirarRepeticoes } from './repeticao.js';
 import { dadosDoFormulario } from './formulario.js';
 import { perguntarModelo, lerJsonDaResposta, registrar, ErroIA, somarUso } from './cliente.js';
 import { bloqueioAgora, depoisDeEnviar, falhaDeEnvio, meiaNoiteNoFuso, ocuparEnvio, liberarEnvio } from './protecao.js';
+import { ehFalhaDeConexao } from '../whatsapp/falhas.js';
 
 const ESTADO = 'ia_followup';
 const ESTADO_RITMO = 'ia_followup_ritmo';
@@ -625,7 +626,7 @@ async function enviarComoPessoa(numeroId, leadId, mensagens) {
     await Promise.race([
       deps.enviar(numeroId, { leadId }, { texto, automatico: true, origem: 'followup', semPrevia: true }),
       new Promise((_, rej) => setTimeout(() => rej(new ErroIA('O WhatsApp não respondeu ao envio a tempo', { temporario: true })), 90000).unref?.()),
-    ]);
+    ]).catch((err) => { err.enviadas = enviadas; throw err; });
     enviadas++;
   }
   return enviadas;
@@ -716,8 +717,16 @@ export async function processarFollowup(id) {
   } catch (err) {
     // Trava dos ambientes barrou (número de outro ambiente / Alice desligada nele): não insiste
     if (err?.bloqueado) { encerrar(fu, 'pulado', err.message.slice(0, 300)); return { feito: 'bloqueado', motivo: err.message }; }
-    falhaDeEnvio();
-    return falhou(fu, `Envio: ${err.message}`, 10);
+    if (!ehFalhaDeConexao(err)) {
+      falhaDeEnvio();
+      return falhou(fu, `Envio: ${err.message}`, 10);
+    }
+    // Queda do número: não conta como erro do toque. Se algum balão já saiu, o toque está feito (não repete o que o lead leu)
+    if (!err.enviadas) {
+      adiar(deps.agora() + 3 * MIN, 'Esperando o número de WhatsApp reconectar');
+      return { feito: 'tentar_de_novo', motivo: err.message };
+    }
+    enviadas = err.enviadas;
   }
   if (!enviadas) return { feito: 'interrompido' };
   for (const m of escrito.mensagens.slice(0, enviadas)) registrar(null, 'enviada', `follow-up: ${m}`.slice(0, 200));

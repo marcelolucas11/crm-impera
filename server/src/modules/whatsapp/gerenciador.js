@@ -39,6 +39,7 @@ import { enviadaRecente } from './envio.js';
 import { religarTudo } from './ligacao.js';
 import * as ff from './ffmpeg.js';
 import { registrarLog } from '../../logs.js';
+import { avisarGancho } from '../../ganchos.js';
 import { codigoDaDesconexao } from '../../catalogoErros.js';
 
 const pastaMidia = () => path.join(config.filesDir, 'whatsapp');
@@ -245,6 +246,7 @@ function aoAtualizarConexao(id, sock, u, lib) {
     });
     // Conexão nova pelo QR code: depois que o celular mandar o histórico, o CRM completa os 90 dias
     aoConectar(id, { conexaoNova: Boolean(e.mostrouQr || e.conexaoNova) });
+    avisarGancho('whatsapp:conectou', { instanciaId: id });
     e.conexaoNova = false;
     setTimeout(() => { if (socketConectado(id)) completarNomesDosGrupos(lib, sock).catch(() => {}); }, 20000).unref?.();
     avisar({ numeros: true });

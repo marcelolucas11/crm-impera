@@ -23,6 +23,7 @@ import { lerConfig as lerConfigIa } from './config.js';
 import { primeiroNome } from './prompt.js';
 import { registrar, ErroIA } from './cliente.js';
 import { depoisDeEnviar, falhaDeEnvio, ocuparEnvio, liberarEnvio, envioOcupado } from './protecao.js';
+import { ehFalhaDeConexao } from '../whatsapp/falhas.js';
 import { faixasDaJanela, dentroDasFaixas, primeiroDentro, ultimoDentro } from './horario.js';
 import { variantesTelefone } from '../../util.js';
 import { sortearVersao } from './followup.js';
@@ -237,7 +238,8 @@ function semLink(linha) {
 // Última mensagem trocada com o lead até um momento (de qualquer lado; ligação não conta), em ms. 0 = nenhuma.
 function ultimaMensagemEm(leadId, ateMs = null) {
   const t = get(
-    `SELECT max(timestamp) AS t FROM wa_messages WHERE lead_id = ? AND type <> 'chamada' AND num_dono(instance_id)${ateMs === null ? '' : ' AND timestamp <= ?'}`,
+    `SELECT max(timestamp) AS t FROM wa_messages WHERE lead_id = ? AND type <> 'chamada' AND num_dono(instance_id)
+       AND NOT (from_me = 1 AND COALESCE(status, 2) = 0)${ateMs === null ? '' : ' AND timestamp <= ?'}`,
     ateMs === null ? [leadId] : [leadId, new Date(ateMs).toISOString()]
   )?.t;
   return t ? Date.parse(t) || 0 : 0;
@@ -328,6 +330,17 @@ export async function enviarLembrete(item, cfg = lerConfigLembretes()) {
   // Nunca no meio da conversa: espera o silêncio (o lembrete continua valendo até o prazo dele)
   if (emConversa(lead.id, cfg, agoraMs)) return { feito: 'conversa_em_andamento' };
 
+  // O envio anterior passou do prazo mas chegou ao WhatsApp: não manda duas vezes
+  const jaSaiu = get(
+    `SELECT body FROM wa_messages WHERE lead_id = ? AND from_me = 1 AND status >= 2 AND timestamp >= ? AND json_valid(extra) AND json_extract(extra, '$.origem') = 'lembrete'
+      ORDER BY timestamp DESC LIMIT 1`,
+    [lead.id, new Date(agoraMs - marco.tolerancia * MIN).toISOString()]
+  );
+  if (jaSaiu) {
+    run('INSERT INTO ia_lembretes (evento_uri, inicio, marco, lead_id, status, texto) VALUES (?, ?, ?, ?, \'enviado\', ?) ON CONFLICT DO NOTHING', [evento.uri, evento.start_time, marco.id, lead.id, jaSaiu.body]);
+    return { feito: 'ja_enviado' };
+  }
+
   // Números da Alice deste ambiente (dono do Calendly): nunca o número de outra pessoa
   const numeroId = await deps.numeroDisponivel(ambientePrincipal() ? numerosDaIa() : (ia.numero_ids || []));
   if (!numeroId) return { feito: 'sem_numero' };
@@ -364,7 +377,7 @@ export async function enviarLembrete(item, cfg = lerConfigLembretes()) {
       run("UPDATE ia_lembretes SET status = 'pulado', detalhe = ? WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [err.message.slice(0, 300), evento.uri, evento.start_time, marco.id]);
       return { feito: 'bloqueado', motivo: err.message };
     }
-    falhaDeEnvio();
+    if (!ehFalhaDeConexao(err)) falhaDeEnvio(); // queda do número não é sinal de spam
     // Libera para tentar de novo no próximo ciclo (ainda dentro da tolerância)
     run("DELETE FROM ia_lembretes WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [evento.uri, evento.start_time, marco.id]);
     registrar(null, 'lembrete_erro', `lead #${lead.id} (${marco.id}): ${err.message}`.slice(0, 300));
