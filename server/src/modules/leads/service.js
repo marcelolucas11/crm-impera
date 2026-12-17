@@ -23,6 +23,7 @@ export const BASE_LEADS = `
     json_extract(l.extra, '$.form_id') AS form_id,
     json_extract(l.extra, '$.respostas') AS form_answers,
     json_extract(l.extra, '$.parcial') AS form_partial,
+    json_extract(l.extra, '$.localizacao') AS local_json,
     (SELECT m.timestamp FROM wa_messages m WHERE m.lead_id = l.id ORDER BY m.timestamp DESC LIMIT 1) AS last_msg_at,
     (SELECT m.from_me FROM wa_messages m WHERE m.lead_id = l.id ORDER BY m.timestamp DESC LIMIT 1) AS last_msg_from_me,
     l.notif_cleared_at,
@@ -73,7 +74,8 @@ export function aguardandoLeadDesde(row) {
 // Ajusta tipos vindos do SQLite (0/1 → booleano, texto JSON → objeto)
 export function mapearLead(row, { comExtra = false } = {}) {
   if (!row) return null;
-  const { extra, form_answers, ...resto } = row;
+  const { extra, form_answers, local_json, ...resto } = row;
+  const local = lerJson(local_json);
   const respostas = lerJson(form_answers);
   // Nunca mostra código do Yay! Forms: formulário e perguntas sem nome ganham um rótulo legível
   const comRotulo = (lista) =>
@@ -87,6 +89,8 @@ export function mapearLead(row, { comExtra = false } = {}) {
     sem_resposta: semResposta(row),
     aguardando_lead_desde: aguardandoLeadDesde(row),
     form_partial: Boolean(row.form_partial),
+    // Para o cartão (o CEP fica só na ficha)
+    localizacao: local && typeof local === 'object' ? { cidade: local.cidade, estado: local.estado, uf: local.uf, pais: local.pais, pais_codigo: local.pais_codigo } : null,
     respostas: Array.isArray(respostas) ? respostas.map((r) => ({ id: r.id || null, pergunta: rotuloPergunta(r.pergunta, r.id), resposta: r.resposta })) : [],
   };
   if (comExtra) {

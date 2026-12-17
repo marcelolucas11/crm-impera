@@ -7,7 +7,7 @@ import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
 import { criarLead, encontrarExistente, vincularConversasExistentes } from '../leads/service.js';
-import { interpretarPayload, extrairInicio, extrairSituacao } from './parser.js';
+import { interpretarPayload, extrairInicio, extrairSituacao, extrairLocalizacao } from './parser.js';
 import { idValido, iguaisSeguro } from '../../util.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { aoReceberLeadYay } from '../disparos/servico.js';
@@ -109,6 +109,7 @@ function gravarFormularioNoLead(leadId, dados, { mesmaResposta }) {
     iniciado_em: extra.iniciado_em || dados.iniciadoEm,
     campo_inicio: extra.campo_inicio || dados.campoInicio,
     parcial: mesmaResposta ? Boolean(extra.parcial) && !dados.completo : !dados.completo,
+    localizacao: dados.localizacao || extra.localizacao || null, // webhook sem localização não apaga a que já existia
   };
   run(
     `UPDATE leads SET extra = ?,
@@ -120,6 +121,11 @@ function gravarFormularioNoLead(leadId, dados, { mesmaResposta }) {
   // Lead que chegou sem telefone (resposta parcial) e agora ganhou um: liga as conversas de WhatsApp
   if (!linha.phone && dados.phone) vincularConversasExistentes(leadId, dados.phone);
   return { eraParcial: Boolean(extra.parcial), ficouParcial: novo.parcial };
+}
+
+// A localização fica só no lead (não se repete em cada evento do histórico)
+function gravarLocalizacao(leadId, localizacao) {
+  run("UPDATE leads SET extra = json_set(COALESCE(extra, '{}'), '$.localizacao', json(?)) WHERE id = ?", [JSON.stringify(localizacao), leadId]);
 }
 
 function processar(body) {
@@ -144,6 +150,7 @@ function processar(body) {
          WHERE id = ?`,
         [dados.name, dados.phone, dados.email, dados.iniciadoEm, agora(), existente]
       );
+      if (dados.localizacao) gravarLocalizacao(existente, dados.localizacao);
       registrarEvento({ leadId: existente, type: 'form_resubmitted', data: detalhes });
       // Telefone novo neste lead: puxa a conversa de WhatsApp que já existia com ele
       const telefone = get('SELECT phone FROM leads WHERE id = ?', [existente])?.phone;
@@ -151,7 +158,7 @@ function processar(body) {
       return { leadId: existente, novo: false };
     }
 
-    const leadId = criarLead({ name: dados.name, phone: dados.phone, email: dados.email, source: 'yayforms', extra: detalhes });
+    const leadId = criarLead({ name: dados.name, phone: dados.phone, email: dados.email, source: 'yayforms', extra: { ...detalhes, localizacao: dados.localizacao } });
     if (dados.iniciadoEm) run('UPDATE leads SET form_started_at = ? WHERE id = ?', [dados.iniciadoEm, leadId]);
     registrarEvento({ leadId, type: dados.completo ? 'form_submitted' : 'form_partial', data: detalhes });
     return { leadId, novo: true };
@@ -294,6 +301,31 @@ function preencherInicioDosAntigos() {
   }
 }
 
+// Leads de antes da versão 0.46: lê a localização nos webhooks guardados (o mais novo que tiver). Só mexe em quem está sem.
+export function preencherLocalizacaoDosAntigos() {
+  try {
+    const pendentes = all(
+      `SELECT e.lead_id, e.payload FROM webhook_events e JOIN leads l ON l.id = e.lead_id
+        WHERE e.source = 'yayforms' AND e.status IN ('processed', 'duplicado') AND json_extract(l.extra, '$.localizacao') IS NULL
+          AND json_extract(e.payload, '$.response.geolocation') IS NOT NULL
+        ORDER BY e.id DESC`
+    );
+    const feitos = new Set();
+    for (const ev of pendentes) {
+      if (feitos.has(ev.lead_id)) continue;
+      const local = extrairLocalizacao(lerJson(ev.payload) || {});
+      if (!local) continue;
+      gravarLocalizacao(ev.lead_id, local);
+      feitos.add(ev.lead_id);
+    }
+    if (feitos.size) console.log(`[yayforms] localização preenchida em ${feitos.size} lead(s) antigo(s)`);
+    return feitos.size;
+  } catch (err) {
+    console.error('[yayforms] não consegui preencher a localização dos leads antigos:', err.message);
+    return 0;
+  }
+}
+
 let relogio = null;
 let relogioDistribuicao = null;
 
@@ -317,6 +349,7 @@ export default {
   },
   register(app) {
     preencherInicioDosAntigos();
+    preencherLocalizacaoDosAntigos();
     esquecerCache();
     const r = Router();
 

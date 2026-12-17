@@ -1,6 +1,6 @@
 import { memo, useState, useEffect, useRef, useMemo } from 'react';
-import { formatarTelefone, tempoDesde, dataCurta, dataHora } from '../utils.js';
-import { CalendarDays, MessageCircle, CircleDashed, BellRing, X, Check, Minus, UserX, Bot, Thermometer } from 'lucide-react';
+import { formatarTelefone, tempoDesde, dataCurta, dataHora, localizacaoCurta } from '../utils.js';
+import { CalendarDays, MessageCircle, CircleDashed, BellRing, X, Check, Minus, UserX, Bot, Thermometer, MapPin } from 'lucide-react';
 import Avatar from './Avatar.jsx';
 import { FotoUsuario } from './FotoUsuario.jsx';
 import MenuFlutuante, { OpcaoMenu, TituloMenu } from './MenuFlutuante.jsx';
@@ -100,7 +100,7 @@ export default function Kanban({
 
 export const CAMPOS_FIXOS = [
   ['telefone', 'Telefone'], ['email', 'E-mail'], ['data', 'Data de preenchimento'], ['iniciado', 'Iniciado há…'],
-  ['resposta', 'Última resposta no WhatsApp'], ['origem', 'Origem / formulário'], ['responsavel', 'Responsável'],
+  ['resposta', 'Última resposta no WhatsApp'], ['origem', 'Origem / formulário'], ['localizacao', 'Localização'], ['responsavel', 'Responsável'],
 ];
 
 function dataDia(d) {
@@ -255,6 +255,9 @@ const Cartao = memo(function Cartao({ lead, onAbrir, onLimparNotificacao, oculto
       )}
       <div className="cartao-tags">
         {ver('origem') && <span className={`tag tag-${lead.source}`}>{lead.form_name || ORIGENS[lead.source] || 'Manual'}</span>}
+        {ver('localizacao') && localizacaoCurta(lead.localizacao) && (
+          <span className="tag tag-local" title={tr('kanban.local.dica')}><MapPin size={11} strokeWidth={2} /> {localizacaoCurta(lead.localizacao)}</span>
+        )}
         {lead.form_partial && <span className="tag tag-parcial" title="Começou o formulário e não terminou (resposta parcial do Yay! Forms)"><CircleDashed size={11} strokeWidth={2} /> Form. incompleto</span>}
         {lead.source === 'yayforms' && !lead.form_partial && !(lead.meetings_active > 0) && (
           <span className="tag tag-sem-agenda" title="Completou o formulário e ainda não agendou reunião no Calendly">Não agendou</span>

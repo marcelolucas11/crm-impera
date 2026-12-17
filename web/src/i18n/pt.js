@@ -593,6 +593,11 @@ export default {
   // ---------- Kanban → no-show (o lead agendou a reunião e não apareceu)
   'kanban.ficha.noShow.botao': 'Não compareceu (no-show)',
   'kanban.ficha.noShow.botaoDica': 'O lead agendou e não apareceu: vai para a coluna No-show e a reunião não conta como feita',
+  'kanban.local.cidade': 'cidade',
+  'kanban.local.estado': 'estado',
+  'kanban.local.pais': 'país',
+  'kanban.local.cep': 'CEP',
+  'kanban.local.dica': 'Localização aproximada, registrada pelo Yay! Forms quando a pessoa preencheu o formulário',
   'kanban.ficha.lembreteSegurado': 'O lembrete de {marco} não saiu porque vocês estavam conversando.',
   'kanban.ficha.colocarLink': 'Colocar o link na mensagem',
   'kanban.ficha.colocarLinkDica': 'Escreve o link da reunião na caixa de mensagem. Você revisa e envia.',

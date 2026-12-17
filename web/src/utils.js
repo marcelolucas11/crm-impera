@@ -31,6 +31,13 @@ export function dataHora(data) {
   return new Date(data).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
+// "Cidade, UF" no Brasil; "Cidade, País" fora dele. Vazio quando não há localização.
+export function localizacaoCurta(l) {
+  if (!l) return '';
+  const brasil = !l.pais_codigo || l.pais_codigo === 'BR';
+  return [l.cidade, brasil ? (l.uf || l.estado || (l.cidade ? null : l.pais)) : l.pais].filter(Boolean).join(', ');
+}
+
 export function dataCurta(data) {
   if (!data) return '';
   const d = new Date(data);

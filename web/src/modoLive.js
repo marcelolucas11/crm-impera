@@ -93,6 +93,7 @@ function cobrirEmail(e) {
 
 const RE_EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 const RE_TELEFONE = /(?<![\w•])\+?\d[\d\s().-]{7,}\d(?![\w•])/g;
+const RE_CEP = /(\bCEP\b:?\s*)(\d[\d.\- ]{2,9}\d)/gi;
 const RE_ARROBA = /(?<![^\s([,;:"'])@([\w.]{2,30})(?![\w.•])/g;
 
 // ---------- Dicionário de nomes dos leads ----------
@@ -163,6 +164,7 @@ export function mascararTexto(texto) {
     const n = (m.match(/\d/g) || []).length;
     return n >= 10 && n <= 13 ? cobrirTelefone(m) : m;
   });
+  s = s.replace(RE_CEP, (m, rotulo, n) => rotulo + PONTO.repeat(n.length));
   s = s.replace(RE_ARROBA, (m, u) => `@${u.slice(0, 1)}${PONTO.repeat(u.length - 1)}`);
   return s;
 }

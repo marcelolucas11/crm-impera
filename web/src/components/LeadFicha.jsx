@@ -4,7 +4,7 @@ import { useEvento } from '../tempoReal.js';
 import { formatarTelefone, linkWhatsApp, tempoDesde, dataHora, dataCurta } from '../utils.js';
 import Conversa from './Conversa.jsx';
 import { preencherMensagem } from './chat/Compositor.jsx';
-import { Hourglass, Handshake, TriangleAlert, CalendarDays, CircleDashed, PhoneCall, Camera as IconeInstagram, ExternalLink, CalendarX2, Repeat, BellRing, CircleX } from 'lucide-react';
+import { Hourglass, Handshake, TriangleAlert, CalendarDays, CircleDashed, PhoneCall, Camera as IconeInstagram, ExternalLink, CalendarX2, Repeat, BellRing, CircleX, MapPin } from 'lucide-react';
 import Avatar from './Avatar.jsx';
 import { useT } from '../i18n/index.jsx';
 import { pode } from '../permissoes.js';
@@ -297,6 +297,8 @@ export default function LeadFicha({
   const respostas = lead?.extra?.respostas || [];
   const utm = lead?.extra?.utm || {};
   const variaveis = lead?.extra?.variaveis || {};
+  const local = lead?.extra?.localizacao || null;
+  const etiquetasLocal = local ? ['cidade', 'estado', 'pais', 'cep'].filter((k) => local[k]).map((k) => [k, `${t(`kanban.local.${k}`)}: ${local[k]}`]) : [];
   const titulo = lead ? lead.name || formatarTelefone(lead.phone) || lead.email || `Lead #${lead.id}` : 'Carregando…';
 
   return (
@@ -504,8 +506,11 @@ export default function LeadFicha({
               </dl>
             </>
           )}
-          {(Object.keys(utm).length > 0 || Object.keys(variaveis).length > 0) && (
+          {(Object.keys(utm).length > 0 || Object.keys(variaveis).length > 0 || etiquetasLocal.length > 0) && (
             <div className="utms">
+              {etiquetasLocal.map(([k, texto], i) => (
+                <span key={`l-${k}`} className="tag tag-local" title={t('kanban.local.dica')}>{i === 0 && <MapPin size={11} strokeWidth={2} />} {texto}</span>
+              ))}
               {Object.entries(variaveis).map(([k, v]) => <span key={`v-${k}`} className="tag tag-variavel">{k === 'score' ? 'pontuação' : k}: {v}</span>)}
               {Object.entries(utm).map(([k, v]) => <span key={k} className="tag">{k.replace('utm_', '')}: {v}</span>)}
             </div>
