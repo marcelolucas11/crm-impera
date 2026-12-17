@@ -77,6 +77,12 @@
 }
 .ia-toast svg { color: var(--led-ambar, #f2a53a); flex: 0 0 auto; margin-top: 2px; }
 .ia-toast-acoes { display: flex; gap: 6px; margin-top: 8px; }
+/* "A IA passou um lead": no canto esquerdo, longe da caixa de resposta da ficha e do WhatsApp (que ficam embaixo à direita).
+   No celular a caixa ocupa todo o rodapé, então o aviso vai para cima. */
+.ia-toast-passagem { left: 18px; right: auto; }
+@media (max-width: 820px) {
+  .ia-toast-passagem { left: 10px; right: 10px; max-width: none; bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 64px); }
+}
 
 
 /* Diretrizes (prompts) */

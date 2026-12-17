@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import { semAcento } from './semAcento.js';
 
 let db = null;
 // Consultas preparadas reaproveitadas. Tem teto: consultas montadas com listas de tamanho variável (IN (?, ?, ...))
@@ -23,6 +24,8 @@ export function registrarFuncaoSql(nome, fn) {
   funcoesSql.set(nome, fn);
   if (db) db.function(nome, { deterministic: false, useBigIntArguments: false }, fn);
 }
+// sem_acento(nome): para buscas. O LIKE do SQLite só ignora maiúsculas de A a Z: "josue" não achava "Josué"
+registrarFuncaoSql('sem_acento', (x) => (x === null || x === undefined ? null : semAcento(x)));
 
 export function abrirBanco(arquivo = config.dbFile) {
   if (db) return db;

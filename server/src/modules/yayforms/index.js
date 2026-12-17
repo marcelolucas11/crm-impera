@@ -6,8 +6,9 @@ import { get, all, run, tx, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
-import { criarLead, encontrarExistente, vincularConversasExistentes } from '../leads/service.js';
-import { interpretarPayload, extrairInicio, extrairSituacao } from './parser.js';
+import { criarLead, atualizarEntrada, encontrarExistente, vincularConversasExistentes } from '../leads/service.js';
+import { leadSoDoCalendly, passarReunioes } from '../calendly/duplicados.js';
+import { interpretarPayload, extrairInicio, extrairSituacao, extrairLocalizacao } from './parser.js';
 import { idValido, iguaisSeguro } from '../../util.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { aoReceberLeadYay } from '../disparos/servico.js';
@@ -109,6 +110,7 @@ function gravarFormularioNoLead(leadId, dados, { mesmaResposta }) {
     iniciado_em: extra.iniciado_em || dados.iniciadoEm,
     campo_inicio: extra.campo_inicio || dados.campoInicio,
     parcial: mesmaResposta ? Boolean(extra.parcial) && !dados.completo : !dados.completo,
+    localizacao: dados.localizacao || extra.localizacao || null, // webhook sem localização não apaga a que já existia
   };
   run(
     `UPDATE leads SET extra = ?,
@@ -117,9 +119,31 @@ function gravarFormularioNoLead(leadId, dados, { mesmaResposta }) {
      WHERE id = ?`,
     [JSON.stringify(novo), dados.name, dados.phone, dados.email, dados.iniciadoEm, agora(), leadId]
   );
+  atualizarEntrada(leadId);
   // Lead que chegou sem telefone (resposta parcial) e agora ganhou um: liga as conversas de WhatsApp
   if (!linha.phone && dados.phone) vincularConversasExistentes(leadId, dados.phone);
   return { eraParcial: Boolean(extra.parcial), ficouParcial: novo.parcial };
+}
+
+// A localização fica só no lead (não se repete em cada evento do histórico)
+function gravarLocalizacao(leadId, localizacao) {
+  run("UPDATE leads SET extra = json_set(COALESCE(extra, '{}'), '$.localizacao', json(?)) WHERE id = ?", [JSON.stringify(localizacao), leadId]);
+}
+
+// Cartão criado pela reunião do Calendly que agora recebeu o formulário: passa a ser um lead do formulário
+function completarLeadDoCalendly(leadId, dados) {
+  const { name, extra } = get('SELECT name, extra FROM leads WHERE id = ?', [leadId]);
+  const antes = lerJson(extra) || {};
+  gravarFormularioNoLead(leadId, dados, { mesmaResposta: false });
+  // O telefone do formulário é o WhatsApp; o do Calendly é só o do lembrete por SMS
+  run(
+    `UPDATE leads SET source = 'yayforms', phone = COALESCE(?, phone),
+       extra = json_set(extra, '$.calendly', json(?), '$.parcial', json(?)) WHERE id = ?`,
+    [dados.phone, JSON.stringify({ evento: antes.formulario || null, nome: name || null, respostas: antes.respostas || [] }), JSON.stringify(!dados.completo), leadId]
+  );
+  if (dados.phone) vincularConversasExistentes(leadId, dados.phone);
+  atualizarEntrada(leadId);
+  registrarEvento({ leadId, type: dados.completo ? 'form_submitted' : 'form_partial', data: detalhesDe(dados) });
 }
 
 function processar(body) {
@@ -128,6 +152,13 @@ function processar(body) {
 
   return tx(() => {
     const existente = encontrarExistente({ phone: dados.phone, email: dados.email });
+    // A reunião chegou antes do formulário e já criou um cartão: é ele que recebe o formulário, em vez de nascer outro
+    const doCalendly = leadSoDoCalendly(dados.respostaId);
+    if (doCalendly && (!existente || existente === doCalendly.id)) {
+      completarLeadDoCalendly(doCalendly.id, dados);
+      return { leadId: doCalendly.id, novo: true };
+    }
+    if (doCalendly) passarReunioes(doCalendly.id, existente); // a pessoa já era lead: a reunião vai para o cartão dela
     if (existente) {
       const extra = lerJson(get('SELECT extra FROM leads WHERE id = ?', [existente])?.extra) || {};
       if (extra.parcial && dados.completo) {
@@ -144,6 +175,8 @@ function processar(body) {
          WHERE id = ?`,
         [dados.name, dados.phone, dados.email, dados.iniciadoEm, agora(), existente]
       );
+      atualizarEntrada(existente);
+      if (dados.localizacao) gravarLocalizacao(existente, dados.localizacao);
       registrarEvento({ leadId: existente, type: 'form_resubmitted', data: detalhes });
       // Telefone novo neste lead: puxa a conversa de WhatsApp que já existia com ele
       const telefone = get('SELECT phone FROM leads WHERE id = ?', [existente])?.phone;
@@ -151,8 +184,11 @@ function processar(body) {
       return { leadId: existente, novo: false };
     }
 
-    const leadId = criarLead({ name: dados.name, phone: dados.phone, email: dados.email, source: 'yayforms', extra: detalhes });
-    if (dados.iniciadoEm) run('UPDATE leads SET form_started_at = ? WHERE id = ?', [dados.iniciadoEm, leadId]);
+    const leadId = criarLead({ name: dados.name, phone: dados.phone, email: dados.email, source: 'yayforms', extra: { ...detalhes, localizacao: dados.localizacao } });
+    if (dados.iniciadoEm) {
+      run('UPDATE leads SET form_started_at = ? WHERE id = ?', [dados.iniciadoEm, leadId]);
+      atualizarEntrada(leadId);
+    }
     registrarEvento({ leadId, type: dados.completo ? 'form_submitted' : 'form_partial', data: detalhes });
     return { leadId, novo: true };
   });
@@ -219,7 +255,10 @@ async function receberDistribuido(eventoId, body, { esperouMs = 0 } = {}) {
   let destino = anterior ? { ambienteId: anterior.ambiente_id ?? ambientePrincipal(), modo: 'existente', motivo: 'mesma resposta do formulário' } : null;
   if (!destino) {
     const dados = lerDados(body);
-    destino = await decidirDestino({ phone: dados.phone, email: dados.email }, { esperouMs });
+    // A reunião já criou um cartão para esta resposta: o formulário vai para o ambiente dele
+    const doCalendly = !semAmbiente(() => encontrarExistente({ phone: dados.phone, email: dados.email })) && semAmbiente(() => leadSoDoCalendly(respostaId));
+    if (doCalendly) destino = { ambienteId: doCalendly.ambiente_id ?? ambientePrincipal(), modo: 'existente', motivo: 'a reunião do Calendly chegou antes do formulário' };
+    else destino = await decidirDestino({ phone: dados.phone, email: dados.email }, { esperouMs });
   }
   if (destino.esperar) {
     run("UPDATE webhook_events SET status = 'aguardando_distribuicao' WHERE id = ?", [eventoId]);
@@ -285,12 +324,68 @@ function preencherInicioDosAntigos() {
       const { iniciadoEm } = extrairInicio(lerJson(ev.payload) || {});
       if (!iniciadoEm) continue;
       run('UPDATE leads SET form_started_at = ? WHERE id = ? AND form_started_at IS NULL', [iniciadoEm, ev.lead_id]);
+      atualizarEntrada(ev.lead_id);
       feitos.add(ev.lead_id);
       preenchidos++;
     }
     if (preenchidos) console.log(`[yayforms] horário de início do formulário preenchido em ${preenchidos} lead(s) antigo(s)`);
   } catch (err) {
     console.error('[yayforms] não consegui preencher o início dos leads antigos:', err.message);
+  }
+}
+
+// Leads de antes da versão 0.46: lê a localização nos webhooks guardados (o mais novo que tiver). Só mexe em quem está sem.
+export function preencherLocalizacaoDosAntigos() {
+  try {
+    const pendentes = all(
+      `SELECT e.lead_id, e.payload FROM webhook_events e JOIN leads l ON l.id = e.lead_id
+        WHERE e.source = 'yayforms' AND e.status IN ('processed', 'duplicado') AND json_extract(l.extra, '$.localizacao') IS NULL
+          AND json_extract(e.payload, '$.response.geolocation') IS NOT NULL
+        ORDER BY e.id DESC`
+    );
+    const feitos = new Set();
+    for (const ev of pendentes) {
+      if (feitos.has(ev.lead_id)) continue;
+      const local = extrairLocalizacao(lerJson(ev.payload) || {});
+      if (!local) continue;
+      gravarLocalizacao(ev.lead_id, local);
+      feitos.add(ev.lead_id);
+    }
+    if (feitos.size) console.log(`[yayforms] localização preenchida em ${feitos.size} lead(s) antigo(s)`);
+    return feitos.size;
+  } catch (err) {
+    console.error('[yayforms] não consegui preencher a localização dos leads antigos:', err.message);
+    return 0;
+  }
+}
+
+// Até a versão 0.45 a resposta parcial do formato V2 era gravada como completa. Uma vez só, confere os leads pelos webhooks
+// guardados: basta um webhook concluído para o lead ser completo. Não cria evento nem avisa ninguém (nada é enviado).
+export function corrigirParciaisAntigos() {
+  if (lerEstado('yayforms').parciais_corrigidos) return 0;
+  try {
+    const situacao = new Map(); // lead → { completo, sinal }
+    for (const ev of all("SELECT lead_id, payload FROM webhook_events WHERE source = 'yayforms' AND lead_id IS NOT NULL AND status IN ('processed', 'duplicado') ORDER BY id")) {
+      const s = extrairSituacao(lerJson(ev.payload) || {});
+      if (!situacao.get(ev.lead_id)?.completo) situacao.set(ev.lead_id, s);
+    }
+    let n = 0;
+    tx(() => {
+      for (const [leadId, s] of situacao) {
+        if (s.completo) continue;
+        n += Number(run(
+          `UPDATE leads SET extra = json_set(extra, '$.parcial', json('true'), '$.sinal_parcial', ?)
+            WHERE id = ? AND json_extract(extra, '$.form_id') IS NOT NULL AND COALESCE(json_extract(extra, '$.parcial'), 0) = 0`,
+          [s.sinal, leadId]
+        ).changes);
+      }
+      salvarEstado('yayforms', { parciais_corrigidos: agora() });
+    });
+    if (n) console.log(`[yayforms] ${n} lead(s) antigo(s) com formulário incompleto estavam como completo: corrigidos`);
+    return n;
+  } catch (err) {
+    console.error('[yayforms] não consegui conferir os formulários incompletos antigos:', err.message);
+    return 0;
   }
 }
 
@@ -317,6 +412,8 @@ export default {
   },
   register(app) {
     preencherInicioDosAntigos();
+    preencherLocalizacaoDosAntigos();
+    corrigirParciaisAntigos();
     esquecerCache();
     const r = Router();
 

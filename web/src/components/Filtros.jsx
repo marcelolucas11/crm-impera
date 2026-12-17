@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { MessageCircle, CalendarDays, CircleDashed, BellRing, Bot, Send } from 'lucide-react';
 import { useT } from '../i18n/index.jsx';
+import { SITUACOES, naSituacao } from '../situacoes.js';
 
 export const FILTROS_VAZIOS = {
   comNome: false,
@@ -56,6 +57,8 @@ export function aplicarFiltros(leads, f, user) {
   inicioHoje.setHours(0, 0, 0, 0);
   const limiteData = f.periodo === 'hoje' ? inicioHoje.getTime() : f.periodo === 'todos' ? null : Date.now() - Number(f.periodo) * 86400000;
 
+  const situacoes = Object.keys(SITUACOES).filter((s) => f[s]);
+
   return leads.filter((l) => {
     if (f.comNome && !l.name) return false;
     if (f.semNome && l.name) return false;
@@ -66,17 +69,11 @@ export function aplicarFiltros(leads, f, user) {
     if (f.responsavel === 'eu' && l.owner_id !== user.id) return false;
     if (f.responsavel === 'ninguem' && l.owner_id) return false;
     if (/^\d+$/.test(f.responsavel) && l.owner_id !== Number(f.responsavel)) return false;
-    if (f.atrasados && !l.followup_overdue) return false;
-    if (f.aguardando && !l.waiting_since) return false;
-    if (f.fechando && !l.closing_since) return false;
+    if (situacoes.some((s) => !naSituacao(l, s))) return false;
     if (f.mensagensNovas && !(l.unread_count > 0)) return false;
-    if (f.semResposta && !l.sem_resposta) return false;
-    if (f.aguardandoLead && !l.aguardando_lead_desde) return false;
     if (f.comReuniao && !l.next_meeting_at) return false;
     if (f.agendou && !(l.meetings_active > 0)) return false;
     if (f.semAgendamento && !(l.source === 'yayforms' && !l.form_partial && !(l.meetings_active > 0))) return false;
-    if (f.nuncaContatado && l.first_contact_at) return false;
-    if (f.iaChamou && !l.ia_aguardando) return false;
     if (f.formIncompleto && !l.form_partial) return false;
     if (f.formCompleto && (l.source !== 'yayforms' || l.form_partial)) return false;
     if (limiteData && new Date(l.created_at).getTime() < limiteData) return false;

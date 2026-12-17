@@ -7,7 +7,7 @@ import { avisarConflito } from '../ambientes/avisos.js';
 import { registrarEvento } from '../../events.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { normalizarTelefone, normalizarEmail, texto } from '../../util.js';
-import { criarLead, encontrarExistente, encontrarPorRespostaYay, avancarEtapa, vincularConversasExistentes, sairDoNoShow } from '../leads/service.js';
+import { criarLead, atualizarEntrada, encontrarExistente, encontrarPorRespostaYay, avancarEtapa, vincularConversasExistentes, sairDoNoShow } from '../leads/service.js';
 import { chamar, listarTudo } from './cliente.js';
 import { tokenCalendly } from './token.js';
 import { avisarGancho } from '../../ganchos.js';
@@ -140,6 +140,7 @@ export function aplicarEvento(ev, convidado) {
         convidado?.agendadoEm || ev.created_at || null, convidado?.respostaId || null, ambienteParaGravar(),
       ]
     );
+    if (leadId) atualizarEntrada(leadId); // lead do Calendly: entrou quando agendou, não quando foi importado
     if (conflito && leadId) {
       registrarEvento({
         leadId, type: 'ambiente_conflito',

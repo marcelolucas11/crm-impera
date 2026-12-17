@@ -59,6 +59,42 @@ export function topoBonito(max) {
   return 10 * ordem;
 }
 
+// ---- Funil de vendas
+
+// Colunas que entram no funil por padrão: até a etapa de ganho. O que vem depois dela (pós-venda, lista fria) e o Perdido
+// não são passos da venda.
+export function etapasPadraoDoFunil(etapas) {
+  const ganho = etapas.findLastIndex((s) => s.tipo === 'won');
+  return etapas.filter((s, i) => s.tipo !== 'lost' && (ganho < 0 || i <= ganho)).map((s) => s.id);
+}
+
+// Coluna de desvio: nem todo lead passa por ela no caminho da venda (No-show, Follow-UP e outras sem papel definido).
+// Conta só quem esteve nela de verdade; "chegou até aqui ou além" inventava leads que nunca passaram por ali.
+export const ehDesvio = (etapa) => etapa?.papel === 'no_show' || (etapa?.tipo === 'open' && !etapa?.papel);
+
+/** Linhas do funil: { etapa, total (chegaram), agora (estão nela), desvio } na ordem escolhida */
+export function linhasDoFunil(leads, etapas, passos) {
+  const porId = new Map(etapas.map((s) => [s.id, s]));
+  const primeiraEtapa = etapas[0]?.id;
+  const indice = new Map(passos.map((id, i) => [id, i]));
+  const desvio = passos.map((id) => ehDesvio(porId.get(id)));
+  const total = passos.map(() => 0);
+  const agora = passos.map(() => 0);
+  for (const l of leads) {
+    let alcance = -1;
+    for (const id of etapasDoLead(l, primeiraEtapa)) {
+      const i = indice.get(id);
+      if (i === undefined) continue;
+      if (i > alcance) alcance = i;
+      if (desvio[i]) total[i]++;
+    }
+    for (let i = 0; i <= alcance; i++) if (!desvio[i]) total[i]++;
+    const atual = indice.get(l.s);
+    if (atual !== undefined) agora[atual]++;
+  }
+  return passos.map((id, i) => ({ etapa: porId.get(id), total: total[i], agora: agora[i], desvio: desvio[i] }));
+}
+
 // Etapas pelas quais o lead passou: a atual, as do histórico e a primeira etapa do kanban (todo lead nasce nela)
 export function etapasDoLead(lead, primeiraEtapa) {
   const s = new Set(lead.p);

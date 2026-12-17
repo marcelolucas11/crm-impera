@@ -1,6 +1,8 @@
 // Lembretes de reunião: a Alice avisa o lead 3 dias, 24 h, 12 h, 3 h e 30 min antes da reunião do Calendly.
 //
-//  - Sai mesmo que alguém da equipe esteja conversando com o lead (não depende do estado da IA na conversa).
+//  - Nunca no meio de uma conversa: só sai depois de "silencio_min" minutos (padrão 10) sem mensagem de nenhum dos lados —
+//    lead, equipe (CRM ou celular) ou Alice. Cada mensagem nova recomeça a contagem. Se a conversa não parar até o prazo do
+//    lembrete acabar, ele não sai: fica "pulado" com o motivo CONVERSA e a ficha do lead avisa a equipe.
 //  - Cada lembrete sai uma vez por reunião e horário (reagendou: valem de novo para o novo horário).
 //  - Só sai se o lead agendou ANTES daquele momento (quem agenda para daqui a 2 h recebe só o de 30 min) e dentro da
 //    tolerância de cada um (servidor desligado não dispara lembrete atrasado demais).
@@ -21,6 +23,7 @@ import { lerConfig as lerConfigIa } from './config.js';
 import { primeiroNome } from './prompt.js';
 import { registrar, ErroIA } from './cliente.js';
 import { depoisDeEnviar, falhaDeEnvio, ocuparEnvio, liberarEnvio, envioOcupado } from './protecao.js';
+import { ehFalhaDeConexao } from '../whatsapp/falhas.js';
 import { faixasDaJanela, dentroDasFaixas, primeiroDentro, ultimoDentro } from './horario.js';
 import { variantesTelefone } from '../../util.js';
 import { sortearVersao } from './followup.js';
@@ -34,8 +37,11 @@ export const MARCOS = [
   { id: '24h', minutos: 24 * 60, tolerancia: 3 * 60 },
   { id: '12h', minutos: 12 * 60, tolerancia: 2 * 60 },
   { id: '3h', minutos: 3 * 60, tolerancia: 60 },
-  { id: '30m', minutos: 30, tolerancia: 20 },
+  { id: '30m', minutos: 30, tolerancia: 25 },
 ];
+
+// Motivo do lembrete que não saiu porque a conversa não parou (a ficha do lead usa para avisar a equipe)
+export const CONVERSA = 'Conversa em andamento';
 
 const TEXTOS = {
   '3d': 'Oi, {nome}! Aqui é a {atendente}, da {empresa} 😊 Passando para lembrar da nossa reunião {quando}. Está confirmado para você?\n---\nOi, {nome}, tudo bem? Só lembrando que a nossa reunião ficou para {quando}. Se surgir algum imprevisto, me avisa por aqui!',
@@ -44,6 +50,11 @@ const TEXTOS = {
   '3h': 'Oi, {nome}! Daqui a pouco, às {hora}, temos a nossa reunião. É só entrar por aqui: {link}\n---\n{nome}, hoje às {hora} é a nossa reunião 😊 Link: {link}',
   '30m': '{nome}, falta meia hora para a nossa reunião ({hora}) 🙂 Link: {link}\n---\nJá já começa, {nome}! Às {hora}, neste link: {link}',
 };
+
+// O de 30 min que saiu fora da hora (esperou a conversa parar ou foi ajustado ao horário) não pode dizer "falta meia hora"
+const TEXTO_30M_FORA_DA_HORA = 'Oi, {nome}! Nossa reunião começa às {hora}. É só entrar por aqui: {link}\n---\n{nome}, nossa reunião é às {hora} 😊 Link: {link}';
+const RE_MEIA_HORA = /meia hora|\b30\s*min/i;
+const FOLGA_MEIA_HORA = 5; // minutos
 
 // Quanto cada lembrete pode ser adiantado/atrasado para cair dentro do horário (minutos) — mais longe da reunião,
 // mais folga; o de 30 min quase não mexe (senão perde o sentido)
@@ -60,6 +71,8 @@ export const PADRAO = {
   janela_inicio: '08:00',
   janela_fim: '19:00',
   dias: [1, 2, 3, 4, 5, 6],
+  // Minutos sem mensagem de nenhum dos lados antes de o lembrete sair
+  silencio_min: 10,
 };
 
 const HORA_TXT = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -89,8 +102,11 @@ export function salvarConfigLembretes(entrada = {}) {
     if (!HORA_TXT.test(ini) || !HORA_TXT.test(fim) || ini >= fim) throw new ErroHttp(400, 'Horário dos lembretes inválido: use HH:MM e o fim depois do início');
     if (!dias.length) throw new ErroHttp(400, 'Escolha ao menos um dia da semana para os lembretes');
   }
+  const silencio = Math.round(Number(v('silencio_min')));
+  if (!Number.isFinite(silencio) || silencio < 1 || silencio > 60) throw new ErroHttp(400, 'Os minutos de silêncio antes do lembrete precisam ficar entre 1 e 60');
   const novo = {
     ativo: entrada.ativo === undefined ? atual.ativo : Boolean(entrada.ativo),
+    silencio_min: silencio,
     marcos,
     horario,
     janela_inicio: HORA_TXT.test(ini) ? ini : atual.janela_inicio,
@@ -217,6 +233,33 @@ function semLink(linha) {
   return out.trim();
 }
 
+// ------------------------------------------------------------------ silêncio na conversa
+
+// Última mensagem trocada com o lead até um momento (de qualquer lado; ligação não conta), em ms. 0 = nenhuma.
+function ultimaMensagemEm(leadId, ateMs = null) {
+  const t = get(
+    `SELECT max(timestamp) AS t FROM wa_messages WHERE lead_id = ? AND type <> 'chamada' AND num_dono(instance_id)
+       AND NOT (from_me = 1 AND COALESCE(status, 2) = 0)${ateMs === null ? '' : ' AND timestamp <= ?'}`,
+    ateMs === null ? [leadId] : [leadId, new Date(ateMs).toISOString()]
+  )?.t;
+  return t ? Date.parse(t) || 0 : 0;
+}
+
+/** A conversa com o lead ainda está acontecendo? (alguém mandou mensagem há menos de silencio_min minutos) */
+export function emConversa(leadId, cfg = lerConfigLembretes(), agoraMs = deps.agora()) {
+  const ultima = ultimaMensagemEm(leadId);
+  return ultima > 0 && agoraMs - ultima < cfg.silencio_min * MIN;
+}
+
+// O prazo do lembrete acabou no meio de uma conversa? (para dizer o motivo certo em vez de "servidor fora do ar")
+function conversavamNoPrazo(leadId, cfg, prazoMs) {
+  const ultima = ultimaMensagemEm(leadId, prazoMs);
+  return ultima > 0 && prazoMs - ultima < cfg.silencio_min * MIN;
+}
+
+// Até quando cada lembrete ainda pode sair
+const prazoDo = (marco, emMs, inicioMs) => Math.min(emMs + marco.tolerancia * MIN, inicioMs - 3 * MIN);
+
 // ------------------------------------------------------------------ o que está para sair
 
 /**
@@ -261,11 +304,12 @@ export function lembretesVencidos(cfg = lerConfigLembretes(), agoraMs = deps.ago
       if (agoraMs < p.em) continue;
       if (escolhido) { pular('Já saiu um lembrete mais próximo da reunião'); continue; }
       if (numeroBloqueado) { pular('Número na lista de bloqueio'); continue; }
-      if (agoraMs > p.em + m.tolerancia * MIN || agoraMs > inicio - 3 * MIN) { pular('Passou da hora (servidor fora do ar?)'); continue; }
+      const prazo = prazoDo(m, p.em, inicio);
+      if (agoraMs > prazo) { pular(conversavamNoPrazo(ev.lead_id, cfg, prazo) ? CONVERSA : 'Passou da hora (servidor fora do ar?)'); continue; }
       // Nunca fora do horário: espera a janela abrir (se ainda estiver dentro da tolerância)
       if (!agoraDentro) continue;
       escolhido = m;
-      saida.push({ evento: ev, marco: m, lead: { id: ev.lead_id, name: ev.name, phone: ev.phone }, momento: p.em });
+      saida.push({ evento: ev, marco: m, lead: { id: ev.lead_id, name: ev.name, phone: ev.phone } });
     }
   }
   return saida;
@@ -283,16 +327,26 @@ export async function enviarLembrete(item, cfg = lerConfigLembretes()) {
   // Freio de falhas do número ligado: não insiste agora (o lembrete continua valendo até a tolerância)
   const e = lerEstado('ia_protecao');
   if (e.pausa_falhas_ate && Date.parse(e.pausa_falhas_ate) > agoraMs) return { feito: 'pausa_falhas' };
-  // Conversa acontecendo neste minuto (mensagem há menos de 60 s): espera um pouco para não cortar ninguém,
-  // até metade da tolerância — depois disso manda de qualquer jeito
-  const ultima = get('SELECT max(timestamp) AS t FROM wa_messages WHERE lead_id = ? AND type <> \'chamada\' AND num_dono(instance_id)', [lead.id])?.t;
-  const momento = item.momento ?? Date.parse(evento.start_time) - marco.minutos * MIN;
-  if (ultima && agoraMs - Date.parse(ultima) < 60000 && agoraMs < momento + (marco.tolerancia * MIN) / 2) return { feito: 'conversa_em_andamento' };
+  // Nunca no meio da conversa: espera o silêncio (o lembrete continua valendo até o prazo dele)
+  if (emConversa(lead.id, cfg, agoraMs)) return { feito: 'conversa_em_andamento' };
+
+  // O envio anterior passou do prazo mas chegou ao WhatsApp: não manda duas vezes
+  const jaSaiu = get(
+    `SELECT body FROM wa_messages WHERE lead_id = ? AND from_me = 1 AND status >= 2 AND timestamp >= ? AND json_valid(extra) AND json_extract(extra, '$.origem') = 'lembrete'
+      ORDER BY timestamp DESC LIMIT 1`,
+    [lead.id, new Date(agoraMs - marco.tolerancia * MIN).toISOString()]
+  );
+  if (jaSaiu) {
+    run('INSERT INTO ia_lembretes (evento_uri, inicio, marco, lead_id, status, texto) VALUES (?, ?, ?, ?, \'enviado\', ?) ON CONFLICT DO NOTHING', [evento.uri, evento.start_time, marco.id, lead.id, jaSaiu.body]);
+    return { feito: 'ja_enviado' };
+  }
 
   // Números da Alice deste ambiente (dono do Calendly): nunca o número de outra pessoa
   const numeroId = await deps.numeroDisponivel(ambientePrincipal() ? numerosDaIa() : (ia.numero_ids || []));
   if (!numeroId) return { feito: 'sem_numero' };
-  const texto = montarTexto(cfg.marcos[marco.id].texto, { evento, lead, ia, agoraMs });
+  let texto = montarTexto(cfg.marcos[marco.id].texto, { evento, lead, ia, agoraMs });
+  const foraDaHora = Math.abs(agoraMs - (Date.parse(evento.start_time) - 30 * MIN)) > FOLGA_MEIA_HORA * MIN;
+  if (marco.id === '30m' && foraDaHora && RE_MEIA_HORA.test(texto)) texto = montarTexto(TEXTO_30M_FORA_DA_HORA, { evento, lead, ia, agoraMs });
   if (!texto) {
     run('INSERT INTO ia_lembretes (evento_uri, inicio, marco, lead_id, status, detalhe) VALUES (?, ?, ?, ?, \'pulado\', ?) ON CONFLICT DO NOTHING', [evento.uri, evento.start_time, marco.id, lead.id, 'Texto vazio']);
     return { feito: 'pulado' };
@@ -307,6 +361,12 @@ export async function enviarLembrete(item, cfg = lerConfigLembretes()) {
     await deps.esperar(1500 + Math.round(deps.aleatorio() * 2000));
     if (jid) await Promise.race([deps.digitando(numeroId, jid, 'composing'), deps.esperar(10000)]).catch(() => {});
     await deps.esperar(Math.min(1200 + texto.length * 40, 9000));
+    // Alguém escreveu enquanto o lembrete era "digitado": solta a reserva e volta a esperar o silêncio
+    if (emConversa(lead.id, cfg)) {
+      run("DELETE FROM ia_lembretes WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [evento.uri, evento.start_time, marco.id]);
+      if (jid) await Promise.race([deps.digitando(numeroId, jid, 'paused'), deps.esperar(5000)]).catch(() => {});
+      return { feito: 'conversa_em_andamento' };
+    }
     await Promise.race([
       deps.enviar(numeroId, { leadId: lead.id }, { texto, automatico: true, origem: 'lembrete', semPrevia: false }),
       new Promise((_, rej) => setTimeout(() => rej(new ErroIA('O WhatsApp não respondeu ao envio a tempo', { temporario: true })), 90000).unref?.()),
@@ -317,7 +377,7 @@ export async function enviarLembrete(item, cfg = lerConfigLembretes()) {
       run("UPDATE ia_lembretes SET status = 'pulado', detalhe = ? WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [err.message.slice(0, 300), evento.uri, evento.start_time, marco.id]);
       return { feito: 'bloqueado', motivo: err.message };
     }
-    falhaDeEnvio();
+    if (!ehFalhaDeConexao(err)) falhaDeEnvio(); // queda do número não é sinal de spam
     // Libera para tentar de novo no próximo ciclo (ainda dentro da tolerância)
     run("DELETE FROM ia_lembretes WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [evento.uri, evento.start_time, marco.id]);
     registrar(null, 'lembrete_erro', `lead #${lead.id} (${marco.id}): ${err.message}`.slice(0, 300));
@@ -352,15 +412,18 @@ export function painelLembretes() {
         AND amb_ok(e.ambiente_id) AND amb_ok(l.ambiente_id) ORDER BY e.start_time LIMIT 30`,
     [new Date(agoraMs).toISOString()]
   ).map((ev) => {
-    const feitos = Object.fromEntries(all('SELECT marco, status FROM ia_lembretes WHERE evento_uri = ? AND inicio = ?', [ev.uri, ev.start_time]).map((r) => [r.marco, r.status]));
+    const feitos = Object.fromEntries(all('SELECT marco, status, detalhe FROM ia_lembretes WHERE evento_uri = ? AND inicio = ?', [ev.uri, ev.start_time]).map((r) => [r.marco, r]));
+    const conversando = emConversa(ev.lead_id, cfg, agoraMs);
     const agendouEm = Date.parse(ev.booked_at || ev.created_at) || 0;
     const plano = planoDaReuniao({ inicioMs: Date.parse(ev.start_time), agendouMs: agendouEm, ativos, faixas, fuso: ia.fuso });
     const marcos = ativos.map((m) => {
       const p = plano[m.id];
-      let status = feitos[m.id];
+      let status = feitos[m.id]?.status;
+      if (status === 'pulado' && feitos[m.id].detalhe === CONVERSA) status = 'conversa';
       if (!status) {
         if (p.em === null) status = p.motivo === 'fora_horario' ? 'fora_horario' : 'nao_vale';
-        else status = agoraMs > p.em + m.tolerancia * MIN ? 'nao_vale' : 'agendado';
+        else if (agoraMs > prazoDo(m, p.em, Date.parse(ev.start_time))) status = 'nao_vale';
+        else status = agoraMs >= p.em && conversando ? 'esperando' : 'agendado';
       }
       return { id: m.id, em: new Date(p.em ?? p.ideal).toISOString(), ajustado: p.motivo === 'ajustado', status };
     });
@@ -368,12 +431,25 @@ export function painelLembretes() {
   });
   const enviados = all(
     `SELECT b.marco, b.status, b.texto, b.detalhe, b.inicio, b.created_at, b.lead_id, l.name AS nome FROM ia_lembretes b LEFT JOIN leads l ON l.id = b.lead_id
-      WHERE b.status IN ('enviado', 'erro') AND amb_ok(l.ambiente_id) ORDER BY b.created_at DESC LIMIT 30`
+      WHERE (b.status IN ('enviado', 'erro') OR b.detalhe = ?) AND amb_ok(l.ambiente_id) ORDER BY b.created_at DESC LIMIT 30`,
+    [CONVERSA]
   );
   return { config: cfg, marcos: MARCOS, fuso: ia.fuso, horario_comercial: ia.horario, proximas, enviados };
 }
 
 // ------------------------------------------------------------------ relógio
+
+/**
+ * O último lembrete desta reunião não saiu porque a conversa não parou? Devolve o marco (para a ficha avisar a equipe) ou
+ * null. Se um lembrete mais próximo da reunião já saiu depois, não há o que avisar.
+ */
+export function lembreteSeguradoPelaConversa(uri, inicio) {
+  const r = get(
+    "SELECT marco, status, detalhe FROM ia_lembretes WHERE evento_uri = ? AND inicio = ? AND (status = 'enviado' OR detalhe = ?) ORDER BY created_at DESC, id DESC LIMIT 1",
+    [uri, inicio, CONVERSA]
+  );
+  return r && r.status !== 'enviado' ? r.marco : null;
+}
 
 let relogio = null;
 const rodando = new Set();

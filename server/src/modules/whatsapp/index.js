@@ -25,7 +25,7 @@ import {
   enviarFigurinha, enviarEnquete, enviarContato, enviarLocalizacao, avisarDigitando, assinarPresenca, definirTemporarias,
 } from './envio.js';
 import { arquivoDaMidia } from './midia.js';
-import { importarHistorico, buscarMaisAntigas, progressoDe, verificarImportacao } from './historico.js';
+import { importarHistorico, buscarMaisAntigas, progressoDe, verificarImportacao, definirImportacaoAutomatica } from './historico.js';
 import {
   listarConversas, mensagensDaConversa, destinoDaConversa, transformarEmLead, jidsDaChave, jidPrincipal, definirEstado,
   buscarNaConversa, listarFavoritas, listarEtiquetas, criarEtiqueta, editarEtiqueta, marcarConversaLida, dadosDoContato, numerosDaConversa,
@@ -169,7 +169,7 @@ export default {
       res.json({ ok: true, sincronizacao: await sincronizarFavoritas(id) });
     });
 
-    // { nome?, ia_atende?, rodizio? } — "ia_atende": a Alice SDR deste ambiente atende por este número.
+    // { nome?, ia_atende?, rodizio?, historico_auto? } — "ia_atende": a Alice SDR deste ambiente atende por este número.
     // Só o ambiente dono liga a Alice: um número nunca tem duas IAs.
     r.patch('/numeros/:id', exigirConfigAmbiente, (req, res) => {
       const id = doDono(req, res);
@@ -185,6 +185,10 @@ export default {
         if (req.body?.[campo] === undefined) continue;
         run(`UPDATE wa_instances SET ${campo} = ? WHERE id = ?`, [req.body[campo] ? 1 : 0, id]);
         mudou[campo] = Boolean(req.body[campo]);
+      }
+      if (req.body?.historico_auto !== undefined) {
+        definirImportacaoAutomatica(id, Boolean(req.body.historico_auto));
+        mudou.historico_auto = Boolean(req.body.historico_auto);
       }
       if (!Object.keys(mudou).length) return res.status(400).json({ erro: 'Nada para alterar' });
       recarregarAmbientes();

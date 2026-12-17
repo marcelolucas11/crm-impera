@@ -28,6 +28,7 @@ import { diretrizesAtivas } from './diretrizes.js';
 import { dadosDoFormulario } from './formulario.js';
 import { perguntarModelo, lerJsonDaResposta, registrar, ErroIA, perguntarNoFormato, explicarFalha } from './cliente.js';
 import { bloqueioAgora, depoisDeEnviar, falhaDeEnvio, envioOcupado } from './protecao.js';
+import { ehFalhaDeConexao } from '../whatsapp/falhas.js';
 import { prepararMidias, guardarDescricoes, resumoDasMidias } from './midias.js';
 import { jaCumprimentouHoje, frasesUsadas, tirarRepeticoes, aberturaSemCumprimento } from './repeticao.js';
 
@@ -110,6 +111,9 @@ function filtro({ leadId, jids }) {
   return { where: partes.length ? `(${partes.join(' OR ')}) AND num_dono(m.instance_id)` : '0', params };
 }
 
+// Mensagem nossa que falhou no envio (status 0) nunca chegou ao lead: não conta como dita
+const CHEGOU_A_SAIR = 'NOT (m.from_me = 1 AND COALESCE(m.status, 2) = 0)';
+
 // Mensagem nossa que NÃO é da IA nem da saudação automática = alguém da equipe falou com o lead
 const EH_HUMANA = `m.from_me = 1 AND m.type <> 'chamada' AND m.deleted_at IS NULL
   AND COALESCE(CASE WHEN json_valid(m.extra) THEN json_extract(m.extra, '$.origem') END, '') NOT IN ('ia', 'disparo', 'followup', 'lembrete')`;
@@ -129,7 +133,7 @@ export function iaJaFalou(conversa, contato = contatoDaConversa(conversa)) {
   if (conversa.mensagens_ia > 0) return true;
   const f = filtro(contato);
   return Boolean(get(
-    `SELECT 1 AS ok FROM wa_messages m WHERE ${f.where} AND m.from_me = 1 AND m.deleted_at IS NULL
+    `SELECT 1 AS ok FROM wa_messages m WHERE ${f.where} AND m.from_me = 1 AND m.deleted_at IS NULL AND ${CHEGOU_A_SAIR}
        AND json_valid(m.extra) AND json_extract(m.extra, '$.origem') = 'ia' LIMIT 1`,
     f.params
   ));
@@ -565,16 +569,66 @@ export async function enviarComoPessoa(conversa, mensagens, { userId = null, sim
       await deps.esperar(Math.min(1200 + texto.length * 45, 12000) + Math.round(deps.aleatorio() * 1500));
       if (!userId && get('SELECT status FROM ia_conversas WHERE id = ?', [conversa.id])?.status !== 'ativa') break;
     }
-    await enviarComPrazo(numeroId, destino, { texto, automatico: !userId, origem: 'ia', semPrevia: true, userId });
+    try {
+      await enviarComPrazo(numeroId, destino, { texto, automatico: !userId, origem: 'ia', semPrevia: true, userId });
+    } catch (err) {
+      // Quem chamou precisa saber quantos balões já saíram, para não repetir nenhum
+      contarEnviadas(conversa.id, numeroId, enviadas);
+      err.enviadas = enviadas;
+      throw err;
+    }
     enviadas++;
     registrar(conversa.id, 'enviada', texto.slice(0, 200));
   }
-  if (enviadas) {
-    run('UPDATE ia_conversas SET mensagens_ia = mensagens_ia + ?, instance_id = COALESCE(instance_id, ?), atualizada_em = ? WHERE id = ?', [
-      enviadas, numeroId, agora(), conversa.id,
-    ]);
-  }
+  contarEnviadas(conversa.id, numeroId, enviadas);
   return enviadas;
+}
+
+function contarEnviadas(conversaId, numeroId, n) {
+  if (!n) return;
+  run('UPDATE ia_conversas SET mensagens_ia = mensagens_ia + ?, instance_id = COALESCE(instance_id, ?), atualizada_em = ? WHERE id = ?', [n, numeroId, agora(), conversaId]);
+}
+
+// ------------------------------------------------------------------ envio que esperou o número reconectar
+// O número cai e volta em segundos. Se a queda pega o envio, o que faltou sair fica guardado na conversa
+// (ia_conversas.envio_pendente) e sai de novo quando ele volta, sem chamar a IA outra vez. Só depois de
+// ESPERA_CONEXAO_MIN sem conseguir é que a conversa vai para a equipe.
+
+export const ESPERA_CONEXAO_MIN = 60;
+const TENTAR_DE_NOVO_MS = MINUTO;
+
+// Esta mensagem já saiu? (o envio pode ter passado do prazo e mesmo assim chegado ao WhatsApp)
+function jaSaiu(contato, texto, desde) {
+  const f = filtro(contato);
+  return Boolean(get(`SELECT 1 AS ok FROM wa_messages m WHERE ${f.where} AND m.from_me = 1 AND m.body = ? AND m.status >= 2 AND m.timestamp >= ? LIMIT 1`, [...f.params, texto, desde]));
+}
+
+// A cópia que falhou some da conversa quando a mesma mensagem sai (senão alguém poderia reenviar à mão uma mensagem que já foi)
+function esconderFalhas(contato, textos, desde) {
+  const f = filtro(contato);
+  for (const texto of textos) {
+    for (const { id } of all(`SELECT m.id FROM wa_messages m WHERE ${f.where} AND m.from_me = 1 AND m.body = ? AND m.status = 0 AND m.hidden_at IS NULL AND m.timestamp >= ?`, [...f.params, texto, desde])) {
+      run('UPDATE wa_messages SET hidden_at = ? WHERE id = ?', [agora(), id]);
+    }
+  }
+}
+
+async function guardarEnvioPendente(conversa, dados, err) {
+  if (Date.now() - Date.parse(dados.sem_conexao_desde || dados.desde) >= ESPERA_CONEXAO_MIN * MINUTO) {
+    atualizar(conversa.id, { envio_pendente: null });
+    await passarParaHumano(conversa, { motivo: `Não consegui enviar pelo WhatsApp: número sem conexão há mais de ${ESPERA_CONEXAO_MIN} min (${err.message})`.slice(0, 200), resumo: dados.resumo });
+    return { feito: 'erro' };
+  }
+  atualizar(conversa.id, { envio_pendente: JSON.stringify(dados), proxima_em: daquiA(TENTAR_DE_NOVO_MS) });
+  avisarTela(conversa);
+  return { feito: 'tentar_de_novo' };
+}
+
+/** O número voltou: as mensagens que esperavam a conexão saem em seguida (uma conversa de cada vez). */
+export function aoReconectar() {
+  const ids = all("SELECT id FROM ia_conversas WHERE status = 'ativa' AND envio_pendente IS NOT NULL AND amb_ok(ambiente_id) ORDER BY id").map((c) => c.id);
+  ids.forEach((id, i) => run('UPDATE ia_conversas SET proxima_em = ? WHERE id = ?', [daquiA(5000 + i * 1000), id]));
+  return ids.length;
 }
 
 // ------------------------------------------------------------------ o atendimento em si
@@ -584,7 +638,7 @@ export function historicoDaConversa(contato) {
   return all(
     `SELECT m.id, m.from_me, m.type, m.body, m.legenda, m.timestamp, m.media_name, m.media_mime, m.media_seconds,
             m.transcricao, m.transcricao_em, m.texto_extraido FROM wa_messages m
-      WHERE ${f.where} AND m.type <> 'chamada' AND m.deleted_at IS NULL AND m.hidden_at IS NULL
+      WHERE ${f.where} AND m.type <> 'chamada' AND m.deleted_at IS NULL AND m.hidden_at IS NULL AND ${CHEGOU_A_SAIR}
       ORDER BY m.timestamp, m.id`,
     f.params
   );
@@ -627,6 +681,12 @@ export async function processarConversa(id) {
   // Disparos tenha saído antes (antes, essa saudação fazia a IA achar que já tinha falado e a conversa ficava parada
   // em "IA atendendo" sem nunca receber mensagem).
   const iaNuncaFalou = !iaJaFalou(conversa, contato);
+  if (conversa.envio_pendente) {
+    const pendente = lerPendente(conversa.envio_pendente);
+    if (pendente && !novas.length) return reenviarPendente(conversa, contato, cfg, pendente);
+    // O lead escreveu nesse meio-tempo: a resposta guardada ficou velha, a IA lê tudo e responde de novo
+    atualizar(id, { envio_pendente: null });
+  }
   const primeiroContato = conversa.origem === 'manual' ? !historico.some((m) => m.from_me) : iaNuncaFalou;
   if (!novas.length && !(conversa.origem !== 'manual' && iaNuncaFalou)) return { feito: 'sem_novidade' };
 
@@ -793,8 +853,36 @@ export async function processarConversa(id) {
   }, { automatico, foraDoHorario, precisaAvisoHorario });
 }
 
+function lerPendente(texto) {
+  try {
+    const p = JSON.parse(texto);
+    return Array.isArray(p?.mensagens) && p.mensagens.length && p.desde ? p : null;
+  } catch { return null; }
+}
+
+async function reenviarPendente(conversa, contato, cfg, pendente) {
+  const automatico = cfg.modo === 'automatico' || (!dentroDoHorario(cfg) && cfg.automatico_fora_horario);
+  const trava = automatico ? bloqueioAgora(cfg, conversa) : null;
+  if (trava) {
+    // Esperar a vez (limite do dia, descanso) não é tempo sem conexão: o prazo recomeça quando a trava liberar
+    const ate = new Date(Math.max(trava.ate, Date.now() + 5000)).toISOString();
+    atualizar(conversa.id, { proxima_em: ate, envio_pendente: JSON.stringify({ ...pendente, sem_conexao_desde: ate }) });
+    return { feito: trava.tipo, ate: trava.ate };
+  }
+  const faltam = pendente.mensagens.filter((texto) => !jaSaiu(contato, texto, pendente.desde));
+  if (!automatico && !faltam.length) {
+    atualizar(conversa.id, { envio_pendente: null });
+    return { feito: 'sem_novidade' };
+  }
+  const r = await decidir(conversa, cfg, { mensagens: faltam, acao: pendente.acao, motivo: pendente.motivo, resumo: pendente.resumo },
+    { automatico, precisaAvisoHorario: pendente.aviso_horario, desde: pendente.desde, semConexaoDesde: pendente.sem_conexao_desde });
+  if (!automatico) atualizar(conversa.id, { envio_pendente: null }); // virou copiloto: ficou como sugestão
+  if (r.feito === 'enviada') esconderFalhas(contato, pendente.mensagens, pendente.desde);
+  return r;
+}
+
 // Envia (modo automático) ou guarda como sugestão (copiloto)
-async function decidir(conversa, cfg, { mensagens, acao, motivo = null, resumo = null }, { automatico, precisaAvisoHorario }) {
+async function decidir(conversa, cfg, { mensagens, acao, motivo = null, resumo = null }, { automatico, precisaAvisoHorario, desde = null, semConexaoDesde = null }) {
   if (resumo) atualizar(conversa.id, { resumo });
   if (!automatico) {
     run("UPDATE ia_sugestoes SET status = 'expirada', decidida_em = ? WHERE conversa_id = ? AND status = 'pendente'", [agora(), conversa.id]);
@@ -808,18 +896,24 @@ async function decidir(conversa, cfg, { mensagens, acao, motivo = null, resumo =
     avisarTela(conversa, { sugestao: true });
     return { feito: 'sugestao', mensagens, acao };
   }
+  const inicio = desde || agora(); // antes de enviar: é a partir daqui que se procura o que já saiu
   try {
-    const enviadas = await enviarComoPessoa(conversa, mensagens);
-    if (!enviadas) return { feito: 'interrompida' };
-    depoisDeEnviar(cfg, conversa.id, enviadas, { aleatorio: deps.aleatorio });
+    // Num reenvio, tudo pode já ter saído (a resposta do WhatsApp é que não chegou a tempo): segue sem mandar nada
+    if (mensagens.length || !desde) {
+      const enviadas = await enviarComoPessoa(conversa, mensagens);
+      if (!enviadas) return { feito: 'interrompida' };
+      depoisDeEnviar(cfg, conversa.id, enviadas, { aleatorio: deps.aleatorio });
+    }
+    if (conversa.envio_pendente) atualizar(conversa.id, { envio_pendente: null });
     if (precisaAvisoHorario) atualizar(conversa.id, { aviso_fora_horario_em: agora() });
   } catch (err) {
     registrar(conversa.id, 'erro', `Envio: ${err.message}`);
-    if (falhaDeEnvio()) avisarTela(conversa, { pausa_falhas: true });
-    if (err.temporario) {
-      atualizar(conversa.id, { proxima_em: daquiA(2 * 60000) });
-      return { feito: 'tentar_de_novo' };
+    // Queda do número não é sinal de spam (não conta para o freio de falhas) nem motivo para desistir do lead
+    if (ehFalhaDeConexao(err)) {
+      return guardarEnvioPendente(conversa, { mensagens: mensagens.slice(err.enviadas || 0), acao, motivo, resumo, aviso_horario: Boolean(precisaAvisoHorario), desde: inicio, sem_conexao_desde: semConexaoDesde }, err);
     }
+    if (conversa.envio_pendente) atualizar(conversa.id, { envio_pendente: null });
+    if (falhaDeEnvio()) avisarTela(conversa, { pausa_falhas: true });
     await passarParaHumano(conversa, { motivo: `Não consegui enviar pelo WhatsApp: ${err.message}`.slice(0, 200), resumo });
     return { feito: 'erro' };
   }

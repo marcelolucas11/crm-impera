@@ -156,6 +156,7 @@
 .fu-marco.agendado { color: #a3d0ff; border-color: rgba(61, 155, 255, .4); }
 .fu-marco.pulado, .fu-marco.nao_vale { opacity: .45; text-decoration: line-through; }
 .fu-marco.fora_horario { color: #ffc77a; border-color: rgba(242, 165, 58, .35); opacity: .8; }
+.fu-marco.esperando, .fu-marco.conversa { color: #ffc77a; border-color: rgba(242, 165, 58, .35); }
 .fu-marco.erro { color: #ff9b8f; border-color: rgba(255, 90, 71, .4); }
 .fu-variaveis { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .fu-variaveis code { font-size: 11.5px; padding: 1px 5px; border-radius: 6px; background: rgba(255, 255, 255, .07); }

@@ -377,7 +377,7 @@ export default function FollowupLembretes({ admin, aoAbrirConversa }) {
                         {r.marcos.map((m) => (
                           <span key={m.id} className={`fu-marco ${m.status}`} title={`${t(`ia.lembretes.marco.${m.id}`)} · ${t(`ia.lembretes.marcoStatus.${m.status}`)} · ${quando(m.em)}${m.ajustado ? ` · ${t('ia.lembretes.ajustado')}` : ''}`}>
                             <b>{m.id}</b>
-                            {m.status === 'fora_horario' ? <span>{t('ia.lembretes.foraHorarioCurto')}</span> : <span>{soHora(m.em)}{m.ajustado ? ' *' : ''}</span>}
+                            {m.status === 'fora_horario' ? <span>{t('ia.lembretes.foraHorarioCurto')}</span> : m.status === 'esperando' ? <span>{t('ia.lembretes.esperandoCurto')}</span> : <span>{soHora(m.em)}{m.ajustado ? ' *' : ''}</span>}
                           </span>
                         ))}
                       </div>
@@ -434,6 +434,18 @@ export default function FollowupLembretes({ admin, aoAbrirConversa }) {
               </div>
             )}
             <p className="suave pequeno">{t('ia.lembretes.horario.ajuste')}</p>
+          </section>
+
+          <section className="cartao-secao">
+            <h2 className="fu-titulo">{t('ia.lembretes.silencio.titulo')}</h2>
+            <p className="suave pequeno">{t('ia.lembretes.silencio.explica')}</p>
+            <div className="fu-form">
+              <label className="fu-campo">
+                <span className="fu-rotulo">{t('ia.lembretes.silencio.campo')}</span>
+                <input type="number" min="1" max="60" disabled={!admin} value={lb.silencio_min} onChange={(e) => mudarLb({ silencio_min: e.target.value })} />
+              </label>
+            </div>
+            <p className="suave pequeno">{t('ia.lembretes.silencio.prazo')}</p>
           </section>
 
           <section className="cartao-secao">

@@ -89,6 +89,34 @@ function extrairUtm(body) {
   return utm;
 }
 
+// ---- Localização ----
+// O webhook V2 traz "geolocation" (pelo IP de quem preencheu, então é aproximada). Guardamos só cidade, estado, país e CEP:
+// o IP e as coordenadas não entram no lead.
+const SEM_VALOR = /^(-+|n\/?a|null|undefined|unknown|not found|desconhecid[oa])$/i;
+const textoGeo = (v, max = 80) => {
+  if (v === null || v === undefined || typeof v === 'object') return null;
+  const t = String(v).replace(/\s+/g, ' ').trim().slice(0, max);
+  return t && !SEM_VALOR.test(t) ? t : null;
+};
+const nomesDePaises = new Intl.DisplayNames(['pt-BR'], { type: 'region', fallback: 'none' });
+
+/** Devolve { cidade, estado, uf, pais, pais_codigo, cep } (null no que não veio) ou null se não há localização nenhuma. */
+export function extrairLocalizacao(body) {
+  const geo = [body?.response, body?.data?.response, body?.submission, body?.data, body].map((b) => b?.geolocation).find((g) => g && typeof g === 'object' && !Array.isArray(g));
+  if (!geo) return null;
+  const codigo = [geo.country_code, geo.country_code2].map((c) => textoGeo(c, 2)?.toUpperCase()).find((c) => /^[A-Z]{2}$/.test(c || '')) || null;
+  const regiao = textoGeo(geo.region);
+  const local = {
+    cidade: textoGeo(geo.city),
+    estado: textoGeo(geo.state) || regiao,
+    uf: /^[A-Z]{2,3}$/.test(regiao || '') ? regiao : null,
+    pais: (codigo && nomesDePaises.of(codigo)) || textoGeo(geo.country_name),
+    pais_codigo: codigo,
+    cep: textoGeo(geo.zipcode ?? geo.zip ?? geo.postal_code, 20),
+  };
+  return local.cidade || local.estado || local.pais || local.cep ? local : null;
+}
+
 // ---- Horário em que a pessoa começou a preencher o formulário ----
 // O Yay! Forms manda o horário de início dentro da resposta. Os nomes variam entre versões do webhook,
 // então procuramos primeiro os nomes que significam "início" e só depois "criado em".
@@ -146,9 +174,11 @@ export function extrairInicio(body) {
 // ---- Resposta completa ou parcial ----
 // Com "Enviar respostas incompletas" ligado no formulário, o Yay! Forms manda a resposta parcial depois do tempo de
 // inatividade e, se a pessoa voltar e terminar, a completa com o MESMO ID de resposta. Procuramos primeiro um indicador
-// explícito; sem ele, "submittedAt" vazio = parcial. Sem nenhum sinal, conta como completa (comportamento de antes).
+// explícito; sem ele, "submittedAt" vazio = parcial. No formato V2 a parcial chega SEM o campo "submittedAt" (só com
+// "startedAt"), então a falta dele também é parcial. Em outros formatos, sem nenhum sinal, conta como completa.
 const CAMPOS_COMPLETO = ['completed', 'isCompleted', 'is_completed', 'complete', 'isComplete', 'finished', 'isFinished', 'submitted', 'isSubmitted'];
 const CAMPOS_PARCIAL = ['partial', 'isPartial', 'is_partial', 'incomplete', 'isIncomplete', 'draft', 'isDraft'];
+const SEM_ENVIO = 'sem submittedAt';
 const RE_PARCIAL = /partial|parcial|incomplet|draft|abandon/i;
 const RE_COMPLETO = /\b(complete|completed|completa|submitted|finished)\b/i;
 
@@ -169,6 +199,7 @@ export function extrairSituacao(body) {
   for (const c of CAMPOS_ENVIO) {
     if (r && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, c)) return { completo: Boolean(lerDataYay(r[c])), sinal: c };
   }
+  if (r && typeof r === 'object' && r.answers && r.startedAt) return { completo: false, sinal: SEM_ENVIO };
   return { completo: true, sinal: null };
 }
 
@@ -227,6 +258,7 @@ export function interpretarPayload(body, opcoes = {}) {
     variaveis,
     respostas: respostas.map(({ id, titulo, valor }) => ({ id, pergunta: titulo, resposta: valor })),
     utm: extrairUtm(body),
+    localizacao: extrairLocalizacao(body),
     iniciadoEm: inicio.iniciadoEm,
     campoInicio: inicio.campo,
     completo: situacao.completo,

@@ -4,7 +4,7 @@ import { get, all, run, tx, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { exigirLogin, exigirPermissao, TELAS_COM_LEADS } from '../auth/middleware.js';
-import { normalizarTelefone, normalizarEmail, texto, idValido, ErroHttp } from '../../util.js';
+import { normalizarTelefone, normalizarEmail, texto, idValido, ErroHttp, semAcento } from '../../util.js';
 import { buscarLead, listarLeads, criarLead, registrarContatoLead, vincularConversasExistentes, alterarLeadsEmMassa, alternarMarcador, marcarLeadsEmMassa, marcarNoShow, sairDoNoShow, noShowAoMoverAMao, TABELAS_DO_KANBAN } from './service.js';
 import { responderJson } from '../../cache.js';
 import { mesmoContatoEmOutros } from '../ambientes/transferencia.js';
@@ -39,16 +39,17 @@ export default {
       next();
     });
 
-    // Lista para o kanban. Etapas finais (ganho/perdido) mostram só os últimos 30 dias, exceto em buscas.
+    // Lista para o kanban. Etapas finais (ganho/perdido) mostram só os últimos 30 dias, exceto em buscas e nas colunas
+    // pedidas em ?antigos=<id>,<id> (botão "Ver antigos"). "totais" diz quantos leads cada etapa final tem ao todo.
     r.get('/', (req, res) => {
       const busca = String(req.query.q || '').trim();
       const filtros = [];
       const valores = [];
 
       if (busca) {
-        const termo = `%${busca}%`;
+        const termo = semAcento(busca);
         const digitos = busca.replace(/\D/g, '');
-        let cond = 'name LIKE ? OR email LIKE ? OR company LIKE ? OR form_name LIKE ?';
+        let cond = ['name', 'email', 'company', 'form_name'].map((c) => `instr(sem_acento(${c}), ?) > 0`).join(' OR ');
         valores.push(termo, termo, termo, termo);
         if (digitos.length >= 4) {
           cond += ' OR phone LIKE ?';
@@ -56,7 +57,9 @@ export default {
         }
         filtros.push(`(${cond})`);
       } else {
-        filtros.push("(stage_kind = 'open' OR julianday('now') - julianday(stage_changed_at) < 30)");
+        const antigos = String(req.query.antigos || '').split(',').map(idValido).filter(Boolean).slice(0, 50);
+        filtros.push(`(stage_kind = 'open' OR julianday('now') - julianday(stage_changed_at) < 30${antigos.length ? ` OR stage_id IN (${antigos.map(() => '?').join(',')})` : ''})`);
+        valores.push(...antigos);
       }
       if (req.query.atrasados === '1') filtros.push('followup_overdue');
       if (req.query.responsavel === 'eu') {
@@ -67,7 +70,14 @@ export default {
       // Kanban: várias abas e a atualização automática pedem a mesma lista; o cálculo é reaproveitado até algo mudar
       const chave = `leads|${JSON.stringify(filtros)}|${JSON.stringify(valores)}`;
       responderJson(req, res, { chave, tabelas: TABELAS_DO_KANBAN, ttlMs: 20000 },
-        () => ({ leads: listarLeads(filtros, valores), followup_horas: config.followupHours }));
+        () => ({
+          leads: listarLeads(filtros, valores),
+          totais: Object.fromEntries(all(
+            `SELECT s.id, count(l.id) AS n FROM stages s LEFT JOIN leads l ON l.stage_id = s.id AND amb_ok(l.ambiente_id)
+              WHERE s.kind <> 'open' AND amb_ok(s.ambiente_id) GROUP BY s.id`
+          ).map((s) => [s.id, s.n])),
+          followup_horas: config.followupHours,
+        }));
     });
 
     r.post('/', (req, res) => {

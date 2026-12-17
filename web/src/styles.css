@@ -182,6 +182,7 @@ textarea { resize: vertical; }
 .tag-reuniao { color: #e0a050; border-color: rgba(224, 160, 80, .4); }
 .tag-mensagens { color: #fff; background: #1f7a45; border-color: #1f7a45; }
 .tag-whatsapp { color: #4fbf73; border-color: rgba(79, 191, 115, .35); }
+.tag-local { color: #9fc3e6; border-color: rgba(120, 170, 220, .35); }
 .tag-calendly { color: #5b9bd5; border-color: rgba(91, 155, 213, .35); }
 
 .aviso-reuniao { background: rgba(224, 160, 80, .1); border: 1px solid rgba(224, 160, 80, .35); color: #ecc48a; padding: 10px 12px; border-radius: 8px; font-size: 13px; }

@@ -234,3 +234,123 @@ test('na revisão, quem a equipe já respondeu sai da IA mesmo estando na fila (
   assert.equal(r.equipe_assumiu, 1);
   assert.equal(get('SELECT status FROM ia_conversas WHERE id = ?', [id]).status, 'humano');
 });
+
+// ------------------------------------------------------------------ 0.46.0: o número caiu no meio do envio
+
+const { ehFalhaDeConexao } = await import('../src/modules/whatsapp/falhas.js');
+
+// WhatsApp falso que grava a mensagem como o de verdade: status 2 quando saiu, 0 quando falhou
+function enviarComQueda(falhaEm) {
+  let n = 0;
+  return async (numeroId, destino, dados) => {
+    n++;
+    const erro = falhaEm(n, dados.texto);
+    const jid = destino.jid || 'x@s.whatsapp.net';
+    run(`INSERT INTO wa_messages (instance_id, chat_jid, wa_id, from_me, type, body, timestamp, status, extra) VALUES (1, ?, ?, 1, 'texto', ?, ?, ?, ?)`,
+      [jid, `Q${Math.random()}`, dados.texto, new Date().toISOString(), erro ? 0 : 2, JSON.stringify({ origem: 'ia' })]);
+    if (erro) throw erro;
+    enviadas.push({ destino, ...dados });
+  };
+}
+const queda = () => Object.assign(new Error('O WhatsApp não aceitou a mensagem: Connection Closed'), { status: 502 });
+
+async function conversaNova(fim) {
+  const jid = `55119000000${fim}@s.whatsapp.net`;
+  run('INSERT INTO wa_contacts (jid, phone, push_name) VALUES (?, ?, ?)', [jid, jid.split('@')[0], 'Teste']);
+  msg(jid, 'oi, tudo bem?');
+  return motor.aoReceberMensagem({ instanciaId: 1, chatJid: jid, leadId: null });
+}
+const linha = (id) => get('SELECT * FROM ia_conversas WHERE id = ?', [id]);
+
+test('o que é queda de conexão e o que é definitivo', () => {
+  for (const m of ['Connection Closed', 'Connection Terminated', 'Connection was lost', 'Stream Errored (ack)', 'Timed Out', 'Este número não está conectado',
+    'O WhatsApp não aceitou a mensagem: Connection Closed', 'O WhatsApp não respondeu ao envio a tempo', 'read ECONNRESET']) {
+    assert.equal(ehFalhaDeConexao(new Error(m)), true, m);
+  }
+  assert.equal(ehFalhaDeConexao(Object.assign(new Error('Precondition Required'), { output: { statusCode: 428 } })), true);
+  for (const m of ['Este telefone não tem WhatsApp', 'O lead não tem telefone', 'not-acceptable']) assert.equal(ehFalhaDeConexao(new Error(m)), false, m);
+  assert.equal(ehFalhaDeConexao(Object.assign(new Error('Este número não está conectado'), { bloqueado: true })), false);
+  assert.equal(ehFalhaDeConexao(null), false);
+});
+
+test('o número caiu no 2º balão: a conversa continua com a IA e, na volta, só sai o que faltou', async () => {
+  await preparar();
+  definirChamadaFalsa(async () => ({ texto: JSON.stringify({ mensagens: ['Oi! Aqui é a Alice.', 'Você já anuncia hoje?'], acao: 'responder' }), uso: { input_tokens: 1, output_tokens: 1 } }));
+  const c = await conversaNova('31');
+  motor.definirDependencias({ enviar: enviarComQueda((n) => (n === 2 ? queda() : null)) });
+  assert.equal((await motor.processarConversa(c.id)).feito, 'tentar_de_novo');
+  let atual = linha(c.id);
+  assert.equal(atual.status, 'ativa');
+  assert.equal(atual.mensagens_ia, 1); // o 1º balão conta
+  assert.deepEqual(JSON.parse(atual.envio_pendente).mensagens, ['Você já anuncia hoje?']);
+  assert.ok(atual.proxima_em);
+
+  // O número voltou
+  motor.definirDependencias({ enviar: enviarComQueda(() => null) });
+  let chamou = 0;
+  definirChamadaFalsa(async () => { chamou++; return { texto: '{}', uso: {} }; });
+  assert.equal(motor.aoReconectar(), 1);
+  assert.equal((await motor.processarConversa(c.id)).feito, 'enviada');
+  assert.equal(chamou, 0); // não gasta outra chamada da IA
+  assert.deepEqual(enviadas.map((m) => m.texto), ['Oi! Aqui é a Alice.', 'Você já anuncia hoje?']);
+  atual = linha(c.id);
+  assert.equal(atual.envio_pendente, null);
+  assert.equal(atual.mensagens_ia, 2);
+  // A cópia com ⚠ sai da conversa, para ninguém reenviar à mão
+  assert.equal(get("SELECT count(*) AS n FROM wa_messages WHERE status = 0 AND hidden_at IS NULL").n, 0);
+  assert.equal(motor.aoReconectar(), 0);
+});
+
+test('quedas seguidas não acionam o freio de 3 erros; depois de 60 min sem conexão, passa para a equipe com o motivo', async () => {
+  await preparar();
+  definirChamadaFalsa(async () => ({ texto: JSON.stringify({ mensagens: ['Oi! Aqui é a Alice.'], acao: 'responder' }), uso: { input_tokens: 1, output_tokens: 1 } }));
+  const c = await conversaNova('32');
+  motor.definirDependencias({ enviar: enviarComQueda(() => queda()) });
+  for (let i = 0; i < 4; i++) assert.equal((await motor.processarConversa(c.id)).feito, 'tentar_de_novo');
+  assert.equal(linha(c.id).status, 'ativa');
+  assert.equal(protecao.bloqueioAgora({ limite_por_dia: 999, limite_por_hora: 999, limite_novos_por_dia: 999, descanso_ativo: false, fuso: 'America/Sao_Paulo' }, linha(c.id)), null);
+
+  const p = JSON.parse(linha(c.id).envio_pendente);
+  run('UPDATE ia_conversas SET envio_pendente = ? WHERE id = ?', [JSON.stringify({ ...p, desde: new Date(Date.now() - 61 * 60000).toISOString() }), c.id]);
+  assert.equal((await motor.processarConversa(c.id)).feito, 'erro');
+  assert.equal(linha(c.id).status, 'aguardando_humano');
+  assert.match(linha(c.id).motivo, /sem conexão há mais de 60 min/);
+});
+
+test('o envio passou do prazo mas chegou ao WhatsApp: não sai duas vezes', async () => {
+  await preparar();
+  definirChamadaFalsa(async () => ({ texto: JSON.stringify({ mensagens: ['Oi! Aqui é a Alice.'], acao: 'responder' }), uso: { input_tokens: 1, output_tokens: 1 } }));
+  const c = await conversaNova('33');
+  motor.definirDependencias({
+    enviar: async (n, destino, dados) => { await enviarComQueda(() => null)(n, destino, dados); await new Promise((r) => setTimeout(r, 30)); throw new Error('O WhatsApp não respondeu ao envio a tempo'); },
+  });
+  assert.equal((await motor.processarConversa(c.id)).feito, 'tentar_de_novo');
+  assert.equal((await motor.processarConversa(c.id)).feito, 'enviada');
+  assert.equal(enviadas.length, 1);
+});
+
+test('o lead escreveu enquanto o número estava fora: a IA lê e responde de novo, sem mandar a resposta velha', async () => {
+  await preparar();
+  definirChamadaFalsa(async () => ({ texto: JSON.stringify({ mensagens: ['Resposta velha'], acao: 'responder' }), uso: { input_tokens: 1, output_tokens: 1 } }));
+  const c = await conversaNova('34');
+  motor.definirDependencias({ enviar: enviarComQueda(() => queda()) });
+  await motor.processarConversa(c.id);
+  msg(linha(c.id).jid, 'na verdade quero saber o preço');
+  let prompt = '';
+  definirChamadaFalsa(async (dados) => { prompt = JSON.stringify(dados); return { texto: JSON.stringify({ mensagens: ['Resposta nova'], acao: 'responder' }), uso: { input_tokens: 1, output_tokens: 1 } }; });
+  motor.definirDependencias({ enviar: enviarComQueda(() => null) });
+  assert.equal((await motor.processarConversa(c.id)).feito, 'enviada');
+  assert.deepEqual(enviadas.map((m) => m.texto), ['Resposta nova']);
+  assert.ok(!prompt.includes('Resposta velha')); // a que falhou nunca chegou ao lead: a IA não conta com ela
+  assert.equal(linha(c.id).envio_pendente, null);
+});
+
+test('"não tem WhatsApp" continua definitivo: passa para a equipe na hora', async () => {
+  await preparar();
+  definirChamadaFalsa(async () => ({ texto: JSON.stringify({ mensagens: ['Oi!'], acao: 'responder' }), uso: { input_tokens: 1, output_tokens: 1 } }));
+  const c = await conversaNova('35');
+  motor.definirDependencias({ enviar: enviarComQueda(() => new Error('Este telefone não tem WhatsApp')) });
+  assert.equal((await motor.processarConversa(c.id)).feito, 'erro');
+  assert.equal(linha(c.id).status, 'aguardando_humano');
+  assert.equal(linha(c.id).envio_pendente, null);
+});

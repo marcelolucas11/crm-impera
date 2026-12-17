@@ -1,6 +1,6 @@
 import { memo, useState, useEffect, useRef, useMemo } from 'react';
-import { formatarTelefone, tempoDesde, dataCurta, dataHora } from '../utils.js';
-import { CalendarDays, MessageCircle, CircleDashed, BellRing, X, Check, Minus, UserX, Bot, Thermometer } from 'lucide-react';
+import { formatarTelefone, tempoDesde, dataCurta, dataHora, localizacaoCurta } from '../utils.js';
+import { CalendarDays, MessageCircle, CircleDashed, BellRing, X, Check, Minus, UserX, Bot, Thermometer, MapPin } from 'lucide-react';
 import Avatar from './Avatar.jsx';
 import { FotoUsuario } from './FotoUsuario.jsx';
 import MenuFlutuante, { OpcaoMenu, TituloMenu } from './MenuFlutuante.jsx';
@@ -43,8 +43,11 @@ export function ordenarLeads(lista, ordem) {
  */
 export default function Kanban({
   stages, leads, onMover, onAbrir, onLimparNotificacao, ordem = 'formulario', ocultos = [],
-  users = [], onMudarResponsavel, selecionados = null, onAlternarSelecao, onMarcarVarios,
+  users = [], onMudarResponsavel, selecionados = null, onAlternarSelecao, onMarcarVarios, antigosFora = {}, onVerAntigos,
 }) {
+  const t = useT();
+  const [buscandoAntigos, setBuscandoAntigos] = useState(null);
+  const verAntigos = async (id) => { setBuscandoAntigos(id); try { await onVerAntigos?.(id); } finally { setBuscandoAntigos(null); } };
   const [sobre, setSobre] = useState(null);
   const [tique, setTique] = useState(0);
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) setTique((n) => n + 1); }, 60000); return () => clearInterval(t); }, []);
@@ -63,6 +66,8 @@ export default function Kanban({
     <main className={`kanban ${selecionados ? 'com-barra-selecao' : ''}`}>
       {stages.map((etapa) => {
         const doEstagio = ordenarLeads(leads.filter((l) => l.stage_id === etapa.id), ordem);
+        // Fechado/Perdido trazem só os últimos 30 dias: diz quantos ficaram de fora e deixa carregar
+        const antigos = antigosFora[etapa.id];
         return (
           <section
             key={etapa.id}
@@ -81,7 +86,9 @@ export default function Kanban({
               {selecionados && <MarcarColuna ids={doEstagio.map((l) => l.id)} selecionados={selecionados} onMarcarVarios={onMarcarVarios} nome={etapa.name} />}
               <span className="ponto" style={{ background: etapa.color }} />
               <h3>{etapa.name}</h3>
-              <span className="contagem">{doEstagio.length}</span>
+              <span className="contagem" title={antigos ? t('kanban.coluna.antigosDica', { n: antigos.n }) : undefined}>
+                {antigos ? t('kanban.coluna.parcial', { n: doEstagio.length, total: antigos.total }) : doEstagio.length}
+              </span>
             </header>
             <div className="coluna-cartoes">
               {doEstagio.map((lead) => (
@@ -90,6 +97,11 @@ export default function Kanban({
                   modoSelecao={Boolean(selecionados)} selecionado={Boolean(selecionados?.has(lead.id))} onAlternarSelecao={fn.onAlternarSelecao} />
               ))}
               {!doEstagio.length && <div className="vazio">Arraste leads para cá</div>}
+              {antigos && (
+                <button type="button" className="btn btn-pequeno coluna-antigos" disabled={buscandoAntigos === etapa.id} onClick={() => verAntigos(etapa.id)}>
+                  {t(buscandoAntigos === etapa.id ? 'kanban.coluna.carregandoAntigos' : 'kanban.coluna.verAntigos', { n: antigos.n })}
+                </button>
+              )}
             </div>
           </section>
         );
@@ -100,7 +112,7 @@ export default function Kanban({
 
 export const CAMPOS_FIXOS = [
   ['telefone', 'Telefone'], ['email', 'E-mail'], ['data', 'Data de preenchimento'], ['iniciado', 'Iniciado há…'],
-  ['resposta', 'Última resposta no WhatsApp'], ['origem', 'Origem / formulário'], ['responsavel', 'Responsável'],
+  ['resposta', 'Última resposta no WhatsApp'], ['origem', 'Origem / formulário'], ['localizacao', 'Localização'], ['responsavel', 'Responsável'],
 ];
 
 function dataDia(d) {
@@ -255,6 +267,9 @@ const Cartao = memo(function Cartao({ lead, onAbrir, onLimparNotificacao, oculto
       )}
       <div className="cartao-tags">
         {ver('origem') && <span className={`tag tag-${lead.source}`}>{lead.form_name || ORIGENS[lead.source] || 'Manual'}</span>}
+        {ver('localizacao') && localizacaoCurta(lead.localizacao) && (
+          <span className="tag tag-local" title={tr('kanban.local.dica')}><MapPin size={11} strokeWidth={2} /> {localizacaoCurta(lead.localizacao)}</span>
+        )}
         {lead.form_partial && <span className="tag tag-parcial" title="Começou o formulário e não terminou (resposta parcial do Yay! Forms)"><CircleDashed size={11} strokeWidth={2} /> Form. incompleto</span>}
         {lead.source === 'yayforms' && !lead.form_partial && !(lead.meetings_active > 0) && (
           <span className="tag tag-sem-agenda" title="Completou o formulário e ainda não agendou reunião no Calendly">Não agendou</span>

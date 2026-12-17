@@ -17,7 +17,8 @@ const STATUS = {
 const EM_ANDAMENTO = new Set(['aguardando_qr', 'conectando', 'reconectando']);
 
 // Barra de progresso da importação do histórico (atualiza em tempo real pelo evento "importacao")
-function ProgressoHistorico({ h, dias }) {
+function ProgressoHistorico({ h, dias, automatico }) {
+  const t = useT();
   if (!h) return null;
   const meses = Math.round((dias || 90) / 30);
   if (h.fase === 'recebendo' || h.fase === 'recebido') {
@@ -54,10 +55,10 @@ function ProgressoHistorico({ h, dias }) {
     );
   }
   if (h.fase === 'concluido') {
-    return <p className="suave pequeno numero-historico"><CircleCheck size={14} /> Histórico de {meses} meses importado ({(h.importadas || 0).toLocaleString('pt-BR')} mensagens){h.concluido_em ? ` · ${dataHora(h.concluido_em)}` : ''}.</p>;
+    return <p className="suave pequeno numero-historico"><CircleCheck size={14} /> Histórico de {meses} meses importado ({(h.importadas || 0).toLocaleString('pt-BR')} mensagens){h.concluido_em ? ` · ${dataHora(h.concluido_em)}` : ''}.{h.sem_resposta > 0 && ` ${t('whatsapp.numeros.semResposta', { n: h.sem_resposta })}`}</p>;
   }
   if (h.fase === 'interrompido') {
-    return <p className="suave pequeno numero-historico">Importação pausada: {h.erro} Continua sozinha quando o número voltar.</p>;
+    return <p className="suave pequeno numero-historico">{t(automatico === false ? 'whatsapp.numeros.pausada' : 'whatsapp.numeros.pausadaContinua', { erro: h.erro })}</p>;
   }
   return null;
 }
@@ -135,8 +136,21 @@ export default function WhatsAppNumeros({ aoMensagem, aoErro }) {
                   <span>{t('ambientes.numero.alice')}</span>
                 </label>
               )}
+              {n.dono !== false && dias > 0 && (
+                <label className="dp-check pequeno" title={t('whatsapp.numeros.historicoAutoDica')}>
+                  <input type="checkbox" checked={Boolean(n.historico_auto)} disabled={ocupado}
+                    onChange={(e) => acao(() => api(`/whatsapp/numeros/${n.id}`, { method: 'PATCH', body: { historico_auto: e.target.checked } }),
+                      t(e.target.checked ? 'whatsapp.numeros.historicoAutoLigado' : 'whatsapp.numeros.historicoAutoDesligado', { nome: n.name }))} />
+                  <span>{t('whatsapp.numeros.historicoAuto')}</span>
+                </label>
+              )}
+              {n.quedas && (
+                <p className="suave pequeno numero-historico" title={t('whatsapp.numeros.quedasDica')}>
+                  {n.quedas.ontem === null ? t('whatsapp.numeros.quedas', n.quedas) : t('whatsapp.numeros.quedasComparadas', n.quedas)}
+                </p>
+              )}
               {n.erro && <div className="erro pequeno">{n.erro}</div>}
-              {n.status === 'conectado' && <ProgressoHistorico h={n.historico} dias={dias} />}
+              {n.status === 'conectado' && <ProgressoHistorico h={n.historico} dias={dias} automatico={n.historico_auto} />}
               {n.status === 'conectado' && !n.historico && (
                 <p className="suave pequeno numero-historico">
                   Números conectados antes da versão 0.6: clique em <b>Importar {Math.round(dias / 30)} meses de histórico</b> para completar as conversas

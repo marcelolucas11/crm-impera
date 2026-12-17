@@ -15,6 +15,15 @@ const gravarRascunho = (chave, texto) => {
 };
 export const temRascunho = (chave) => Boolean(lerRascunho(chave));
 
+const juntar = (antes, novo) => (antes.trim() ? `${antes.replace(/\s+$/, '')}\n${novo}` : novo);
+
+/** Põe um texto na caixa de mensagem da conversa, sem enviar (depois do que já estava escrito). Quem envia é a pessoa. */
+export function preencherMensagem(chave, texto) {
+  const evento = new CustomEvent('crm-preencher-mensagem', { detail: { chave, texto }, cancelable: true });
+  // Conversa fechada: fica no rascunho e aparece quando ela for aberta
+  if (window.dispatchEvent(evento)) gravarRascunho(chave, juntar(lerRascunho(chave), texto));
+}
+
 // Barra de digitação: emoji/figurinhas, anexos, texto (com rascunho por conversa), gravação de áudio e edição
 export default function Compositor({
   chave, conectados, numeroId, setNumeroId, numeroTravado = false, respondendo, nomeContato, onCancelarResposta,
@@ -50,6 +59,18 @@ export default function Compositor({
     }
   }, [chave]);
   useEffect(() => { if (!editando) gravarRascunho(chave, texto); }, [chave, texto, editando]);
+
+  // Texto posto por outro lugar da tela (ex.: botão "Colocar o link na mensagem" da ficha)
+  useEffect(() => {
+    const preencher = (e) => {
+      if (e.detail?.chave !== chave || editando) return;
+      e.preventDefault();
+      setTexto((antes) => juntar(antes, e.detail.texto));
+      requestAnimationFrame(() => campo.current?.focus());
+    };
+    window.addEventListener('crm-preencher-mensagem', preencher);
+    return () => window.removeEventListener('crm-preencher-mensagem', preencher);
+  }, [chave, editando]);
 
   // Edição: o campo recebe o texto da mensagem
   const textoAntesDaEdicao = useRef(null);

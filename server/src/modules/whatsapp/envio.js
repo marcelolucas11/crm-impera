@@ -16,6 +16,7 @@ import { extensaoDe } from './conteudo.js';
 import { serializar, desserializar } from './formato.js';
 import { socketConectado, algumConectado, avisar, carregarBaileys, esperar } from './instancias.js';
 import { aplicarReacao, marcarApagada } from './recebimento.js';
+import { anotarPedido } from './quedas.js';
 import { caminhoRelativo, absoluto, baixarMidia } from './midia.js';
 import { arquivoDaFigurinha, marcarUsada, registrarFigurinha } from './figurinhas.js';
 import * as ff from './ffmpeg.js';
@@ -264,6 +265,7 @@ async function despachar(e, lib, { linhaId, jid, waId, conteudo, citada, leadId 
     // Mensagens temporárias ligadas na conversa: a mensagem também é temporária
     const temporarias = get('SELECT ephemeral_seconds FROM wa_chats WHERE jid = ?', [jid])?.ephemeral_seconds;
     if (temporarias) opcoes.ephemeralExpiration = temporarias;
+    anotarPedido(e, 'mensagem');
     const enviada = await e.sock.sendMessage(jid, conteudo, opcoes);
     guardarEnviada(waId, enviada?.message);
     run('UPDATE wa_messages SET raw = COALESCE(raw, ?), status = CASE WHEN COALESCE(status, 0) < 2 THEN 2 ELSE status END WHERE id = ?', [

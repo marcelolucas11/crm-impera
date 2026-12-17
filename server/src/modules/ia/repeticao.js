@@ -79,6 +79,41 @@ export function frasesUsadas(nossas, max = 12) {
   return frases;
 }
 
+const umaLinha = (t, max) => {
+  const s = String(t || '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+};
+
+/**
+ * Perguntas que já fizemos nesta conversa e o que o lead respondeu, da mais antiga para a mais nova. Olha a conversa
+ * inteira: o modelo só recebe as últimas mensagens, e era assim que a Alice voltava a perguntar o que o lead já tinha dito.
+ *  historico: [{ from_me, texto }] em ordem. Devolve [{ pergunta, resposta }] (resposta null = ainda não respondeu).
+ */
+export function perguntasFeitas(historico, max = 12) {
+  const feitas = [];
+  let abertas = [];
+  for (const m of historico) {
+    const texto = umaLinha(m.texto, 2000);
+    if (!texto) continue;
+    if (!m.from_me) {
+      for (const p of abertas) if (!p.resposta || p.resposta.length < 160) p.resposta = umaLinha([p.resposta, texto].filter(Boolean).join(' / '), 220);
+      continue;
+    }
+    const perguntas = (texto.match(/[^.!?…]+\?/g) || []).map((p) => umaLinha(p, 200)).filter((p) => normalizar(p).split(' ').length >= 3);
+    // Mensagem nossa depois da resposta: o que vier agora responde a esta, não às perguntas de antes
+    if (abertas.some((p) => p.resposta)) abertas = [];
+    for (const pergunta of perguntas) {
+      const chave = normalizar(pergunta);
+      const antes = feitas.findIndex((p) => p.chave === chave);
+      const item = { pergunta, chave, resposta: antes >= 0 ? feitas[antes].resposta : null };
+      if (antes >= 0) feitas.splice(antes, 1);
+      feitas.push(item);
+      abertas.push(item);
+    }
+  }
+  return feitas.slice(-max).map(({ pergunta, resposta }) => ({ pergunta, resposta }));
+}
+
 /** Linhas de contexto para o pedido ao modelo. */
 export function contextoDeRepeticao({ jaCumprimentou, saudacao, frases }) {
   const linhas = [];

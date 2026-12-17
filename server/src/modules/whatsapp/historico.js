@@ -19,6 +19,7 @@ import { horarioDaMensagem } from './conteudo.js';
 import { estado, socketConectado, avisar, esperar } from './instancias.js';
 import { gravarLote, aplicarMapeamentos, aoAtualizarContatos, aplicarEstadoChats } from './recebimento.js';
 import { religarTudo } from './ligacao.js';
+import { anotarPedido } from './quedas.js';
 
 const POR_PEDIDO = 50;
 const INTERVALO_PEDIDOS_MS = Number(process.env.WHATSAPP_HISTORICO_INTERVALO_MS || 1500);
@@ -32,6 +33,8 @@ const REVISAO_AUTOMATICA_MS = Number(process.env.WHATSAPP_HISTORICO_REVISAO_MS |
 const FASES_PENDENTES = new Set(['completando', 'aguardando_celular', 'interrompido']);
 const SILENCIO_ANTES_DE_COMPLETAR_MS = Number(process.env.WHATSAPP_HISTORICO_SILENCIO_MS || 90000);
 const MAX_PEDIDOS_POR_CONVERSA = 40;
+// Conversa em que o celular não respondeu: a importação automática pula por 24 h e segue para as próximas
+const PULAR_SEM_RESPOSTA_MS = 24 * 3600000;
 
 const nomeEstado = (id) => `whatsapp_historico_${id}`;
 export const limiteDaJanela = (dias = config.whatsapp.historicoDias) => Date.now() - dias * 86400000;
@@ -161,13 +164,31 @@ export function agendarComplemento(id, atraso = SILENCIO_ANTES_DE_COMPLETAR_MS) 
   timersComplemento.set(id, t);
 }
 
+// Interruptor "Importar histórico automaticamente" (por número). O botão de importar funciona mesmo com ele desligado.
+export const importaSozinho = (id) => Boolean(get('SELECT historico_auto FROM wa_instances WHERE id = ?', [id])?.historico_auto);
+
+export function definirImportacaoAutomatica(id, ligada) {
+  run('UPDATE wa_instances SET historico_auto = ? WHERE id = ?', [ligada ? 1 : 0, id]);
+  const e = estado(id);
+  if (!ligada) {
+    clearTimeout(timersComplemento.get(id));
+    timersComplemento.delete(id);
+    e.complementarAoTerminar = false;
+    despertadores.get(Number(id))?.(); // a que está rodando para no próximo passo
+  } else if (socketConectado(id) && FASES_PENDENTES.has(progressoDe(id)?.fase) && !e.importando) {
+    e.complementarAoTerminar = true;
+    agendarComplemento(id, 15000);
+  }
+  avisar({ numeros: true });
+}
+
 // Na conexão: decide se o complemento deve rodar sozinho
 export function aoConectar(id, { conexaoNova = false } = {}) {
   const e = estado(id);
   const salvo = lerEstado(nomeEstado(id));
   e.historico = e.historico || salvo || null;
   // Conexão nova pelo QR code, ou importação que ficou pela metade (queda, celular sem responder, CRM reiniciado)
-  e.complementarAoTerminar = conexaoNova || FASES_PENDENTES.has(salvo?.fase);
+  e.complementarAoTerminar = importaSozinho(id) && (conexaoNova || FASES_PENDENTES.has(salvo?.fase));
   if (e.complementarAoTerminar) agendarComplemento(id, conexaoNova ? SILENCIO_ANTES_DE_COMPLETAR_MS : 15000);
   agendarRevisao(id);
 }
@@ -181,7 +202,7 @@ export function agendarRevisao(id) {
     timersRevisao.delete(id);
     if (!socketConectado(id)) return; // volta a ser agendada na próxima conexão
     const e = estado(id);
-    if (!e.importando && conversasParaCompletar(id).length) {
+    if (importaSozinho(id) && !e.importando && conversasParaCompletar(id, { pularSemResposta: true }).length) {
       importarHistorico(id, { automatico: true }).catch((err) => console.error(`[whatsapp #${id}] revisão do histórico:`, err.message));
     }
     agendarRevisao(id);
@@ -207,17 +228,29 @@ export function celularDeuSinal(id) {
   despertadores.get(Number(id))?.();
 }
 
-function conversasParaCompletar(id) {
+// pularSemResposta: deixa de fora as conversas em que o celular não respondeu nas últimas 24 h
+function conversasParaCompletar(id, { pularSemResposta = false } = {}) {
   const limite = new Date(limiteDaJanela()).toISOString();
   const margem = new Date(limiteDaJanela() + 86400000).toISOString();
   return all(
     `SELECT m.chat_jid, min(m.timestamp) AS mais_antiga, max(m.timestamp) AS mais_nova
        FROM wa_messages m LEFT JOIN wa_chats c ON c.jid = m.chat_jid
       WHERE m.instance_id = ? AND COALESCE(c.history_done, 0) = 0 AND m.raw IS NOT NULL
+        AND (c.history_try_at IS NULL OR c.history_try_at < ?)
       GROUP BY m.chat_jid
      HAVING mais_nova >= ? AND mais_antiga > ?
-      ORDER BY mais_nova DESC`,
-    [id, limite, margem]
+      ORDER BY c.history_try_at IS NOT NULL, mais_nova DESC`,
+    [id, pularSemResposta ? new Date(Date.now() - PULAR_SEM_RESPOSTA_MS).toISOString() : '9999', limite, margem]
+  );
+}
+
+// Guarda (ou limpa) a tentativa sem resposta desta conversa. Fica gravado na hora: se o número cair agora, a
+// importação continua da próxima conversa em vez de voltar sempre para a mesma.
+function marcarTentativa(id, jid, quando) {
+  run(
+    `INSERT INTO wa_chats (jid, instance_id, history_try_at) VALUES (?, ?, ?)
+     ON CONFLICT(jid) DO UPDATE SET history_try_at = excluded.history_try_at`,
+    [jid, id, quando]
   );
 }
 
@@ -248,6 +281,7 @@ export async function pedirAnteriores(e, jid, linha, manual = false) {
   const resposta = esperarResposta(e.id, jid, manual);
   try {
     // O campo do protocolo é em milissegundos (oldestMsgTimestampMs)
+    anotarPedido(e, 'historico');
     await e.sock.fetchMessageHistory(POR_PEDIDO, chave, new Date(linha.timestamp).getTime());
   } catch (err) {
     pedidos.get(chavePedido(e.id, jid))?.cancelar?.();
@@ -276,19 +310,21 @@ export async function importarHistorico(id, { automatico = false } = {}) {
   e.complementarAoTerminar = false;
   const limite = limiteDaJanela();
   try {
-    const lista = conversasParaCompletar(id);
+    const lista = conversasParaCompletar(id, { pularSemResposta: automatico });
     atualizarProgresso(id, {
-      fase: 'completando', total: lista.length, feitas: 0, erro: null, automatico, dias: config.whatsapp.historicoDias,
+      fase: 'completando', total: lista.length, feitas: 0, sem_resposta: 0, erro: null, automatico, dias: config.whatsapp.historicoDias,
       iniciado_em: agora(),
     }, { gravar: true });
 
     let feitas = 0;
+    let puladas = 0; // conversas em que o celular não respondeu (tenta de novo depois de 24 h)
     let semResposta = 0; // pedidos seguidos sem resposta (em qualquer conversa)
     for (const conversa of lista) {
       let pedidosFeitos = 0;
       let falhasNestaConversa = 0;
       let antes = maisAntigaDaConversa(id, conversa.chat_jid);
       while (antes && new Date(antes.timestamp).getTime() > limite && pedidosFeitos < MAX_PEDIDOS_POR_CONVERSA) {
+        if (automatico && !importaSozinho(id)) throw new Error('A importação automática foi desligada neste número.');
         if (!socketConectado(id)) throw new Error('O número desconectou no meio da importação. Ela continua sozinha quando ele voltar.');
         let respondeu = false;
         try {
@@ -301,8 +337,9 @@ export async function importarHistorico(id, { automatico = false } = {}) {
           // Sem resposta (tela bloqueada, sem internet): espera e repete o MESMO pedido, sem pular a conversa
           semResposta++;
           falhasNestaConversa++;
+          if (falhasNestaConversa === 1) marcarTentativa(id, conversa.chat_jid, agora());
           // Uma conversa que o celular nunca responde não trava as outras: fica para a próxima revisão
-          if (falhasNestaConversa >= 6) break;
+          if (falhasNestaConversa >= 6) { puladas++; break; }
           if (semResposta >= 2) {
             const pausa = PAUSAS_CELULAR_MS[Math.min(semResposta - 2, PAUSAS_CELULAR_MS.length - 1)] || 60000;
             atualizarProgresso(id, {
@@ -316,6 +353,7 @@ export async function importarHistorico(id, { automatico = false } = {}) {
         }
         if (semResposta) atualizarProgresso(id, { fase: 'completando', retoma_em: null });
         semResposta = 0;
+        if (falhasNestaConversa) { falhasNestaConversa = 0; marcarTentativa(id, conversa.chat_jid, null); }
         pedidosFeitos++;
         const depois = maisAntigaDaConversa(id, conversa.chat_jid);
         if (!depois || depois.timestamp >= antes.timestamp) {
@@ -333,12 +371,12 @@ export async function importarHistorico(id, { automatico = false } = {}) {
       atualizarProgresso(id, { feitas }, { gravar: feitas % 5 === 0 });
     }
     noAmbiente(donoDoNumero(id), () => religarTudo());
-    atualizarProgresso(id, { fase: 'concluido', feitas, retoma_em: null, concluido_em: agora() }, { gravar: true });
+    atualizarProgresso(id, { fase: 'concluido', feitas, sem_resposta: puladas, retoma_em: null, concluido_em: agora() }, { gravar: true });
     avisar({ historico: true });
   } catch (err) {
     // Fica pendente: retoma sozinha quando o número reconectar (aoConectar) ou na próxima revisão
     atualizarProgresso(id, { fase: 'interrompido', erro: err.message, retoma_em: null }, { gravar: true });
-    console.error(`[whatsapp #${id}] importação pausada:`, err.message);
+    console.warn(`[whatsapp #${id}] importação pausada:`, err.message);
   } finally {
     e.importando = false;
   }

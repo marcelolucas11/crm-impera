@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FotoUsuario } from './FotoUsuario.jsx';
 import logo from '../assets/logo-impera.png';
 import { Users, UserRound, LogOut, Radio, SquareKanban, MessageCircle, Camera, Send, Bot, ChartColumn, BellRing, Download, ScrollText, Building2, Settings } from 'lucide-react';
@@ -15,6 +15,34 @@ import SeletorAmbiente from './ambientes/SeletorAmbiente.jsx';
 // Ícones das abas (aparecem na barra de baixo do celular)
 const ICONES = { kanban: SquareKanban, whatsapp: MessageCircle, instagram: Camera, disparos: Send, ia: Bot, estatisticas: ChartColumn };
 
+// Abas que não cabem na largura da janela rolam para o lado: esmaece a ponta em que há mais abas e mantém a aba atual à vista
+function useAbasCortadas(pagina, quantas) {
+  const ref = useRef(null);
+  const [corte, setCorte] = useState('');
+  useEffect(() => {
+    const nav = ref.current;
+    if (!nav) return undefined;
+    const medir = () => {
+      const sobra = nav.scrollWidth - nav.clientWidth;
+      const esquerda = sobra > 4 && nav.scrollLeft > 4;
+      const direita = sobra > 4 && nav.scrollLeft < sobra - 4;
+      setCorte(`${esquerda ? 'abas-mais-esquerda' : ''} ${direita ? 'abas-mais-direita' : ''}`.trim());
+    };
+    medir();
+    nav.addEventListener('scroll', medir, { passive: true });
+    const tamanho = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(medir);
+    tamanho?.observe(nav);
+    return () => { nav.removeEventListener('scroll', medir); tamanho?.disconnect(); };
+  }, [quantas]);
+  useEffect(() => {
+    const nav = ref.current;
+    const aba = nav?.querySelector('[aria-current="page"]');
+    if (!aba || nav.scrollWidth - nav.clientWidth <= 4) return;
+    nav.scrollTo({ left: aba.offsetLeft - (nav.clientWidth - aba.offsetWidth) / 2, behavior: 'smooth' });
+  }, [pagina, corte]);
+  return { ref, corte };
+}
+
 export default function Topo({ user, ambiente, pagina, setPagina, resumo, sair }) {
   const [menu, setMenu] = useState(false);
   const { ativo: live } = useModoLive();
@@ -22,6 +50,8 @@ export default function Topo({ user, ambiente, pagina, setPagina, resumo, sair }
   const t = useT();
   const instalacao = useInstalacao();
   const abas = ORDEM_TELAS.filter((id) => podeVer(user, id));
+
+  const { ref: navAbas, corte } = useAbasCortadas(pagina, abas.length);
 
   // Contador da aba Instagram: conversas do Direct não lidas (e comentários novos, para quem vê comentários)
   const veInstagram = podeVer(user, 'instagram');
@@ -59,7 +89,7 @@ export default function Topo({ user, ambiente, pagina, setPagina, resumo, sair }
         <div className="marca">IMPERA <span>CRM</span></div>
       </div>
 
-      <nav className="abas" aria-label={t('topo.navegacao')}>
+      <nav ref={navAbas} className={`abas ${corte}`} aria-label={t('topo.navegacao')}>
         {abas.map((id) => ({ id, rotulo: t(`topo.aba.${id}`) })).map((a) => (
           <button
             key={a.id}

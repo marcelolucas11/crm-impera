@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import { ChevronUp, ChevronDown, SlidersHorizontal, RotateCcw, ArrowDown } from 'lucide-react';
 import { useT } from '../../i18n/index.jsx';
-import { num, pct, taxa, lerPref, salvarPref, etapasDoLead } from './util.js';
+import { num, pct, taxa, lerPref, salvarPref, etapasPadraoDoFunil, linhasDoFunil } from './util.js';
 
 // Configuração salva: ordem de todas as etapas + quais entram no funil. Etapa nova entra no fim, desmarcada.
 function configuracao(etapas, salvo) {
   const ids = etapas.map((s) => s.id);
-  const padraoAtivos = etapas.filter((s) => s.tipo !== 'lost').map((s) => s.id);
+  const padraoAtivos = etapasPadraoDoFunil(etapas);
   if (!salvo?.ordem) return { ordem: ids, ativos: padraoAtivos };
   const ordem = salvo.ordem.filter((id) => ids.includes(id)).concat(ids.filter((id) => !salvo.ordem.includes(id)));
   const ativos = (salvo.ativos || []).filter((id) => ids.includes(id));
@@ -21,7 +21,6 @@ export default function FunilVendas({ leads, etapas }) {
   const cfg = useMemo(() => configuracao(etapas, salvo), [etapas, salvo]);
   const porId = useMemo(() => new Map(etapas.map((s) => [s.id, s])), [etapas]);
   const passos = cfg.ordem.filter((id) => cfg.ativos.includes(id));
-  const primeiraEtapa = etapas[0]?.id;
 
   const gravar = (novo) => { setSalvo(novo); salvarPref('funil', novo); };
   const mover = (id, dir) => {
@@ -43,32 +42,20 @@ export default function FunilVendas({ leads, etapas }) {
     gravar({ ...cfg, ativos });
   };
 
-  const linhas = useMemo(() => {
-    const indice = new Map(passos.map((id, i) => [id, i]));
-    const chegaram = passos.map(() => 0);
-    const agora = passos.map(() => 0);
-    for (const l of leads) {
-      let alcance = -1;
-      for (const id of etapasDoLead(l, primeiraEtapa)) {
-        const i = indice.get(id);
-        if (i !== undefined && i > alcance) alcance = i;
-      }
-      for (let i = 0; i <= alcance; i++) chegaram[i]++;
-      const atual = indice.get(l.s);
-      if (atual !== undefined) agora[atual]++;
-    }
-    return passos.map((id, i) => ({ etapa: porId.get(id), total: chegaram[i], agora: agora[i] }));
-  }, [leads, passos, porId, primeiraEtapa]);
+  const linhas = useMemo(() => linhasDoFunil(leads, etapas, passos), [leads, etapas, passos]);
+  // Conversão e quedas comparam só os passos da venda; as colunas de desvio (No-show, Follow-UP) aparecem sem essa conta
+  const principais = linhas.filter((l) => !l.desvio);
+  const anteriorDe = (i) => { for (let j = i - 1; j >= 0; j--) if (!linhas[j].desvio) return linhas[j]; return null; };
 
   const topo = Math.max(1, linhas[0]?.total || 0, ...linhas.map((l) => l.total));
-  const inicio = linhas[0];
-  const fim = linhas[linhas.length - 1];
+  const inicio = principais[0] || linhas[0];
+  const fim = principais[principais.length - 1] || linhas[linhas.length - 1];
   let maiorQueda = null;
-  for (let i = 1; i < linhas.length; i++) {
-    const antes = linhas[i - 1].total;
+  for (let i = 1; i < principais.length; i++) {
+    const antes = principais[i - 1].total;
     if (!antes) continue;
-    const perda = 100 - (linhas[i].total / antes) * 100;
-    if (!maiorQueda || perda > maiorQueda.perda) maiorQueda = { perda: Math.round(perda), de: linhas[i - 1].etapa, para: linhas[i].etapa };
+    const perda = 100 - (principais[i].total / antes) * 100;
+    if (!maiorQueda || perda > maiorQueda.perda) maiorQueda = { perda: Math.round(perda), de: principais[i - 1].etapa, para: principais[i].etapa };
   }
 
   return (
@@ -125,7 +112,7 @@ export default function FunilVendas({ leads, etapas }) {
         </div>
       )}
 
-      {inicio && fim && linhas.length > 1 && (
+      {inicio && fim && principais.length > 1 && (
         <div className="funil-resumo">
           <span>
             {t('estatisticas.funil.conversao', { de: inicio.etapa.nome, para: fim.etapa.nome })}
@@ -143,12 +130,13 @@ export default function FunilVendas({ leads, etapas }) {
       <div className="funil-etapas">
         {linhas.map((l, i) => {
           const largura = Math.max(l.total ? 3 : 0, (l.total / topo) * 100);
-          const doAnterior = i > 0 ? taxa(l.total, linhas[i - 1].total) : null;
+          const anterior = anteriorDe(i);
+          const doAnterior = anterior ? taxa(l.total, anterior.total) : null;
           return (
             <div key={l.etapa.id} className="funil-bloco">
               {i > 0 && (
                 <div className="funil-passagem">
-                  <ArrowDown size={13} /> {t('estatisticas.funil.passaram', { p: pct(doAnterior) })}
+                  <ArrowDown size={13} /> {t(l.desvio ? 'estatisticas.funil.desvio' : 'estatisticas.funil.passaram', { p: pct(doAnterior) })}
                 </div>
               )}
               <div className="funil-linha">

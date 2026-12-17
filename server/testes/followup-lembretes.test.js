@@ -111,6 +111,26 @@ test('resposta que chegou sem passar pelo gancho (WhatsApp offline): quebra ante
   assert.equal(enviadas.length, 0);
 });
 
+test('o número caiu na hora do toque: espera ele voltar, sem contar como erro nem como envio', async () => {
+  await preparar();
+  const leadId = await criarLeadDireto({ nome: 'Ana Souza', telefone: '5511911113041' });
+  fu.colocarNoFollowup(leadId);
+  relogio += 24 * H + 60000;
+  fu.definirDependencias({ enviar: async () => { throw new Error('O WhatsApp não aceitou a mensagem: Connection Closed'); } });
+  for (let i = 0; i < 4; i++) {
+    vencer(leadId);
+    assert.equal((await fu.processarFollowup(linha(leadId).id)).feito, 'tentar_de_novo');
+  }
+  assert.equal(linha(leadId).status, 'ativo');
+  assert.equal(linha(leadId).falhas, 0);
+  assert.equal(linha(leadId).etapa, 0);
+  assert.match(linha(leadId).motivo, /reconectar/);
+  fu.definirDependencias({ enviar: async (n, destino, dados) => gravarEnviada(destino, dados) });
+  vencer(leadId);
+  assert.equal((await fu.processarFollowup(linha(leadId).id)).feito, 'enviado');
+  assert.equal(enviadas.length, 1);
+});
+
 test('a IA vê que o lead pediu para parar: não envia e encerra como "pulado"', async () => {
   await preparar();
   const leadId = await criarLeadDireto({ nome: 'Dani', telefone: '5511911113005' });
@@ -201,11 +221,12 @@ function reuniao({ leadId, emHoras, agendouHaHoras = 100, link = 'https://meet.g
   return uri;
 }
 
-test('lembretes: sai o de 24 h na hora certa, uma vez só, mesmo com a equipe conversando', async () => {
+test('lembretes: sai o de 24 h na hora certa, uma vez só, mesmo depois de a equipe ter assumido a conversa', async () => {
   await preparar();
   lb.salvarConfigLembretes({ ativo: true });
   const leadId = await criarLeadDireto({ nome: 'Bruno Estefanoi', telefone: '5511911114001' });
   run("INSERT INTO ia_conversas (chave, lead_id, status) VALUES (?, ?, 'humano')", [`l:${leadId}`, leadId]);
+  msgDoLead(leadId, 'Combinado', relogio - 2 * H);
   reuniao({ leadId, emHoras: 23.9 });
   const vencidos = lb.lembretesVencidos();
   assert.equal(vencidos.length, 1);
@@ -217,6 +238,102 @@ test('lembretes: sai o de 24 h na hora certa, uma vez só, mesmo com a equipe co
   assert.equal(lb.lembretesVencidos().length, 0);
   // O de 3 dias (que passou junto) não sai depois
   assert.equal(get("SELECT status FROM ia_lembretes WHERE marco = '3d'")?.status, 'pulado');
+});
+
+const msgDaEquipe = (leadId, quando = relogio, tipo = 'texto') => run(
+  `INSERT INTO wa_messages (instance_id, lead_id, chat_jid, wa_id, from_me, type, body, timestamp) VALUES (1, ?, ?, ?, 1, ?, 'oi', ?)`,
+  [leadId, `${leadId}@s.whatsapp.net`, `E${Math.random()}`, tipo, new Date(quando).toISOString()]
+);
+const MIN = 60000;
+
+test('lembretes: no meio da conversa não sai; sai com 10 min de silêncio, de qualquer lado', async () => {
+  await preparar();
+  lb.salvarConfigLembretes({ ativo: true });
+  const leadId = await criarLeadDireto({ nome: 'Ivo', telefone: '5511911114020' });
+  reuniao({ leadId, emHoras: 2.95 }); // o de 3 h venceu há 3 min
+  const tentar = async () => (await lb.enviarLembrete(lb.lembretesVencidos()[0])).feito;
+  msgDoLead(leadId, 'Oi', relogio - 9 * MIN);
+  assert.equal(await tentar(), 'conversa_em_andamento', 'mensagem do lead há 9 min segura');
+  msgDaEquipe(leadId, relogio - 1 * MIN);
+  relogio += 8 * MIN; // 9 min depois da mensagem da equipe
+  assert.equal(await tentar(), 'conversa_em_andamento', 'cada mensagem nova recomeça a contagem');
+  msgDaEquipe(leadId, relogio, 'chamada'); // ligação não conta
+  relogio += 1 * MIN;
+  assert.equal(enviadas.length, 0);
+  assert.equal(await tentar(), 'enviado', '10 min de silêncio');
+  assert.equal(all("SELECT * FROM ia_lembretes WHERE marco = '3h'").length, 1);
+});
+
+test('lembretes: o tempo de silêncio é configurável (1 a 60 min)', async () => {
+  await preparar();
+  lb.salvarConfigLembretes({ ativo: true, silencio_min: 30 });
+  assert.equal(lb.lerConfigLembretes().silencio_min, 30);
+  for (const errado of [0, 61, 'x']) assert.throws(() => lb.salvarConfigLembretes({ silencio_min: errado }), /silêncio/);
+  const leadId = await criarLeadDireto({ nome: 'Jana', telefone: '5511911114021' });
+  reuniao({ leadId, emHoras: 2.95 });
+  msgDoLead(leadId, 'Oi', relogio - 20 * MIN);
+  assert.equal((await lb.enviarLembrete(lb.lembretesVencidos()[0])).feito, 'conversa_em_andamento');
+  lb.salvarConfigLembretes({ silencio_min: 10 });
+});
+
+test('lembretes: mensagem que chega enquanto o lembrete é digitado cancela o envio, e ele sai depois', async () => {
+  await preparar();
+  lb.salvarConfigLembretes({ ativo: true });
+  const leadId = await criarLeadDireto({ nome: 'Kau', telefone: '5511911114022' });
+  reuniao({ leadId, emHoras: 2.95 });
+  let passos = 0;
+  lb.definirDependencias({ esperar: async () => { passos++; if (passos === 2) msgDoLead(leadId, 'Tenho uma dúvida'); } });
+  try {
+    assert.equal((await lb.enviarLembrete(lb.lembretesVencidos()[0])).feito, 'conversa_em_andamento');
+  } finally {
+    lb.definirDependencias(comuns);
+  }
+  assert.equal(enviadas.length, 0);
+  assert.equal(get("SELECT count(*) AS n FROM ia_lembretes WHERE marco = '3h'").n, 0, 'solta a reserva');
+  relogio += 11 * MIN;
+  assert.equal((await lb.enviarLembrete(lb.lembretesVencidos()[0])).feito, 'enviado');
+});
+
+test('lembretes: conversa que não para até o prazo acabar — não sai, fica o motivo certo e a ficha avisa', async () => {
+  await preparar();
+  lb.salvarConfigLembretes({ ativo: true });
+  const leadId = await criarLeadDireto({ nome: 'Lia', telefone: '5511911114023' });
+  const uri = reuniao({ leadId, emHoras: 0.49 });
+  const inicio = get('SELECT start_time FROM calendly_events WHERE uri = ?', [uri]).start_time;
+  for (let i = 0; i < 5; i++) { // uma mensagem a cada 5 min
+    msgDaEquipe(leadId);
+    assert.equal((await lb.enviarLembrete(lb.lembretesVencidos()[0])).feito, 'conversa_em_andamento');
+    if (i === 0) assert.equal(lb.painelLembretes().proximas[0].marcos.find((m) => m.id === '30m').status, 'esperando');
+    relogio += 5 * MIN;
+  }
+  assert.equal(lb.lembretesVencidos().length, 0);
+  assert.equal(enviadas.length, 0);
+  assert.deepEqual({ ...get("SELECT status, detalhe FROM ia_lembretes WHERE marco = '30m'") }, { status: 'pulado', detalhe: lb.CONVERSA });
+  assert.equal(lb.lembreteSeguradoPelaConversa(uri, inicio), '30m');
+  // Servidor fora do ar (sem conversa no prazo) continua com o motivo de antes
+  const outro = await criarLeadDireto({ nome: 'Mel', telefone: '5511911114024' });
+  const uri2 = reuniao({ leadId: outro, emHoras: 0.07 });
+  lb.lembretesVencidos();
+  assert.match(get("SELECT detalhe FROM ia_lembretes WHERE marco = '30m' AND evento_uri = ?", [uri2]).detalhe, /servidor fora do ar/);
+});
+
+test('lembretes: o de 30 min atrasado não diz "falta meia hora"', async () => {
+  await preparar();
+  lb.salvarConfigLembretes({ ativo: true });
+  const naHora = await criarLeadDireto({ nome: 'Nina', telefone: '5511911114025' });
+  reuniao({ leadId: naHora, emHoras: 0.49 });
+  lb.definirDependencias({ aleatorio: () => 0 }); // 1ª versão do texto: "falta meia hora…"
+  try {
+    await lb.enviarLembrete(lb.lembretesVencidos()[0]);
+    assert.match(enviadas[0].texto, /meia hora/);
+    const atrasado = await criarLeadDireto({ nome: 'Otto', telefone: '5511911114026' });
+    reuniao({ leadId: atrasado, emHoras: 0.2 }); // faltam 12 min
+    await lb.enviarLembrete(lb.lembretesVencidos()[0]);
+    assert.doesNotMatch(enviadas[1].texto, /meia hora/);
+    assert.match(enviadas[1].texto, /\d\d:\d\d.*meet\.google\.com/s);
+  } finally {
+    lb.definirDependencias(comuns);
+  }
 });
 
 test('lembretes: quem agendou em cima da hora só recebe os que vêm depois do agendamento', async () => {

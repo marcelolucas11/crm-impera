@@ -23,6 +23,7 @@ export const BASE_LEADS = `
     json_extract(l.extra, '$.form_id') AS form_id,
     json_extract(l.extra, '$.respostas') AS form_answers,
     json_extract(l.extra, '$.parcial') AS form_partial,
+    json_extract(l.extra, '$.localizacao') AS local_json,
     (SELECT m.timestamp FROM wa_messages m WHERE m.lead_id = l.id ORDER BY m.timestamp DESC LIMIT 1) AS last_msg_at,
     (SELECT m.from_me FROM wa_messages m WHERE m.lead_id = l.id ORDER BY m.timestamp DESC LIMIT 1) AS last_msg_from_me,
     l.notif_cleared_at,
@@ -73,7 +74,8 @@ export function aguardandoLeadDesde(row) {
 // Ajusta tipos vindos do SQLite (0/1 → booleano, texto JSON → objeto)
 export function mapearLead(row, { comExtra = false } = {}) {
   if (!row) return null;
-  const { extra, form_answers, ...resto } = row;
+  const { extra, form_answers, local_json, ...resto } = row;
+  const local = lerJson(local_json);
   const respostas = lerJson(form_answers);
   // Nunca mostra código do Yay! Forms: formulário e perguntas sem nome ganham um rótulo legível
   const comRotulo = (lista) =>
@@ -87,6 +89,8 @@ export function mapearLead(row, { comExtra = false } = {}) {
     sem_resposta: semResposta(row),
     aguardando_lead_desde: aguardandoLeadDesde(row),
     form_partial: Boolean(row.form_partial),
+    // Para o cartão (o CEP fica só na ficha)
+    localizacao: local && typeof local === 'object' ? { cidade: local.cidade, estado: local.estado, uf: local.uf, pais: local.pais, pais_codigo: local.pais_codigo } : null,
     respostas: Array.isArray(respostas) ? respostas.map((r) => ({ id: r.id || null, pergunta: rotuloPergunta(r.pergunta, r.id), resposta: r.resposta })) : [],
   };
   if (comExtra) {
@@ -265,6 +269,21 @@ export function noShowAoMoverAMao(leadId, deEtapaId, paraEtapaId, userId = null)
   return true;
 }
 
+/**
+ * Guarda quando a pessoa realmente entrou (leads.entrada_em), que é o que separa os leads por período nas Estatísticas.
+ * Mesma regra da migração 033. Chame depois de mudar a origem, o início do formulário ou a 1ª reunião do lead.
+ */
+export function atualizarEntrada(leadId) {
+  run(
+    `UPDATE leads SET entrada_em = CASE
+       WHEN source = 'calendly' THEN COALESCE((SELECT min(c.booked_at) FROM calendly_events c WHERE c.lead_id = leads.id AND c.booked_at < leads.created_at), created_at)
+       WHEN source = 'yayforms' AND julianday(created_at) - julianday(form_started_at) > 1 THEN form_started_at
+       ELSE created_at END
+     WHERE id = ?`,
+    [leadId]
+  );
+}
+
 export function criarLead(dados, { userId = null } = {}) {
   const stageId = dados.stage_id || primeiraEtapa();
   // O lead nasce no ambiente em que o código está rodando (a tela do ambiente, o número que recebeu, a distribuição)
@@ -285,6 +304,7 @@ export function criarLead(dados, { userId = null } = {}) {
     ]
   );
   const id = Number(lastInsertRowid);
+  atualizarEntrada(id);
   registrarEvento({ leadId: id, userId, type: 'created', data: { origem: dados.source || 'manual' } });
   if (dados.phone) vincularConversasExistentes(id, dados.phone);
   return id;

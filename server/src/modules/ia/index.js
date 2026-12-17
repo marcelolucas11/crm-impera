@@ -27,7 +27,7 @@ import { emitir } from '../../tempoReal.js';
 import {
   aoReceberMensagem, aoMensagemHumana, aoReceberLeadFormulario, acharConversa, aprovarSugestao, descartarSugestao,
   iniciarRelogio, pararRelogio, passarParaHumano, leadsPendentes, enfileirarPendentes, iaJaFalou, emAtendimento,
-  aoAgendarReuniao, esperandoFormulario, chaveDaConversaIa,
+  aoAgendarReuniao, aoReconectar, esperandoFormulario, chaveDaConversaIa,
 } from './motor.js';
 import { estudarEsperaFormulario } from './estudoFormulario.js';
 import { estadoRevisao, revisarAtendimentos, iniciarRevisao, pararRevisao } from './revisao.js';
@@ -119,6 +119,7 @@ export default {
     aoAcontecer('whatsapp:recebida', (d) => aoReceberMensagem(d));
     aoAcontecer('whatsapp:humana', (d) => aoMensagemHumana(d));
     aoAcontecer('calendly:agendou', (d) => aoAgendarReuniao(d));
+    aoAcontecer('whatsapp:conectou', () => aoReconectar());
     // Follow-up da Alice: o lead respondeu → quebra; a equipe falou → o próximo toque espera
     aoAcontecer('whatsapp:recebida', (d) => followup.aoReceberMensagem(d));
     aoAcontecer('whatsapp:humana', (d) => followup.aoMensagemHumana(d));

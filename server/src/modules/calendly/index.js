@@ -5,7 +5,9 @@ import { config } from '../../config.js';
 import { exigirLogin, exigirPermissao, TELAS_COM_LEADS, exigirConfigAmbiente as exigirAdmin } from '../auth/middleware.js';
 import { paraCadaAmbiente, estadoPorAmbiente } from '../../ambiente.js';
 import { idValido } from '../../util.js';
+import { unirDuplicadosAntigos } from './duplicados.js';
 import { sincronizarCalendly } from './sincronizar.js';
+import { lembreteSeguradoPelaConversa } from '../ia/lembretes.js';
 import { tokenCalendly, conectarComToken, removerToken, montarStatus } from './token.js';
 
 let timer = null;
@@ -13,6 +15,11 @@ let timer = null;
 export default {
   name: 'calendly',
   register(app) {
+    try {
+      unirDuplicadosAntigos();
+    } catch (err) {
+      console.error('[calendly] não consegui unir os cartões duplicados antigos:', err.message);
+    }
     app.get('/api/calendly/status', exigirLogin, exigirAdmin, (req, res) => {
       res.json(montarStatus());
     });
@@ -50,7 +57,11 @@ export default {
           `SELECT uri, event_name, start_time, end_time, status, join_url, booked_at, no_show FROM calendly_events
             WHERE lead_id = ? AND lead_id IN (SELECT id FROM leads WHERE amb_ok(ambiente_id)) ORDER BY start_time DESC LIMIT 20`,
           [id]
-        ),
+        ).map((r) => ({
+          ...r,
+          // Lembrete da Alice que não saiu porque a conversa não parou (só interessa antes da reunião)
+          lembrete_segurado: r.status === 'active' && !r.no_show && Date.parse(r.start_time) > Date.now() ? lembreteSeguradoPelaConversa(r.uri, r.start_time) : null,
+        })),
       });
     });
   },
