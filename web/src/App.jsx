@@ -11,6 +11,7 @@ import ChamadaRecebida from './components/ChamadaRecebida.jsx';
 import AvisoPassagem from './components/ia/AvisoPassagem.jsx';
 import AvisoInstagram from './components/instagram/AvisoInstagram.jsx';
 import { renovarInscricao } from './pwa.js';
+import { entradaDeJanelaFechada } from './voltar.js';
 
 // Telas menos usadas são baixadas só quando alguém abre: o CRM abre mais rápido e o navegador processa menos código
 const Estatisticas = lazy(() => import('./components/Estatisticas.jsx'));
@@ -58,12 +59,38 @@ function Sistema({ user, ambiente, aoMudarUser, aoSair }) {
   const [erro, setErro] = useState('');
   const [pedidoDisparo, setPedidoDisparo] = useState(null);
 
+  const paginaRef = useRef(pagina);
+  paginaRef.current = pagina;
   const setPagina = (p) => {
     // Tela sem permissão (link antigo, permissão retirada): vai para a primeira liberada
     const destino = podeVer(user, p) ? p : primeiraPagina(user);
+    const endereco = `${window.location.pathname}#${destino}`;
+    if (destino === paginaRef.current) {
+      window.history.replaceState(window.history.state, '', endereco);
+    } else if (window.history.state?.crmCamada) {
+      // Havia uma ficha ou lista por cima: a tela nova ocupa a entrada dela no histórico
+      window.history.replaceState(null, '', endereco);
+    } else {
+      window.history.pushState(null, '', endereco);
+    }
+    paginaRef.current = destino;
     setPaginaEstado(destino);
-    window.history.replaceState(null, '', `${window.location.pathname}#${destino}`);
   };
+
+  // Botão voltar/avançar do navegador (e endereço digitado): mostra a tela do endereço. O #kanban/reuniao/ID é lido
+  // pelo kanban, que também escuta a mudança; aqui só se escolhe a tela.
+  useEffect(() => {
+    const seguirEndereco = () => {
+      if (entradaDeJanelaFechada()) { window.history.back(); return; }
+      setPaginaEstado(paginaInicial(user));
+    };
+    window.addEventListener('popstate', seguirEndereco);
+    window.addEventListener('hashchange', seguirEndereco);
+    return () => {
+      window.removeEventListener('popstate', seguirEndereco);
+      window.removeEventListener('hashchange', seguirEndereco);
+    };
+  }, [user]);
 
   const carregarEtapas = useCallback(() => api('/stages').then((d) => setStages(d.stages)).catch((e) => setErro(e.message)), []);
   const carregarResumo = useCallback(() => api('/followup/resumo').then(setResumo).catch(() => {}), []);
