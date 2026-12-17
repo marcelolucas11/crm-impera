@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { useEvento } from '../tempoReal.js';
 import { formatarTelefone, linkWhatsApp, tempoDesde, dataHora, dataCurta } from '../utils.js';
 import Conversa from './Conversa.jsx';
+import { preencherMensagem } from './chat/Compositor.jsx';
 import { Hourglass, Handshake, TriangleAlert, CalendarDays, CircleDashed, PhoneCall, Camera as IconeInstagram, ExternalLink, CalendarX2, Repeat, BellRing, CircleX } from 'lucide-react';
 import Avatar from './Avatar.jsx';
 import { useT } from '../i18n/index.jsx';
@@ -428,6 +429,17 @@ export default function LeadFicha({
                 {/^https?:\/\//i.test(reuniao.join_url || '') && <> · <a href={reuniao.join_url} target="_blank" rel="noreferrer">link da reunião</a></>}
               </div>
               {reuniao.booked_at && <small className="suave">Agendou em {dataHoraLonga(reuniao.booked_at)}</small>}
+              {reuniaoFutura && reuniao.lembrete_segurado && (
+                <div className="lembrete-segurado">
+                  <span><BellRing size={13} /> {t('kanban.ficha.lembreteSegurado', { marco: t(`ia.lembretes.marco.${reuniao.lembrete_segurado}`) })}</span>
+                  {/^https?:\/\//i.test(reuniao.join_url || '') && pode(user, 'whatsapp') && (
+                    <button type="button" className="btn btn-pequeno" title={t('kanban.ficha.colocarLinkDica')}
+                      onClick={() => preencherMensagem(`l:${leadId}`, t('kanban.ficha.textoLink', { quando: dataCurta(reuniao.start_time), link: reuniao.join_url }))}>
+                      {t('kanban.ficha.colocarLink')}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {reuniaoCancelada && (

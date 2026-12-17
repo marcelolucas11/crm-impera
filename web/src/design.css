@@ -303,6 +303,8 @@ input[type='checkbox'], input[type='radio'], input[type='range'], input[type='co
 
 /* Avisos dentro da ficha */
 .aviso-followup, .aviso-reuniao, .aviso-parcial, .aviso-aguardando, .aviso-fechando, .erro, .sucesso { border-radius: 12px; }
+.lembrete-segurado { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(224, 160, 80, .25); }
+.lembrete-segurado > span { flex: 1 1 200px; }
 .aviso-followup svg, .aviso-reuniao svg, .aviso-parcial svg, .sucesso svg, .numero-historico svg { vertical-align: -3px; margin-right: 6px; }
 .aviso-aguardando { background: linear-gradient(180deg, rgba(242, 165, 58, .12), rgba(242, 165, 58, .05)); border-color: rgba(242, 165, 58, .35); color: #ffd39a; }
 .aviso-fechando {

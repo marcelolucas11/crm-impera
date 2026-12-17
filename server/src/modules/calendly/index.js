@@ -6,6 +6,7 @@ import { exigirLogin, exigirPermissao, TELAS_COM_LEADS, exigirConfigAmbiente as 
 import { paraCadaAmbiente, estadoPorAmbiente } from '../../ambiente.js';
 import { idValido } from '../../util.js';
 import { sincronizarCalendly } from './sincronizar.js';
+import { lembreteSeguradoPelaConversa } from '../ia/lembretes.js';
 import { tokenCalendly, conectarComToken, removerToken, montarStatus } from './token.js';
 
 let timer = null;
@@ -50,7 +51,11 @@ export default {
           `SELECT uri, event_name, start_time, end_time, status, join_url, booked_at, no_show FROM calendly_events
             WHERE lead_id = ? AND lead_id IN (SELECT id FROM leads WHERE amb_ok(ambiente_id)) ORDER BY start_time DESC LIMIT 20`,
           [id]
-        ),
+        ).map((r) => ({
+          ...r,
+          // Lembrete da Alice que não saiu porque a conversa não parou (só interessa antes da reunião)
+          lembrete_segurado: r.status === 'active' && !r.no_show && Date.parse(r.start_time) > Date.now() ? lembreteSeguradoPelaConversa(r.uri, r.start_time) : null,
+        })),
       });
     });
   },
