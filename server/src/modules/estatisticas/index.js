@@ -39,6 +39,9 @@ function janela({ dias, inicio, fim }) {
   return { inicioMs: agoraMs - d * DIA_MS, fimMs: agoraMs + 1000 };
 }
 
+// Data em que a pessoa marcou a reunião (created_at = quando a reunião foi importada para o CRM)
+const AGENDADA_EM = 'COALESCE(booked_at, created_at)';
+
 export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {}) {
   const { inicioMs, fimMs } = janela({ dias, inicio, fim });
   const duracaoMs = fimMs - inicioMs;
@@ -82,7 +85,7 @@ export function calcularEstatisticas({ dias = 30, inicio, fim, fusoMin = 0 } = {
     ).n;
   const ganhos = resultado('won');
   const perdidos = resultado('lost');
-  const reunioes = get(`SELECT count(*) n, sum(status = 'canceled') canceladas FROM calendly_events WHERE ${noPeriodo}`, p);
+  const reunioes = get(`SELECT count(*) n, sum(status = 'canceled') canceladas FROM calendly_events WHERE ${AGENDADA_EM} >= ? AND ${AGENDADA_EM} < ? AND amb_ok(ambiente_id)`, p);
   const mensagens = get(
     'SELECT sum(from_me = 0) recebidas, sum(from_me = 1) enviadas FROM wa_messages WHERE timestamp >= ? AND timestamp < ? AND num_dono(instance_id)',
     p
@@ -279,8 +282,10 @@ export function rankingPorAmbiente(ids, { dias = 30, inicio, fim } = {}) {
     const abertos = get("SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND amb_ok(l.ambiente_id)").n;
     const atrasados = get(`SELECT count(*) n FROM leads l JOIN stages s ON s.id = l.stage_id WHERE s.kind = 'open' AND amb_ok(l.ambiente_id)
       AND (julianday('now') - julianday(COALESCE(l.last_contact_at, l.created_at))) * 24 > ?`, [horas]).n;
-    const reunioes = get(`SELECT count(*) n, sum(start_time < strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND COALESCE(no_show, 0) = 0) AS realizadas,
-      sum(COALESCE(no_show, 0) = 1) AS no_show FROM calendly_events WHERE status = 'active' AND created_at >= ? AND created_at < ? AND amb_ok(ambiente_id)`, p);
+    // Agendadas: pela data em que a pessoa marcou. Realizadas e no-show: pela data da reunião, só as que já passaram
+    const agendadas = get(`SELECT count(*) n FROM calendly_events WHERE status = 'active' AND ${AGENDADA_EM} >= ? AND ${AGENDADA_EM} < ? AND amb_ok(ambiente_id)`, p).n;
+    const passadas = get(`SELECT sum(COALESCE(no_show, 0) = 0) AS realizadas, sum(COALESCE(no_show, 0) = 1) AS no_show FROM calendly_events
+      WHERE status = 'active' AND julianday(start_time) >= julianday(?) AND julianday(start_time) < min(julianday(?), julianday('now')) AND amb_ok(ambiente_id)`, p);
     const propostas = get(`SELECT count(DISTINCT e.lead_id) n FROM lead_events e JOIN leads l ON l.id = e.lead_id
       WHERE e.type = 'stage_changed' AND e.created_at >= ? AND e.created_at < ? AND amb_ok(l.ambiente_id)
         AND lower(json_extract(e.data, '$.para')) IN (SELECT lower(name) FROM stages WHERE role = 'proposta' AND amb_ok(ambiente_id))`, p).n;
@@ -296,9 +301,9 @@ export function rankingPorAmbiente(ids, { dias = 30, inicio, fim } = {}) {
       taxa_resposta: pct(respondidos, recebidos),
       tempo_primeira_resposta_mediana_min: tempos.length ? Math.round(mediana(tempos)) : null,
       taxa_followup_em_dia: pct(abertos - atrasados, abertos),
-      reunioes_agendadas: reunioes.n || 0,
-      reunioes_realizadas: reunioes.realizadas || 0,
-      no_show: reunioes.no_show || 0,
+      reunioes_agendadas: agendadas,
+      reunioes_realizadas: passadas.realizadas || 0,
+      no_show: passadas.no_show || 0,
       propostas,
       fechados,
       tokens_ia: (ia.entrada || 0) + (ia.saida || 0),

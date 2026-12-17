@@ -48,3 +48,48 @@ test('histórico de etapas entra no lead (para o funil) e a janela personalizada
   assert.equal(e.leads[0].s, contato.id);
   assert.ok(e.por_dia.length >= 1 && e.por_dia.length <= 2);
 });
+
+// ------------------------------------------------------------------ 0.46.0: data de entrada e data do agendamento
+
+const H = 3600000;
+const D = 24 * H;
+const iso = (ms) => new Date(ms).toISOString();
+function limpar() {
+  db.run('DELETE FROM calendly_events');
+  db.run('DELETE FROM lead_events');
+  db.run('DELETE FROM leads');
+}
+function reuniao(uri, { leadId = null, inicio, agendada = null, importada = Date.now(), noShow = 0, status = 'active' }) {
+  db.run(
+    'INSERT INTO calendly_events (uri, lead_id, event_name, start_time, end_time, status, booked_at, created_at, no_show) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [uri, leadId, 'Reunião', iso(inicio), iso(inicio + H), status, agendada && iso(agendada), iso(importada), noShow]
+  );
+}
+
+test('reuniões agendadas contam pela data do agendamento, não pela da importação', () => {
+  limpar();
+  const t = Date.now();
+  reuniao('a', { inicio: t - 60 * D, agendada: t - 65 * D }); // importada hoje, marcada há 65 dias
+  reuniao('b', { inicio: t + 2 * D, agendada: t - 2 * D });
+  reuniao('c', { inicio: t + 3 * D, importada: t - D }); // sem a data do agendamento: vale a da importação
+  assert.equal(calcularEstatisticas({ dias: 30 }).resultados.reunioes_agendadas, 2);
+  assert.equal(calcularEstatisticas({ dias: 90 }).resultados.reunioes_agendadas, 3);
+});
+
+test('ranking por pessoa: agendadas pela marcação; realizadas e no-show pela data da reunião, só as que já passaram', async () => {
+  limpar();
+  const { rankingPorAmbiente } = await import('../src/modules/estatisticas/index.js');
+  const { ambientePrincipal } = await import('../src/ambiente.js');
+  const t = Date.now();
+  db.run("INSERT INTO ambientes (nome) SELECT 'Teste' WHERE NOT EXISTS (SELECT 1 FROM ambientes)");
+  const amb = ambientePrincipal() || db.get('SELECT id FROM ambientes LIMIT 1').id;
+  reuniao('r1', { inicio: t - 2 * D, agendada: t - 40 * D, importada: t - 40 * D }); // marcada antes do período, aconteceu nele
+  reuniao('r2', { inicio: t - 3 * D, agendada: t - 5 * D, noShow: 1 });
+  reuniao('r3', { inicio: t + 5 * D, agendada: t - D }); // ainda vai acontecer
+  reuniao('r4', { inicio: t - 50 * D, agendada: t - 55 * D }); // importada hoje, mas antiga
+  db.run('UPDATE calendly_events SET ambiente_id = ?', [amb]);
+  const [r] = rankingPorAmbiente([amb], { dias: 30 });
+  assert.equal(r.reunioes_agendadas, 2);
+  assert.equal(r.reunioes_realizadas, 1);
+  assert.equal(r.no_show, 1);
+});
