@@ -91,7 +91,7 @@ button, a, .cartao, .chip { touch-action: manipulation; }
   color: #f1dca2; background: rgba(224, 190, 108, .13); box-shadow: inset 0 0 0 1px rgba(224, 190, 108, .22);
   border-radius: 999px; padding: 2px 9px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.reuniao-nicho.vazio { color: var(--suave); background: rgba(255, 255, 255, .05); box-shadow: none; font-style: italic; }
+.reuniao-nicho.sem-nicho { color: var(--suave); background: rgba(255, 255, 255, .05); box-shadow: none; font-style: italic; }
 .reuniao-etapa { display: inline-flex; align-items: center; gap: 5px; color: var(--suave); }
 .reuniao-etapa::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--cor-etapa, var(--suave)); }
 .reuniao-resp { display: inline-flex; align-items: center; gap: 3px; color: var(--suave); }
@@ -137,6 +137,8 @@ button, a, .cartao, .chip { touch-action: manipulation; }
 .notif-pagina h2 { display: flex; align-items: center; gap: 8px; }
 .notif-pagina h2 svg { color: var(--ouro); }
 .notif-intro { gap: 12px; }
+.notif-pagina .acoes-linha { flex-wrap: wrap; }
+.notif-pagina .acoes-linha .btn { max-width: 100%; white-space: normal; }
 .notif-grade { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
 .notif-estado { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 12px; line-height: 1.45; }
 .notif-estado svg { flex: none; margin-top: 2px; }
@@ -361,7 +363,6 @@ button, a, .cartao, .chip { touch-action: manipulation; }
   .abas-pagina .aba-pag-longo { display: none; }
   .abas-pagina .aba-pag-curto { display: inline; }
   .notif-teste-form > .btn { justify-self: stretch; }
-  .notif-pagina .acoes-linha { flex-wrap: wrap; }
   .notif-pagina .acoes-linha .btn, .notif-pagina section > .btn { flex: 1 1 100%; white-space: normal; text-align: center; }
   .notif-aparelho { flex-wrap: wrap; }
   .pagina { padding: 12px 10px 20px; }

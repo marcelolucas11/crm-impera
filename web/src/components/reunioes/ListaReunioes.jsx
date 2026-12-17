@@ -60,7 +60,7 @@ function LinhaReuniao({ r, agora, onAbrir, t, empilhada = false }) {
         </span>
         <span className="reuniao-nome">{r.nome || t('kanban.reunioes.semLead')}</span>
         <span className="reuniao-linha3">
-          <span className={`reuniao-nicho ${r.nicho ? '' : 'vazio'}`}>{r.nicho || t('kanban.reunioes.semNicho')}</span>
+          <span className={`reuniao-nicho ${r.nicho ? '' : 'sem-nicho'}`}>{r.nicho || t('kanban.reunioes.semNicho')}</span>
           {r.etapa && <span className="reuniao-etapa" style={r.etapa_cor ? { '--cor-etapa': r.etapa_cor } : undefined}>{r.etapa}</span>}
           {r.responsavel && <span className="reuniao-resp"><UserRound size={11} /> {r.responsavel.split(' ')[0]}</span>}
         </span>
