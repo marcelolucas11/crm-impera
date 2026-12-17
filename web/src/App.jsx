@@ -80,14 +80,13 @@ function Sistema({ user, ambiente, aoMudarUser, aoSair }) {
   // Botão voltar/avançar do navegador (e endereço digitado): mostra a tela do endereço. O #kanban/reuniao/ID é lido
   // pelo kanban, que também escuta a mudança; aqui só se escolhe a tela.
   useEffect(() => {
-    const seguirEndereco = () => {
-      if (entradaDeJanelaFechada()) { window.history.back(); return; }
-      setPaginaEstado(paginaInicial(user));
-    };
-    window.addEventListener('popstate', seguirEndereco);
+    const seguirEndereco = () => setPaginaEstado(paginaInicial(user));
+    // Um "voltar" entre telas dispara popstate e hashchange: só o popstate pula a entrada morta (senão voltaria duas)
+    const aoVoltar = () => { if (entradaDeJanelaFechada()) window.history.back(); else seguirEndereco(); };
+    window.addEventListener('popstate', aoVoltar);
     window.addEventListener('hashchange', seguirEndereco);
     return () => {
-      window.removeEventListener('popstate', seguirEndereco);
+      window.removeEventListener('popstate', aoVoltar);
       window.removeEventListener('hashchange', seguirEndereco);
     };
   }, [user]);
