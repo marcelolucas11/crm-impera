@@ -49,7 +49,7 @@ function mesclar(anteriores, novas, { substituirFim = false } = {}) {
 }
 
 // Envia um arquivo com barra de progresso
-function enviarArquivo(url, arquivo, aoProgredir) {
+export function enviarArquivo(url, arquivo, aoProgredir) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);

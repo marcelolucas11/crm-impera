@@ -14,7 +14,7 @@ const G2 = '120363000000000002@g.us';
 const G3 = '120363000000000003@g.us';
 
 async function preparar() {
-  exec(`DELETE FROM wa_grupo_comentarios; DELETE FROM wa_gk_card_tags; DELETE FROM wa_gk_tags; DELETE FROM wa_gk_cards;
+  exec(`DELETE FROM wa_grupo_anexos; DELETE FROM wa_grupo_comentarios; DELETE FROM wa_gk_card_tags; DELETE FROM wa_gk_tags; DELETE FROM wa_gk_cards;
         DELETE FROM wa_gk_colunas;`);
   await limparBanco();
   run("INSERT OR IGNORE INTO users (id, name, email, password_hash, role) VALUES (1, 'Marcelo', 'm@t.com', 'x', 'admin')");
@@ -149,7 +149,7 @@ async function comServidor(fn) {
     const r = await fetch(`${base}${caminho}`, { method: metodo, headers: corpo ? { 'Content-Type': 'application/json' } : {}, body: corpo ? JSON.stringify(corpo) : undefined });
     return { status: r.status, dados: await r.json() };
   };
-  try { await fn(pedir, (u) => { usuario = u; }); } finally { servidor.close(); }
+  try { await fn(pedir, (u) => { usuario = u; }, base); } finally { servidor.close(); }
 }
 
 test('rotas: comentários que todos veem (só o autor ou admin edita), ocultar grupo, permissão do WhatsApp', async () => {
@@ -200,5 +200,79 @@ test('rotas: comentários que todos veem (só o autor ou admin edita), ocultar g
     assert.equal((await pedir('/cards/5511999999999@s.whatsapp.net/comentarios')).status, 400);
     comoUsuario(3);
     assert.equal((await pedir('/')).status, 403);
+  });
+});
+
+test('arquivos nos comentários: anexar, baixar com o nome original, permissões e apagar do disco', async () => {
+  await preparar();
+  const { config } = await import('../src/config.js');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  await comServidor(async (pedir, comoUsuario, base) => {
+    const subir = async (nome, mime, conteudo) => {
+      const r = await fetch(`${base}/anexos?${new URLSearchParams({ nome, mime })}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: conteudo });
+      return { status: r.status, dados: await r.json() };
+    };
+    const noDisco = (id) => path.join(config.filesDir, all('SELECT caminho FROM wa_grupo_anexos WHERE id = ?', [id])[0].caminho);
+
+    comoUsuario(2);
+    const txt = await subir('../../Relatório ação.txt', 'text/plain', 'olá equipe');
+    assert.equal(txt.status, 201);
+    assert.equal(txt.dados.anexo.nome, 'Relatório ação.txt');
+    const pdf = await subir('contrato.pdf', 'application/pdf', '%PDF-1.4 teste');
+    const pagina = await subir('pagina.html', 'text/html', '<script>alert(1)</script>');
+    assert.equal((await subir('vazio.txt', 'text/plain', '')).status, 400);
+    // Ainda não publicado: ninguém baixa; outra pessoa não usa o arquivo dela
+    assert.equal((await pedir(`/anexos/${txt.dados.anexo.id}`)).status, 404);
+    comoUsuario(1);
+    assert.equal((await pedir(`/cards/${G1}/comentarios`, 'POST', { texto: 'x', anexos: [txt.dados.anexo.id] })).status, 400);
+
+    comoUsuario(2);
+    const ids = [txt, pdf, pagina].map((a) => a.dados.anexo.id);
+    // Sem texto vale, porque tem arquivo; sem nada, não
+    const c = await pedir(`/cards/${G1}/comentarios`, 'POST', { texto: '', anexos: ids });
+    assert.equal(c.status, 201);
+    assert.deepEqual(c.dados.comentarios[0].anexos.map((a) => a.nome), ['Relatório ação.txt', 'contrato.pdf', 'pagina.html']);
+    assert.equal((await pedir(`/cards/${G1}/comentarios`, 'POST', { texto: '', anexos: [] })).status, 400);
+    // O mesmo arquivo não vai para outro comentário
+    assert.equal((await pedir(`/cards/${G2}/comentarios`, 'POST', { texto: '', anexos: [ids[0]] })).status, 400);
+
+    // Outra pessoa da equipe baixa, com o nome original e o conteúdo igual
+    comoUsuario(1);
+    assert.match((await pedir('/')).dados.cards.find((x) => x.jid === G1).ultimo_comentario.arquivos, /contrato\.pdf/);
+    const baixado = await fetch(`${base}/anexos/${ids[0]}?download=1`);
+    assert.equal(await baixado.text(), 'olá equipe');
+    assert.ok(baixado.headers.get('content-disposition').includes(encodeURIComponent('Relatório ação.txt')));
+    assert.equal((await fetch(`${base}/anexos/${ids[1]}`)).headers.get('content-disposition'), null); // PDF abre na tela
+    assert.match((await fetch(`${base}/anexos/${ids[2]}`)).headers.get('content-disposition'), /^attachment/); // HTML nunca abre no CRM
+
+    // Membro não apaga arquivo do comentário de outra pessoa; sem WhatsApp liberado, nem baixa
+    const doMarcelo = await subir('proposta.pdf', 'application/pdf', '%PDF');
+    await pedir(`/cards/${G1}/comentarios`, 'POST', { texto: 'segue', anexos: [doMarcelo.dados.anexo.id] });
+    comoUsuario(2);
+    assert.equal((await pedir(`/anexos/${doMarcelo.dados.anexo.id}`, 'DELETE')).status, 403);
+    comoUsuario(3);
+    assert.equal((await pedir(`/anexos/${ids[0]}`)).status, 403);
+
+    // Apagar um arquivo tira do disco; apagar o comentário tira os que sobraram
+    comoUsuario(2);
+    const [cTxt, cPdf, cHtml] = ids.map(noDisco);
+    assert.ok(fs.existsSync(cTxt));
+    assert.deepEqual((await pedir(`/anexos/${ids[0]}`, 'DELETE')).dados.comentarios[0].anexos.length, 2);
+    assert.ok(!fs.existsSync(cTxt) && fs.existsSync(cPdf));
+    await pedir(`/comentarios/${c.dados.id}`, 'DELETE');
+    assert.ok(!fs.existsSync(cPdf) && !fs.existsSync(cHtml));
+
+    // Comentário só com arquivo some junto com o último arquivo
+    const so = await subir('nota.txt', 'text/plain', 'a');
+    await pedir(`/cards/${G2}/comentarios`, 'POST', { anexos: [so.dados.anexo.id] });
+    assert.deepEqual((await pedir(`/anexos/${so.dados.anexo.id}`, 'DELETE')).dados.comentarios, []);
+
+    // Enviado e nunca publicado: limpo depois de 24 h, no próximo envio
+    const velho = await subir('esquecido.txt', 'text/plain', 'a');
+    const cVelho = noDisco(velho.dados.anexo.id);
+    run("UPDATE wa_grupo_anexos SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", [velho.dados.anexo.id]);
+    await subir('novo.txt', 'text/plain', 'a');
+    assert.ok(!fs.existsSync(cVelho));
   });
 });

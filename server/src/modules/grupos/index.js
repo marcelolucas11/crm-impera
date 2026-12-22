@@ -13,6 +13,10 @@ import { ErroHttp, idValido, criarRota } from '../../util.js';
 import { emitir } from '../../tempoReal.js';
 import { memoizar } from '../../cache.js';
 import { telefoneDoJid } from '../whatsapp/ligacao.js';
+import { enviarArquivoSeguro } from '../../arquivos.js';
+import {
+  receberAnexo, anexosSoltos, ligarAoComentario, anexosDoComentario, anexosDoGrupo, anexoPublicado, caminhoDoAnexo, apagarDoDisco,
+} from './anexos.js';
 
 const rota = criarRota('grupos');
 const JID_GRUPO = /^[\w.-]+@g\.us$/;
@@ -116,10 +120,12 @@ export function montarKanban(userId) {
   for (let i = 0; i < ultimosIds.length; i += 500) {
     const fatia = ultimosIds.slice(i, i + 500);
     for (const c of all(
-      `SELECT c.id, c.jid, c.texto, c.created_at, u.name AS autor FROM wa_grupo_comentarios c LEFT JOIN users u ON u.id = c.user_id
+      `SELECT c.id, c.jid, c.texto, c.created_at, u.name AS autor,
+              (SELECT group_concat(a.nome, ', ') FROM wa_grupo_anexos a WHERE a.comentario_id = c.id) AS arquivos
+         FROM wa_grupo_comentarios c LEFT JOIN users u ON u.id = c.user_id
         WHERE c.id IN (${fatia.map(() => '?').join(',')})`,
       fatia
-    )) ultimosComentarios.set(c.jid, { autor: c.autor, texto: c.texto.slice(0, 140), em: c.created_at });
+    )) ultimosComentarios.set(c.jid, { autor: c.autor, texto: c.texto.slice(0, 140), arquivos: c.arquivos?.slice(0, 140) || null, em: c.created_at });
   }
   const contatos = new Map(all('SELECT jid, COALESCE(name, push_name) AS nome FROM wa_contacts WHERE name IS NOT NULL OR push_name IS NOT NULL').map((c) => [c.jid, c.nome]));
   const colunasValidas = new Set(colunas.map((c) => c.id));
@@ -248,11 +254,12 @@ export function definirTags(userId, jid, ids) {
 }
 
 function listarComentarios(jid) {
+  const anexos = anexosDoGrupo(jid);
   return all(
     `SELECT c.id, c.texto, c.created_at, c.editado_em, c.user_id, u.name AS autor, u.photo_at AS autor_foto
        FROM wa_grupo_comentarios c LEFT JOIN users u ON u.id = c.user_id WHERE c.jid = ? ORDER BY c.created_at, c.id`,
     [jid]
-  );
+  ).map((c) => ({ ...c, anexos: anexos.get(c.id) || [] }));
 }
 
 function comentarioDoUsuario(id, user) {
@@ -262,9 +269,10 @@ function comentarioDoUsuario(id, user) {
   return c;
 }
 
-const textoComentario = (t) => {
+// Com arquivo, o texto é opcional
+const textoComentario = (t, temArquivo = false) => {
   const texto = String(t || '').trim();
-  if (!texto) throw new ErroHttp(400, 'Escreva o comentário');
+  if (!texto && !temArquivo) throw new ErroHttp(400, 'Escreva o comentário');
   if (texto.length > 4000) throw new ErroHttp(400, 'Comentário longo demais (máximo 4.000 caracteres)');
   return texto;
 };
@@ -324,19 +332,47 @@ export default {
     r.get('/cards/:jid/comentarios', rota((req, res) => res.json({ comentarios: listarComentarios(jidValido(req.params.jid)) })));
     r.post('/cards/:jid/comentarios', rota((req, res) => {
       const jid = jidValido(req.params.jid);
-      const id = Number(run('INSERT INTO wa_grupo_comentarios (jid, user_id, texto) VALUES (?, ?, ?)', [jid, req.user.id, textoComentario(req.body?.texto)]).lastInsertRowid);
+      const anexos = anexosSoltos(req.body?.anexos, req.user.id);
+      const texto = textoComentario(req.body?.texto, anexos.length > 0);
+      const id = tx(() => {
+        const novo = Number(run('INSERT INTO wa_grupo_comentarios (jid, user_id, texto) VALUES (?, ?, ?)', [jid, req.user.id, texto]).lastInsertRowid);
+        ligarAoComentario(anexos, novo);
+        return novo;
+      });
       avisar({ jid, comentario: true });
       res.status(201).json({ id, comentarios: listarComentarios(jid) });
     }));
     r.patch('/comentarios/:id', rota((req, res) => {
       const c = comentarioDoUsuario(idValido(req.params.id), req.user);
-      run('UPDATE wa_grupo_comentarios SET texto = ?, editado_em = ? WHERE id = ?', [textoComentario(req.body?.texto), agora(), c.id]);
+      run('UPDATE wa_grupo_comentarios SET texto = ?, editado_em = ? WHERE id = ?', [textoComentario(req.body?.texto, anexosDoComentario(c.id).length > 0), agora(), c.id]);
       avisar({ jid: c.jid, comentario: true });
       res.json({ ok: true, comentarios: listarComentarios(c.jid) });
     }));
     r.delete('/comentarios/:id', rota((req, res) => {
       const c = comentarioDoUsuario(idValido(req.params.id), req.user);
-      run('DELETE FROM wa_grupo_comentarios WHERE id = ?', [c.id]);
+      const anexos = anexosDoComentario(c.id);
+      run('DELETE FROM wa_grupo_comentarios WHERE id = ?', [c.id]); // os anexos saem do banco junto (cascade)
+      apagarDoDisco(anexos);
+      avisar({ jid: c.jid, comentario: true });
+      res.json({ ok: true, comentarios: listarComentarios(c.jid) });
+    }));
+
+    // ---------- arquivos dos comentários (todos baixam; apagar: quem escreveu o comentário ou administrador)
+    r.post('/anexos', rota(async (req, res) => res.status(201).json({ anexo: await receberAnexo(req, req.user.id) })));
+    r.get('/anexos/:id', rota((req, res) => {
+      const a = anexoPublicado(idValido(req.params.id));
+      // no-store: depois de apagado, o arquivo não fica guardado no navegador
+      enviarArquivoSeguro(res, caminhoDoAnexo(a), { mime: a.mime, nome: a.nome, download: req.query.download === '1', cache: 'private, no-store' });
+    }));
+    r.delete('/anexos/:id', rota((req, res) => {
+      const a = anexoPublicado(idValido(req.params.id));
+      const c = comentarioDoUsuario(a.comentario_id, req.user);
+      tx(() => {
+        run('DELETE FROM wa_grupo_anexos WHERE id = ?', [a.id]);
+        // Era só o arquivo, sem texto: o comentário vazio sai junto
+        if (!anexosDoComentario(c.id).length) run("DELETE FROM wa_grupo_comentarios WHERE id = ? AND texto = ''", [c.id]);
+      });
+      apagarDoDisco([a]);
       avisar({ jid: c.jid, comentario: true });
       res.json({ ok: true, comentarios: listarComentarios(c.jid) });
     }));
