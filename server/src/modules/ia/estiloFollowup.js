@@ -21,7 +21,7 @@ import { anonimizar } from './seguranca.js';
 import { perguntarModelo, registrar, ErroIA, somarUso } from './cliente.js';
 import { juntarSemRepetir } from './playbook.js';
 import { textoDaMensagem } from './prompt.js';
-import { lerConfig as lerConfigIa, chaveApi, nomeDoModelo, MODELOS, MODELO_PLAYBOOK_PADRAO } from './config.js';
+import { lerConfig as lerConfigIa, chaveApi, nomeDoModelo, modeloAtual, MODELOS, MODELO_PLAYBOOK_PADRAO } from './config.js';
 import { dadosDoFormulario } from './formulario.js';
 
 export const LIMITE_ESTILO = 12000;
@@ -327,7 +327,7 @@ export const estadoEstudo = () => TAREFA.get();
 export function iniciarEstudo(tipo, { dias = DIAS_PADRAO, modelo = '', atual = '', lidoAte = null, usuario = null } = {}) {
   if (TAREFA.get().status === 'rodando') throw new ErroHttp(409, 'Já há um estudo do follow-up em andamento. Aguarde terminar.');
   if (!chaveApi()) throw new ErroHttp(400, 'Cole a chave da API da Anthropic primeiro (aba Primeiro contato)');
-  const m = modelo || MODELO_PLAYBOOK_PADRAO;
+  const m = modeloAtual(modelo || MODELO_PLAYBOOK_PADRAO);
   if (!MODELOS.some((x) => x.id === m)) throw new ErroHttp(400, `Modelo desconhecido: ${m}`);
   const d = Math.min(365, Math.max(7, Math.round(Number(dias) || DIAS_PADRAO)));
   const t = tipo === 'atualizar' ? 'atualizar' : 'estudar';

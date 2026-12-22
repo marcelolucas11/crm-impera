@@ -17,7 +17,7 @@ import { registrarEvento } from '../../events.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { emitir } from '../../tempoReal.js';
 import { variantesTelefone, ErroHttp } from '../../util.js';
-import { lerConfig as lerConfigIa, chaveApi, MODELOS, falas, nomeDoModelo, MODELO_PLAYBOOK_PADRAO } from './config.js';
+import { lerConfig as lerConfigIa, chaveApi, MODELOS, falas, nomeDoModelo, modeloAtual, MODELO_PLAYBOOK_PADRAO } from './config.js';
 import { trechoDaObservacao, estadoEstudo, LIMITE_ESTILO, DIAS_PADRAO as DIAS_ESTUDO } from './estiloFollowup.js';
 import { momentoNoFuso } from './horario.js';
 import { validarSaida } from './seguranca.js';
@@ -110,13 +110,16 @@ const inteiro = (v, min, max, padrao) => {
 export function lerConfigFollowup() {
   const salvo = lerEstado(ESTADO);
   const toques = PADRAO.toques.map((p, i) => ({ ...p, ...(Array.isArray(salvo.toques) ? salvo.toques[i] || {} : {}) }));
-  return { ...PADRAO, ...salvo, toques };
+  const cfg = { ...PADRAO, ...salvo, toques };
+  cfg.modelo = modeloAtual(cfg.modelo);
+  cfg.modelo_estudo = modeloAtual(cfg.modelo_estudo);
+  return cfg;
 }
 
 export function salvarConfigFollowup(entrada = {}) {
   const atual = lerConfigFollowup();
   const v = (campo) => (entrada[campo] === undefined ? atual[campo] : entrada[campo]);
-  const modelo = textoLimpo(v('modelo'), 80);
+  const modelo = modeloAtual(textoLimpo(v('modelo'), 80));
   if (modelo && !MODELOS.some((m) => m.id === modelo)) throw new ErroHttp(400, `Modelo desconhecido: ${modelo}`);
   const toquesEntrada = Array.isArray(entrada.toques) ? entrada.toques : atual.toques;
   const toques = PADRAO.toques.map((p, i) => {
@@ -137,7 +140,7 @@ export function salvarConfigFollowup(entrada = {}) {
   if (!HORA_TXT.test(ini) || !HORA_TXT.test(fim) || ini >= fim) throw new ErroHttp(400, 'Janela de envio inválida: use HH:MM e o fim depois do início');
   const dias = [...new Set((Array.isArray(v('dias')) ? v('dias') : []).map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort();
   if (!dias.length) throw new ErroHttp(400, 'Escolha ao menos um dia da semana para o follow-up');
-  const modeloEstudo = textoLimpo(v('modelo_estudo'), 80) || MODELO_PLAYBOOK_PADRAO;
+  const modeloEstudo = modeloAtual(textoLimpo(v('modelo_estudo'), 80)) || MODELO_PLAYBOOK_PADRAO;
   if (!MODELOS.some((m) => m.id === modeloEstudo)) throw new ErroHttp(400, `Modelo desconhecido: ${modeloEstudo}`);
   const estilo = textoLimpo(v('estilo'), LIMITE_ESTILO);
   const info = v('estilo_info');

@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { ErroHttp } from '../../util.js';
-import { MODELOS, lerConfig as lerConfigIa } from '../ia/config.js';
+import { MODELOS, modeloAtual, lerConfig as lerConfigIa } from '../ia/config.js';
 
 const ESTADO = 'instagram';
 export const VERSAO_API_PADRAO = process.env.META_API_VERSAO || 'v25.0';
@@ -53,7 +53,7 @@ export const PADRAO = {
   // 0 = domingo … 6 = sábado
   relatorio_dia: 1,
   relatorio_hora: '08:00',
-  relatorio_modelo: 'claude-sonnet-5-5',
+  relatorio_modelo: 'claude-sonnet-5-6',
   prompt_analista: PROMPT_ANALISTA_PADRAO,
   // Teto de gasto por dia com relatórios (US$)
   teto_relatorios_dia: 3,
@@ -80,6 +80,7 @@ const numero = (v, min, max, padrao) => {
 export function lerConfig() {
   const salvo = lerEstado(ESTADO);
   const cfg = { ...PADRAO, ...salvo };
+  cfg.relatorio_modelo = modeloAtual(cfg.relatorio_modelo);
   // Token de verificação do webhook: criado uma vez e guardado
   if (!cfg.verify_token) {
     cfg.verify_token = crypto.randomBytes(18).toString('base64url');
@@ -112,7 +113,7 @@ export function configPublica() {
 }
 
 function validarModelo(id, padrao) {
-  const m = String(id || '').trim();
+  const m = modeloAtual(String(id || '').trim());
   if (!m) return padrao;
   if (!MODELOS.some((x) => x.id === m)) throw new ErroHttp(400, `Modelo desconhecido: ${m}`);
   return m;

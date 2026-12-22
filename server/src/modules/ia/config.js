@@ -11,17 +11,35 @@ const ESTADO = 'ia';
 // Modelos que podem ser escolhidos na tela "IA" (do mais barato ao mais potente). Preço em US$ por milhão de tokens (entrada / saída).
 export const MODELOS = [
   { id: 'claude-haiku-5-5', nome: 'Claude Haiku 5.5', nivel: 'Mais barato e rápido', preco: 'a partir de US$ 0,10 / 0,50' },
-  { id: 'claude-sonnet-5-5', nome: 'Claude Sonnet 5.5', nivel: 'Equilibrado', preco: 'US$ 2 / 10' },
-  { id: 'claude-opus-5-5', nome: 'Claude Opus 5.5', nivel: 'Potente', preco: 'US$ 4 / 20' },
-  { id: 'claude-fable-5-1', nome: 'Claude Fable 5.1', nivel: 'O mais potente (e caro)', preco: 'US$ 10 / 50' },
+  { id: 'claude-sonnet-5-6', nome: 'Claude Sonnet 5.6', nivel: 'Equilibrado', preco: 'US$ 2 / 10' },
+  { id: 'claude-opus-5-6', nome: 'Claude Opus 5.6', nivel: 'Potente', preco: 'US$ 4 / 20' },
+  { id: 'claude-fable-5-2', nome: 'Claude Fable 5.2', nivel: 'O mais potente (e caro)', preco: 'US$ 8 / 40' },
 ];
+// Modelos que saíram da lista e quem ficou no lugar. Quem tinha um deles salvo (telas, agendados, modelo base, .env) passa
+// a usar o novo sozinho: a troca é feita na leitura, sem mexer no banco. O nome antigo continua aparecendo no histórico.
+// Versão nova de um modelo: troque o id em MODELOS, ponha o antigo aqui e o preço em organizador/config.js.
+const SUBSTITUIDOS = {
+  'claude-sonnet-5': { nome: 'Claude Sonnet 5', novo: 'claude-sonnet-5-6' },
+  'claude-sonnet-5-5': { nome: 'Claude Sonnet 5.5', novo: 'claude-sonnet-5-6' },
+  'claude-opus-5': { nome: 'Claude Opus 5', novo: 'claude-opus-5-6' },
+  'claude-opus-5-5': { nome: 'Claude Opus 5.5', novo: 'claude-opus-5-6' },
+  'claude-fable-5': { nome: 'Claude Fable 5', novo: 'claude-fable-5-2' },
+  'claude-fable-5-1': { nome: 'Claude Fable 5.1', novo: 'claude-fable-5-2' },
+};
+/** Id do modelo em uso hoje: troca o que saiu da lista pelo substituto; os outros voltam como vieram */
+export const modeloAtual = (id) => (Object.hasOwn(SUBSTITUIDOS, id ?? '') ? SUBSTITUIDOS[id].novo : id);
+/** Id atual, se estiver na lista; senão o padrão */
+export const modeloDaLista = (id, padrao = null) => {
+  const m = modeloAtual(id);
+  return MODELOS.some((x) => x.id === m) ? m : padrao;
+};
 // Modelo que responde os leads quando nada foi escolhido na tela (o mais barato). Pode ser trocado no .env por IA_MODELO.
-export const MODELO_PADRAO = process.env.IA_MODELO || 'claude-haiku-5-5';
+export const MODELO_PADRAO = modeloAtual(process.env.IA_MODELO) || 'claude-haiku-5-5';
 // Modelo da análise das conversas que monta o playbook (roda poucas vezes, então vale um mais potente)
-export const MODELO_PLAYBOOK_PADRAO = process.env.IA_MODELO_PLAYBOOK || 'claude-opus-5-5';
+export const MODELO_PLAYBOOK_PADRAO = modeloAtual(process.env.IA_MODELO_PLAYBOOK) || 'claude-opus-5-6';
 if (!MODELOS.some((m) => m.id === MODELO_PADRAO)) MODELOS.push({ id: MODELO_PADRAO, nome: MODELO_PADRAO, nivel: 'Definido no .env', preco: '' });
 if (!MODELOS.some((m) => m.id === MODELO_PLAYBOOK_PADRAO)) MODELOS.push({ id: MODELO_PLAYBOOK_PADRAO, nome: MODELO_PLAYBOOK_PADRAO, nivel: 'Definido no .env', preco: '' });
-export const nomeDoModelo = (id) => MODELOS.find((m) => m.id === id)?.nome || id;
+export const nomeDoModelo = (id) => MODELOS.find((m) => m.id === id)?.nome || SUBSTITUIDOS[id]?.nome || id;
 export const LIMITE_PLAYBOOK = 20000;
 const MAX_VERSOES_PLAYBOOK = 10;
 export const API_URL = (process.env.ANTHROPIC_API_URL || 'https://api.anthropic.com').replace(/\/+$/, '');
@@ -135,7 +153,10 @@ export function workspaceApi() {
 
 export function lerConfig() {
   const salvo = lerEstado(ESTADO);
-  return { ...PADRAO, ...salvo, horario: { ...PADRAO.horario, ...(salvo.horario || {}) } };
+  const cfg = { ...PADRAO, ...salvo, horario: { ...PADRAO.horario, ...(salvo.horario || {}) } };
+  cfg.modelo_atendimento = modeloAtual(cfg.modelo_atendimento);
+  cfg.modelo_playbook = modeloAtual(cfg.modelo_playbook);
+  return cfg;
 }
 
 // O que a tela recebe (nunca a chave)
@@ -194,7 +215,7 @@ function validarFuso(fuso) {
 }
 
 function validarModelo(id, padrao) {
-  const m = String(id || '').trim();
+  const m = modeloAtual(String(id || '').trim());
   if (!m) return padrao;
   if (!MODELOS.some((x) => x.id === m)) throw new ErroHttp(400, `Modelo desconhecido: ${m}`);
   return m;

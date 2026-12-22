@@ -76,8 +76,8 @@ test('estudar: usa o modelo escolhido e corta do texto linhas que repetem a obse
     msg(id, 1, 'Conseguiu pensar?', agora - 3 * 24 * H);
   }
   respostas = ['## Tom\n- Curto e direto\n- Lembre que o sócio não quer gastar agora\n## Exemplos\n- {nome}, conseguiu pensar?'];
-  const r = await estilo.estudar({ dias: 30, modelo: 'claude-opus-5-5' });
-  assert.equal(pedidos[0].model, 'claude-opus-5-5');
+  const r = await estilo.estudar({ dias: 30, modelo: 'claude-opus-5-6' });
+  assert.equal(pedidos[0].model, 'claude-opus-5-6');
   assert.equal(r.estatisticas.followups, 3);
   assert.match(r.estilo, /Curto e direto/);
   assert.doesNotMatch(r.estilo, /sócio não quer gastar/);
@@ -86,7 +86,7 @@ test('estudar: usa o modelo escolhido e corta do texto linhas que repetem a obse
 
 test('estudar com poucos follow-ups explica o que fazer', async () => {
   await preparar();
-  await assert.rejects(() => estilo.estudar({ dias: 30, modelo: 'claude-opus-5-5' }), /Achei só 0 follow-up/);
+  await assert.rejects(() => estilo.estudar({ dias: 30, modelo: 'claude-opus-5-6' }), /Achei só 0 follow-up/);
 });
 
 test('cada toque recebe o jeito aprendido e a observação como sigilosa; mensagem que vaza é reescrita', async () => {
@@ -137,7 +137,7 @@ test('o que o lead mesmo disse na conversa pode ser retomado, mesmo se estiver n
 
 test('salvar o jeito aprendido guarda data, resumo e modelo do estudo; apagar limpa tudo', async () => {
   await preparar();
-  const c = fu.salvarConfigFollowup({ estilo: '- curto', estilo_lido_ate: '2026-11-30T10:00:00.000Z', estilo_info: { followups: 12, conversas: 5, taxa_resposta: 41, modelo: 'Opus', dias: 90 }, modelo_estudo: 'claude-opus-5-5', estudo_dias: 120 });
+  const c = fu.salvarConfigFollowup({ estilo: '- curto', estilo_lido_ate: '2026-11-30T10:00:00.000Z', estilo_info: { followups: 12, conversas: 5, taxa_resposta: 41, modelo: 'Opus', dias: 90 }, modelo_estudo: 'claude-opus-5-6', estudo_dias: 120 });
   assert.ok(c.estilo_atualizado_em);
   assert.equal(c.estilo_info.taxa_resposta, 41);
   assert.equal(c.estudo_dias, 120);

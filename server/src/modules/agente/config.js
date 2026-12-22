@@ -3,7 +3,7 @@
 import { get, run, all, agora } from '../../db.js';
 import { lerJson } from '../../events.js';
 import { ErroHttp } from '../../util.js';
-import { MODELOS, chaveApi } from '../ia/config.js';
+import { modeloAtual, modeloDaLista, chaveApi } from '../ia/config.js';
 
 export const LIMITE_CONTEXTO = 40000;
 const MAX_VERSOES_CONTEXTO = 15;
@@ -12,9 +12,9 @@ const FUSO_PADRAO = process.env.IA_FUSO || process.env.DISPAROS_FUSO || 'America
 export const PADRAO = {
   nome: 'Alice',
   // Modelo do chat (pode ser trocado em cada mensagem), dos agendados e da leitura do CRM
-  modelo_chat: 'claude-sonnet-5-5',
+  modelo_chat: 'claude-sonnet-5-6',
   modelo_agendados: 'claude-haiku-5-5',
-  modelo_contexto: 'claude-opus-5-5',
+  modelo_contexto: 'claude-opus-5-6',
   // Tetos de gasto por dia, separados (US$). Ao bater, aquele uso para até a meia-noite do fuso do usuário
   teto_chat_dia: 2,
   teto_agendados_dia: 2,
@@ -32,7 +32,6 @@ export const PADRAO = {
   whatsapp_numero_id: null,
 };
 
-const modeloValido = (id, padrao) => (MODELOS.some((m) => m.id === id) ? id : padrao);
 const numeroEntre = (v, min, max, padrao) => {
   const n = Number(String(v ?? '').replace(',', '.'));
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : padrao;
@@ -54,6 +53,7 @@ export function lerConfig(userId) {
   const linha = garantirLinha(userId);
   const salvo = lerJson(linha.config) || {};
   const cfg = { ...PADRAO, ...salvo };
+  for (const k of ['modelo_chat', 'modelo_agendados', 'modelo_contexto']) cfg[k] = modeloAtual(cfg[k]);
   cfg.nome = String(cfg.nome || 'Alice').slice(0, 40);
   cfg.whatsapp_telefones = Array.isArray(cfg.whatsapp_telefones) ? cfg.whatsapp_telefones : [];
   return cfg;
@@ -79,9 +79,9 @@ export function salvarConfig(userId, entrada = {}) {
     if (!nome) throw new ErroHttp(400, 'Dê um nome para a sua assistente');
     novo.nome = nome;
   }
-  if (e.modelo_chat !== undefined) novo.modelo_chat = modeloValido(e.modelo_chat, atual.modelo_chat);
-  if (e.modelo_agendados !== undefined) novo.modelo_agendados = modeloValido(e.modelo_agendados, atual.modelo_agendados);
-  if (e.modelo_contexto !== undefined) novo.modelo_contexto = modeloValido(e.modelo_contexto, atual.modelo_contexto);
+  if (e.modelo_chat !== undefined) novo.modelo_chat = modeloDaLista(e.modelo_chat, atual.modelo_chat);
+  if (e.modelo_agendados !== undefined) novo.modelo_agendados = modeloDaLista(e.modelo_agendados, atual.modelo_agendados);
+  if (e.modelo_contexto !== undefined) novo.modelo_contexto = modeloDaLista(e.modelo_contexto, atual.modelo_contexto);
   if (e.teto_chat_dia !== undefined) novo.teto_chat_dia = numeroEntre(e.teto_chat_dia, 0.05, 500, atual.teto_chat_dia);
   if (e.teto_agendados_dia !== undefined) novo.teto_agendados_dia = numeroEntre(e.teto_agendados_dia, 0.05, 500, atual.teto_agendados_dia);
   if (e.fuso !== undefined) {

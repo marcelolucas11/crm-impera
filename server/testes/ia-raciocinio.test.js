@@ -47,8 +47,8 @@ test('Haiku 5.5 (o padrão): raciocínio desligado e o limite de 900 fica todo p
   assert.equal(pedidos[0].output_config, undefined);
 });
 
-test('Sonnet 5.5 / Opus 5.5 / Fable (não deixam desligar): esforço baixo e folga no limite para o raciocínio', async () => {
-  for (const modelo of ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-1']) {
+test('Sonnet 5.6 / Opus 5.6 / Fable 5.2 (não deixam desligar): esforço baixo e folga no limite para o raciocínio', async () => {
+  for (const modelo of ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2']) {
     config.salvarConfig({ modelo_atendimento: modelo });
     pedidos.length = 0;
     await pedir();
@@ -62,7 +62,7 @@ test('Sonnet 5.5 / Opus 5.5 / Fable (não deixam desligar): esforço baixo e fol
 
 test('análises longas (pensar) continuam com raciocínio adaptativo e esforço alto', async () => {
   pedidos.length = 0;
-  await pedir({ pensar: true, maxTokens: 16000, modelo: 'claude-opus-5-5' });
+  await pedir({ pensar: true, maxTokens: 16000, modelo: 'claude-opus-5-6' });
   assert.deepEqual(pedidos[0].thinking, { type: 'adaptive' });
   assert.deepEqual(pedidos[0].output_config, { effort: 'high' });
   assert.equal(pedidos[0].max_tokens, 16000);
@@ -95,12 +95,12 @@ test('modelo que não aceita o esforço (ex.: um antigo definido no .env): tira 
 test('outros erros da API não viram nova tentativa e chegam em português', async () => {
   pedidos.length = 0;
   roteiro = [() => ({ status: 401, json: { error: { message: 'invalid x-api-key' } } })];
-  await assert.rejects(pedir({ modelo: 'claude-sonnet-5-5' }), /recusou a chave/);
+  await assert.rejects(pedir({ modelo: 'claude-sonnet-5-6' }), /recusou a chave/);
   assert.equal(pedidos.length, 1);
 });
 
 test('limite gasto só pensando (sem texto): a 2ª tentativa ganha folga e o aviso diz que veio vazia', async () => {
-  config.salvarConfig({ modelo_atendimento: 'claude-sonnet-5-5' });
+  config.salvarConfig({ modelo_atendimento: 'claude-sonnet-5-6' });
   pedidos.length = 0;
   roteiro = [() => ({ status: 200, json: resposta('', 'max_tokens', true) })];
   const r = await perguntarNoFormato({ sistema: 's', mensagens: [{ role: 'user', content: '[o lead mandou um áudio] O que foi falado: "..."' }] });

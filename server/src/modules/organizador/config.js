@@ -3,7 +3,7 @@
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { get } from '../../db.js';
 import { ErroHttp } from '../../util.js';
-import { MODELOS, chaveApi, lerConfig as lerConfigIa } from '../ia/config.js';
+import { MODELOS, modeloAtual, chaveApi, lerConfig as lerConfigIa } from '../ia/config.js';
 
 const ESTADO = 'organizador';
 
@@ -11,6 +11,10 @@ const ESTADO = 'organizador';
 // Modelo desconhecido usa o preço do Opus (melhor sobrar margem no limite diário do que estourar).
 const PRECOS = {
   'claude-haiku-5-5': { entrada: 0.10, saida: 0.50, escrita: 0.125, leitura: 0.01, acima: { limite: 100000, entrada: 0.50, saida: 2.50, escrita: 0.625, leitura: 0.05 } },
+  'claude-sonnet-5-6': { entrada: 2, saida: 10, escrita: 2.5, leitura: 0.10 },
+  'claude-opus-5-6': { entrada: 4, saida: 20, escrita: 5, leitura: 0.20 },
+  'claude-fable-5-2': { entrada: 8, saida: 40, escrita: 10, leitura: 0.20 },
+  // Anteriores (uma tarefa que começou antes da atualização ainda pode terminar com eles)
   'claude-sonnet-5-5': { entrada: 2, saida: 10, escrita: 2.5, leitura: 0.10 },
   'claude-opus-5-5': { entrada: 4, saida: 20, escrita: 5, leitura: 0.20 },
   'claude-fable-5-1': { entrada: 10, saida: 50, escrita: 12.5, leitura: 0.25 },
@@ -19,7 +23,7 @@ const PRECOS = {
 /** Custo em US$ de uma chamada, a partir do "usage" devolvido pela API */
 export function custoDaChamada(modelo, uso) {
   if (!uso) return 0;
-  let p = PRECOS[modelo] || PRECOS['claude-opus-5-5'];
+  let p = PRECOS[modelo] || PRECOS['claude-opus-5-6'];
   const entrada = uso.input_tokens || 0;
   const escrita = uso.cache_creation_input_tokens || 0;
   const leitura = uso.cache_read_input_tokens || 0;
@@ -62,6 +66,7 @@ export const PADRAO = {
 export function lerConfig() {
   const salvo = lerEstado(ESTADO);
   const cfg = { ...PADRAO, ...salvo };
+  cfg.modelo = modeloAtual(cfg.modelo);
   if (!Array.isArray(cfg.criterios) || !cfg.criterios.some((c) => c.id === 'qualificado')) {
     cfg.criterios = [PADRAO.criterios[0], ...(Array.isArray(cfg.criterios) ? cfg.criterios : [])];
   }
@@ -106,7 +111,7 @@ function validarCriterios(lista, atuais) {
 export function salvarConfig(entrada = {}, { maxMsgId = 0, maxEventoId = 0 } = {}) {
   const atual = lerConfig();
   const v = (campo) => (entrada[campo] === undefined ? atual[campo] : entrada[campo]);
-  const modelo = String(v('modelo') || PADRAO.modelo);
+  const modelo = modeloAtual(String(v('modelo') || PADRAO.modelo));
   if (!MODELOS.some((m) => m.id === modelo)) throw new ErroHttp(400, `Modelo desconhecido: ${modelo}`);
   const novo = {
     ativo: Boolean(v('ativo')),

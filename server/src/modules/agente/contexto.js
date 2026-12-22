@@ -12,9 +12,9 @@ import { lerJson } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
 import { ErroHttp } from '../../util.js';
 import { ErroIA } from '../ia/cliente.js';
-import { chaveApi, nomeDoModelo, MODELOS, lerConfig as lerConfigIa } from '../ia/config.js';
+import { chaveApi, nomeDoModelo, modeloDaLista, lerConfig as lerConfigIa } from '../ia/config.js';
 import { diretrizesAtivas as diretrizesDaIa } from '../ia/diretrizes.js';
-import { lerConfig as lerConfigOrganizador } from '../organizador/config.js';
+import { lerConfig as lerConfigOrganizador, custoDaChamada } from '../organizador/config.js';
 import { rotuloFormulario, rotuloPergunta } from '../yayforms/catalogo.js';
 import { chamarModelo, textoDaResposta } from './cliente.js';
 import { lerConfig, lerCerebro, salvarContexto, LIMITE_CONTEXTO, usuariosComAlice } from './config.js';
@@ -172,8 +172,7 @@ export function estimar(userId, { dias = DIAS_PADRAO } = {}) {
   const modelo = lerConfig(userId).modelo_contexto;
   // ~100 mil tokens de entrada no máximo + saída e raciocínio
   const tokensEntrada = Math.min(LIMITE_ENTRADA / 3.2, mensagens * 25 + 15000);
-  const precos = { 'claude-haiku-5-5': [0.1, 0.5], 'claude-sonnet-5-5': [2, 10], 'claude-opus-5-5': [4, 20], 'claude-fable-5-1': [10, 50] }[modelo] || [4, 20];
-  return { dias, mensagens, grupos, modelo, modelo_nome: nomeDoModelo(modelo), custo_estimado: (tokensEntrada * precos[0] + 20000 * precos[1]) / 1e6 };
+  return { dias, mensagens, grupos, modelo, modelo_nome: nomeDoModelo(modelo), custo_estimado: custoDaChamada(modelo, { input_tokens: tokensEntrada, output_tokens: 20000 }) };
 }
 
 /** tipo: gerar | melhorar */
@@ -185,7 +184,7 @@ export function iniciarTarefa(userId, tipo = 'gerar', { dias = DIAS_PADRAO, mode
   const cfg = lerConfig(userId);
   const cerebro = lerCerebro(userId);
   if (tipo === 'melhorar' && !cerebro.contexto.trim()) throw new ErroHttp(400, 'Faça a análise profunda primeiro');
-  const modeloUsado = MODELOS.some((m) => m.id === modelo) ? modelo : cfg.modelo_contexto;
+  const modeloUsado = modeloDaLista(modelo, cfg.modelo_contexto);
   const usuario = get('SELECT name FROM users WHERE id = ?', [userId])?.name || 'o usuário';
   const diasUsados = Math.min(180, Math.max(7, Math.round(Number(dias) || DIAS_PADRAO)));
   const tarefa = { status: 'rodando', tipo, inicio: new Date().toISOString(), modelo: nomeDoModelo(modeloUsado), automatica };

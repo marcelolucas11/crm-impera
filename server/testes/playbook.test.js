@@ -55,12 +55,12 @@ const esperarTarefa = async () => {
 test('análise profunda: usa o modelo de análise com raciocínio, anonimiza e ignora disparos', async () => {
   await preparar();
   for (const n of ['Joaquim', 'Severino', 'Clodoaldo']) await leadComConversa(n, 5);
-  config.salvarConfig({ modelo_playbook: 'claude-fable-5-1' });
+  config.salvarConfig({ modelo_playbook: 'claude-fable-5-2' });
   respostas = [{ texto: '## Tom e estilo\n- Mensagens curtas' }];
   const r = await pb.gerarPlaybook();
   assert.equal(r.conversas_analisadas, 3);
   assert.equal(r.completo, true);
-  assert.equal(pedidos[0].model, 'claude-fable-5-1');
+  assert.equal(pedidos[0].model, 'claude-fable-5-2');
   assert.deepEqual(pedidos[0].thinking, { type: 'adaptive' });
   const texto = pedidos[0].messages[0].content;
   assert.ok(!texto.includes('Joaquim') && texto.includes('[nome]'), 'nomes anonimizados');
@@ -133,11 +133,11 @@ test('tarefa em segundo plano: uma por vez', async () => {
 
 test('modelo que responde os leads: o escolhido na tela; modelo desconhecido é recusado', async () => {
   await preparar();
-  config.salvarConfig({ modelo_atendimento: 'claude-sonnet-5-5' });
+  config.salvarConfig({ modelo_atendimento: 'claude-sonnet-5-6' });
   await perguntarModelo({ sistema: 'x', mensagens: [{ role: 'user', content: 'oi' }] });
-  assert.equal(pedidos.at(-1).model, 'claude-sonnet-5-5');
+  assert.equal(pedidos.at(-1).model, 'claude-sonnet-5-6');
   assert.equal(pedidos.at(-1).thinking, undefined);
-  assert.equal(config.configPublica().modelo_nome, 'Claude Sonnet 5.5');
+  assert.equal(config.configPublica().modelo_nome, 'Claude Sonnet 5.6');
   assert.throws(() => config.salvarConfig({ modelo_atendimento: 'gpt-qualquer' }), /Modelo desconhecido/);
   config.salvarConfig({ modelo_atendimento: 'claude-haiku-5-5' });
 });

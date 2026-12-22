@@ -12,7 +12,7 @@ import { lerJson } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
 import { ErroHttp } from '../../util.js';
 import { ErroIA } from '../ia/cliente.js';
-import { MODELOS, nomeDoModelo } from '../ia/config.js';
+import { modeloDaLista, nomeDoModelo } from '../ia/config.js';
 import { custoDaChamada } from '../organizador/config.js';
 import { chamarModelo, textoDaResposta } from './cliente.js';
 import { lerConfig } from './config.js';
@@ -131,6 +131,8 @@ function encolherBloco(b) {
   return b;
 }
 
+// Sonnet, Opus e Fable sempre raciocinam antes de responder, e esses tokens contam no limite (só se paga o que for usado)
+const MAX_TOKENS_TURNO = 16000;
 const SEM_REPETIR = new Set(['thinking', 'redacted_thinking']);
 const blocos = (content) => (typeof content === 'string' ? [{ type: 'text', text: content }] : content);
 
@@ -187,7 +189,7 @@ export async function executarTurno({ userId, conversaId, conteudoUsuario, model
   if (!usuario) throw new ErroHttp(404, 'Usuário não encontrado');
   const cfg = lerConfig(userId);
   const teto = origem === 'agendado' ? 'agendados' : 'chat';
-  const modeloUsado = MODELOS.some((m) => m.id === modelo) ? modelo : origem === 'agendado' ? cfg.modelo_agendados : cfg.modelo_chat;
+  const modeloUsado = modeloDaLista(modelo, origem === 'agendado' ? cfg.modelo_agendados : cfg.modelo_chat);
   const st = statusTeto(userId, teto);
   if (st.atingido) {
     throw new ErroIA(`O teto de gasto ${teto === 'chat' ? 'do chat' : 'dos agendados'} de hoje (${custoTexto(st.teto)}) foi atingido. Volta à meia-noite ou aumente o teto em Ajustes.`, { status: 429, tipo: 'teto' });
@@ -221,7 +223,7 @@ export async function executarTurno({ userId, conversaId, conteudoUsuario, model
     }
     marcarEtapa(userId, conversaId, rodada === 0 ? 'Pensando' : 'Juntando o que encontrei');
     const resp = await chamarModelo({
-      sistema, mensagens, ferramentas, modelo: modeloUsado, maxTokens: 8000,
+      sistema, mensagens, ferramentas, modelo: modeloUsado, maxTokens: MAX_TOKENS_TURNO, tempoMs: 300000,
       ...(encerrar && rodada > 0 ? { toolChoice: { type: 'none' } } : {}),
     });
     custo += registrarUso(userId, origem === 'agendado' ? 'agendado' : origem === 'whatsapp' ? 'whatsapp' : 'chat', modeloUsado, resp.usage);
