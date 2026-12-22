@@ -227,7 +227,7 @@ function Criterios({ cfg, etapas, admin, mudar, modelos, gerador }) {
 function GeradorPrompt({ criterio, modelos, gerador, aoFechar, aoUsar }) {
   const aviso = useAviso();
   const fixo = criterio.id === 'qualificado';
-  const [modelo, setModelo] = useState(gerador?.modelo_padrao || 'claude-opus-5-5');
+  const [modelo, setModelo] = useState(gerador?.modelo_padrao || 'claude-opus-5-6');
   const [dias, setDias] = useState(60);
   const [orientacao, setOrientacao] = useState(fixo ? gerador?.orientacao_qualificado || '' : '');
   const [estimativa, setEstimativa] = useState(null);

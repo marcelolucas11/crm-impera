@@ -15,7 +15,7 @@ import {
 import { emitir } from '../../tempoReal.js';
 import { temDadosParaLer } from './avaliacao.js';
 import { iniciarGeracao, estadoTarefa as estadoGeracao, dispensarGeracao, estimar as estimarGeracao, ORIENTACAO_QUALIFICADO_PADRAO } from './gerador.js';
-import { MODELO_PLAYBOOK_PADRAO } from '../ia/config.js';
+import { MODELO_PLAYBOOK_PADRAO, modeloDaLista } from '../ia/config.js';
 
 const rota = criarRota('organizador', [ErroIA]);
 
@@ -130,7 +130,7 @@ export default {
     // Criar o prompt de um critério com IA: lê as conversas e as variáveis do formulário e escreve o prompt (não salva sozinho)
     r.get('/gerar-prompt/estimativa', exigirAdmin, rota((req, res) => {
       const dias = Math.min(365, Math.max(7, Math.round(Number(req.query.dias) || 60)));
-      const modelo = MODELOS.some((m) => m.id === req.query.modelo) ? req.query.modelo : MODELO_PLAYBOOK_PADRAO;
+      const modelo = modeloDaLista(req.query.modelo, MODELO_PLAYBOOK_PADRAO);
       res.json(estimarGeracao({ dias, modelo }));
     }));
     r.post('/gerar-prompt', exigirAdmin, rota((req, res) => {

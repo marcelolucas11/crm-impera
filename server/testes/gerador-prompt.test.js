@@ -89,7 +89,7 @@ test('gera o prompt: manda variáveis, funil, orientações e conversas anonimiz
   await leadDoForm('Joaquim');
 
   resposta = 'DEFINIÇÃO — lead pronto.\nREGRA DE DECISÃO — 3 sinais.\n===NOTAS===\n- "Mais de 3 anos" aparece em quem fechou\n- Parciais se perdem mais';
-  ger.iniciarGeracao({ criterioId: 'qualificado', orientacao: 'Quem agenda no Calendly é muito qualificado', dias: 60, modelo: 'claude-opus-5-5' });
+  ger.iniciarGeracao({ criterioId: 'qualificado', orientacao: 'Quem agenda no Calendly é muito qualificado', dias: 60, modelo: 'claude-opus-5-6' });
   const t = await esperar();
   assert.equal(t.status, 'concluida', t.erro);
   assert.match(t.resultado.prompt, /REGRA DE DECISÃO/);
@@ -99,7 +99,7 @@ test('gera o prompt: manda variáveis, funil, orientações e conversas anonimiz
   assert.equal(t.resultado.conversas, 2);
 
   const corpo = pedidos[0];
-  assert.equal(corpo.model, 'claude-opus-5-5');
+  assert.equal(corpo.model, 'claude-opus-5-6');
   assert.ok(corpo.thinking, 'liga o raciocínio');
   const pedido = corpo.messages[0].content;
   assert.match(pedido, /Pergunta: "Tem experiência no nicho\?"/);

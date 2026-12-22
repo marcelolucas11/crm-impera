@@ -325,7 +325,7 @@ test('custo: Haiku acima de 100 mil tokens cobra a faixa mais cara', () => {
   assert.equal(Math.round(barato * 1000) / 1000, 0.51);
   const caro = cfgMod.custoDaChamada('claude-haiku-5-5', { input_tokens: 100001, output_tokens: 0 });
   assert.ok(caro > 0.05);
-  assert.equal(cfgMod.custoDaChamada('claude-sonnet-5-5', { input_tokens: 1e6, output_tokens: 1e6 }), 12);
+  assert.equal(cfgMod.custoDaChamada('claude-sonnet-5-6', { input_tokens: 1e6, output_tokens: 1e6 }), 12);
 });
 
 test('critério personalizado precisa de etapa em andamento', () => {

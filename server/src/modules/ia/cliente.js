@@ -59,7 +59,7 @@ export class RecusaDaApi extends Error {
 // transcrito, por exemplo — esgotava o limite ANTES de ele escrever a resposta e voltava "cortada", nas duas tentativas.
 // Nas respostas rápidas (pensar = false):
 //  - Haiku 5.5, Opus 5 e Sonnet 5 aceitam desligar o raciocínio: vai thinking "disabled" e o limite fica o mesmo;
-//  - Opus 5.5, Sonnet 5.5 e Fable não deixam desligar: vai esforço baixo e o limite ganha uma folga para o raciocínio
+//  - Opus 5.6, Sonnet 5.6 e Fable 5.2 não deixam desligar: vai esforço baixo e o limite ganha uma folga para o raciocínio
 //    (só se paga o que o modelo realmente usa).
 // Se a API recusar um desses ajustes para algum modelo, ele é tirado do pedido e lembrado (não tenta de novo).
 const DESLIGA_RACIOCINIO = /^claude-(haiku-5-5|opus-5|sonnet-5)(-\d{8})?$/;

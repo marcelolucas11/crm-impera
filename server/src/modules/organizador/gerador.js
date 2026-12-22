@@ -14,7 +14,7 @@ import { emitir } from '../../tempoReal.js';
 import { anonimizar } from '../ia/seguranca.js';
 import { perguntarModelo, registrar, ErroIA, somarUso } from '../ia/cliente.js';
 import { textoDaMensagem } from '../ia/prompt.js';
-import { chaveApi, nomeDoModelo, MODELOS, MODELO_PLAYBOOK_PADRAO } from '../ia/config.js';
+import { chaveApi, nomeDoModelo, modeloAtual, MODELOS, MODELO_PLAYBOOK_PADRAO } from '../ia/config.js';
 import { dadosDoFormulario } from '../ia/formulario.js';
 import { lerConfig, custoDaChamada, fusoDoDia } from './config.js';
 import { engajamentoDoLead } from './avaliacao.js';
@@ -314,7 +314,7 @@ export const estadoTarefa = () => TAREFA.get();
 export function iniciarGeracao({ criterioId, orientacao, dias, modelo, criterioTela = null }) {
   if (TAREFA.get().status === 'rodando') throw new ErroHttp(409, 'Já há um prompt sendo criado. Aguarde terminar.');
   if (!chaveApi()) throw new ErroHttp(400, 'Cole a chave da API da Anthropic primeiro (IA → Chave da API)');
-  const mod = String(modelo || MODELO_PLAYBOOK_PADRAO);
+  const mod = modeloAtual(String(modelo || MODELO_PLAYBOOK_PADRAO));
   if (!MODELOS.some((m) => m.id === mod)) throw new ErroHttp(400, `Modelo desconhecido: ${mod}`);
   const salvo = lerConfig().criterios.find((c) => c.id === criterioId);
   // O que está na tela vale mais que o salvo (título, texto e etapa podem ainda não ter sido salvos)

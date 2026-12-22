@@ -12,7 +12,7 @@ import { lerJson } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
 import { ErroHttp, idValido, normalizarTelefone } from '../../util.js';
 import { ErroIA } from '../ia/cliente.js';
-import { MODELOS, nomeDoModelo } from '../ia/config.js';
+import { modeloAtual, modeloDaLista, nomeDoModelo } from '../ia/config.js';
 import { socketConectado } from '../whatsapp/instancias.js';
 import { lerConfig } from './config.js';
 import { instanteNoFuso, dataHora, acharConversas, interpretarConversa } from './dados.js';
@@ -160,7 +160,7 @@ export function validarAgendado(e, userId) {
   if (!fuso) throw new Error('Fuso horário inválido');
   const frequencia = normalizarFrequencia(e.frequencia);
   const destino = normalizarDestino(e.destino);
-  const modelo = MODELOS.some((m) => m.id === e.modelo) ? e.modelo : cfg.modelo_agendados;
+  const modelo = modeloDaLista(e.modelo, cfg.modelo_agendados);
   const teto = Math.min(50, Math.max(0.02, Number(String(e.teto_execucao_usd ?? 0.5).replace(',', '.')) || 0.5));
   const proxima = proximaExecucao(frequencia, fuso);
   if (!proxima) throw new Error('Esse horário já passou');
@@ -173,7 +173,7 @@ function mapear(a) {
   const destino = lerJson(a.destino);
   return {
     ...a, ativo: Boolean(a.ativo), frequencia, destino, perguntas: lerJson(a.perguntas, []),
-    frequencia_texto: descreverFrequencia(frequencia), destino_texto: descreverDestino(destino), modelo_nome: nomeDoModelo(a.modelo || ''),
+    frequencia_texto: descreverFrequencia(frequencia), destino_texto: descreverDestino(destino), modelo: modeloAtual(a.modelo), modelo_nome: nomeDoModelo(modeloAtual(a.modelo) || ''),
   };
 }
 
@@ -277,9 +277,9 @@ Responda SOMENTE com um objeto JSON:
  "perguntas": ["perguntas curtas sobre o que FALTA para executar bem (horário, fuso, frequência, destino, quais grupos, período) — vazio se nada faltar"]
 }
 Use null nos campos que ainda não dá para saber e pergunte por eles. Não invente horário nem destino que ele não disse; use o fuso padrão só se ele não falar de outro lugar.`;
-  const modelo = MODELOS.some((m) => m.id === entrada.modelo) ? entrada.modelo : cfg.modelo_chat;
+  const modelo = modeloDaLista(entrada.modelo, cfg.modelo_chat);
   const sistema = montarSistema({ userId, usuario, origem: 'chat' });
-  const r = await chamarModelo({ sistema, mensagens: [{ role: 'user', content: instrucao }], modelo, maxTokens: 4000 });
+  const r = await chamarModelo({ sistema, mensagens: [{ role: 'user', content: instrucao }], modelo, maxTokens: 8000 });
   registrarUso(userId, 'prompt', modelo, r.usage);
   const obj = lerJsonSolto(textoDaResposta(r));
   if (!obj?.prompt) throw new ErroIA('A assistente não devolveu o prompt no formato esperado. Tente de novo.');

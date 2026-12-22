@@ -242,7 +242,7 @@ test('tetos: chat e agendados são separados; ao bater, o chat para', async () =
   await zerar();
   const u = usuario();
   config.salvarConfig(u, { teto_chat_dia: 0.05, teto_agendados_dia: 1 });
-  run("INSERT INTO agente_uso (user_id, modo, modelo, custo_usd) VALUES (?, 'chat', 'claude-sonnet-5-5', 0.06)", [u]);
+  run("INSERT INTO agente_uso (user_id, modo, modelo, custo_usd) VALUES (?, 'chat', 'claude-sonnet-5-6', 0.06)", [u]);
   const c = motor.criarConversa(u);
   await assert.rejects(motor.enviarNoChat(u, c, { texto: 'oi' }), /teto de gasto do chat/);
   const { statusTeto } = await import('../src/modules/agente/uso.js');
@@ -459,11 +459,11 @@ test('cérebro: "Entender o CRM" lê os grupos e salva o contexto com versões; 
 test('config: nome da assistente, modelos e tetos validados; um anexo de áudio é transcrito', async () => {
   await zerar();
   const u = usuario();
-  const cfg = config.salvarConfig(u, { nome: '  Lara  ', modelo_chat: 'claude-opus-5-5', teto_chat_dia: '3,5', fuso: 'America/Santiago' });
+  const cfg = config.salvarConfig(u, { nome: '  Lara  ', modelo_chat: 'claude-opus-5-6', teto_chat_dia: '3,5', fuso: 'America/Santiago' });
   assert.equal(cfg.nome, 'Lara');
   assert.equal(cfg.teto_chat_dia, 3.5);
   assert.throws(() => config.salvarConfig(u, { fuso: 'Lua/Cratera' }), /Fuso/);
-  assert.equal(config.salvarConfig(u, { modelo_chat: 'gpt-9' }).modelo_chat, 'claude-opus-5-5');
+  assert.equal(config.salvarConfig(u, { modelo_chat: 'gpt-9' }).modelo_chat, 'claude-opus-5-6');
   transcricao.definirTranscritorFalso(async () => 'resuma meus grupos de hoje');
   fs.mkdirSync(path.join(PASTA, 'arquivos', 'agente', String(u)), { recursive: true });
   const rel = path.join('agente', String(u), 'voz.webm');
