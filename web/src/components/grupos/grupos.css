@@ -160,7 +160,22 @@
 .gk-comentario-acoes button:hover { color: var(--texto); background: rgba(255, 255, 255, .08); }
 .gk-novo-comentario, .gk-editar-comentario { display: flex; flex-direction: column; gap: 8px; }
 .gk-novo-comentario textarea, .gk-editar-comentario textarea { resize: vertical; min-height: 64px; font-size: 13px; line-height: 1.45; }
-.gk-novo-comentario .btn { align-self: flex-end; display: inline-flex; align-items: center; gap: 5px; }
+.gk-novo-comentario .btn { display: inline-flex; align-items: center; gap: 5px; }
+.gk-novo-acoes { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.gk-novo-comentario.soltando { outline: 2px dashed var(--ouro); outline-offset: 4px; border-radius: 10px; }
+/* Arquivos dos comentários */
+.gk-anexos { display: flex; flex-direction: column; gap: 6px; }
+.gk-comentario-corpo .gk-anexos { margin-top: 7px; }
+.gk-anexo { position: relative; overflow: hidden; display: flex; align-items: center; gap: 2px; padding: 6px; border-radius: 9px; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .09); }
+.gk-anexo-nome { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; color: var(--texto); text-decoration: none; }
+a.gk-anexo-nome:hover b { text-decoration: underline; }
+.gk-anexo-tipo { flex: none; min-width: 34px; height: 28px; padding: 0 4px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 700; color: var(--ouro); background: rgba(215, 184, 112, .14); }
+.gk-anexo-info { min-width: 0; display: flex; flex-direction: column; }
+.gk-anexo-info b { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gk-anexo-info small { color: var(--suave); font-size: 11px; }
+.gk-anexo-botao { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 7px; background: none; color: var(--suave); cursor: pointer; }
+.gk-anexo-botao:hover { color: var(--texto); background: rgba(255, 255, 255, .1); }
+.gk-anexo-barra { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--ouro); transition: width .2s; }
 .gk-ocultar { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; }
 
 /* Telas médias: o painel do grupo cobre o kanban (fica por cima, à direita) */

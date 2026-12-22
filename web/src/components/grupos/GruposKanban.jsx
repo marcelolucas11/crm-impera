@@ -8,15 +8,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, SquareKanban, Search, Plus, MoreHorizontal, Pencil, Trash2, ChevronLeft, ChevronRight, MessageSquare, X,
   EyeOff, Eye, Tags, Check, Send, ExternalLink, PanelRightOpen, PanelRightClose, UserRound,
+  Paperclip, Download, FileText,
 } from 'lucide-react';
 import { api } from '../../api.js';
+import { rota } from '../../base.js';
 import { useT } from '../../i18n/index.jsx';
 import { useEvento, itensDoAviso } from '../../tempoReal.js';
 import { tempoDesde, dataHora } from '../../utils.js';
 import { pode } from '../../permissoes.js';
 import Avatar from '../Avatar.jsx';
 import Modal from '../Modal.jsx';
-import Conversa from '../Conversa.jsx';
+import Conversa, { enviarArquivo } from '../Conversa.jsx';
+import { tamanhoArquivo } from '../chat/Mensagem.jsx';
 import { FotoUsuario } from '../FotoUsuario.jsx';
 import { ChipWhatsApp } from '../SeletoresRapidos.jsx';
 import './grupos.css';
@@ -101,7 +104,8 @@ function Cartao({ card, tagsPorId, naoLidas, aberto, onAbrir, onArrastar, onSobr
       )}
       {card.ultima && <p className="gk-ultima">{textoUltima(card.ultima, t)}</p>}
       {card.ultimo_comentario && (
-        <p className="gk-ultimo-comentario"><MessageSquare size={12} /> <b>{card.ultimo_comentario.autor}:</b> {card.ultimo_comentario.texto}</p>
+        <p className="gk-ultimo-comentario"><MessageSquare size={12} /> <b>{card.ultimo_comentario.autor}:</b> {card.ultimo_comentario.texto}
+          {card.ultimo_comentario.arquivos && <> <Paperclip size={11} /> {card.ultimo_comentario.arquivos}</>}</p>
       )}
       <footer className="gk-cartao-rodape">
         <span>{card.ultima_em ? tempoDesde(card.ultima_em) : t('whatsapp.grupos.semMensagens')}</span>
@@ -155,11 +159,39 @@ function NomeEditavel({ valor, editando, aoSalvar, aoCancelar, placeholder }) {
 
 // ------------------------------------------------------------------ ficha do grupo
 
+const MAX_ARQUIVOS = 10; // por comentário (o servidor confere)
+const temArquivos = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+const extensaoDe = (nome) => (/\.([a-z0-9]{1,5})$/i.exec(nome || '')?.[1] || '').toUpperCase();
+// Tipos que o servidor deixa abrir na tela (os outros são sempre baixados)
+const abreNaTela = (mime) => /^(application\/pdf|image\/(jpeg|png|webp|gif|avif)|audio\/|video\/)/i.test(mime || '');
+
+// Arquivo de um comentário: clicar no nome abre (PDF, imagem...) ou baixa; a seta sempre baixa
+function AnexoComentario({ anexo, podeApagar, onApagar, t }) {
+  const url = rota(`/api/grupos/anexos/${anexo.id}`);
+  const abre = abreNaTela(anexo.mime);
+  return (
+    <div className="gk-anexo">
+      <a className="gk-anexo-nome" href={abre ? url : `${url}?download=1`} {...(abre ? { target: '_blank', rel: 'noreferrer' } : {})} title={anexo.nome}>
+        <span className="gk-anexo-tipo">{extensaoDe(anexo.nome) || <FileText size={14} />}</span>
+        <span className="gk-anexo-info"><b>{anexo.nome}</b><small>{tamanhoArquivo(anexo.tamanho)}</small></span>
+      </a>
+      <a className="gk-anexo-botao" href={`${url}?download=1`} title={t('whatsapp.grupos.baixar')} aria-label={t('whatsapp.grupos.baixarArquivo', { nome: anexo.nome })}><Download size={15} /></a>
+      {podeApagar && (
+        <button type="button" className="gk-anexo-botao" onClick={onApagar} title={t('whatsapp.grupos.apagar')} aria-label={t('whatsapp.grupos.apagarArquivo', { nome: anexo.nome })}><Trash2 size={14} /></button>
+      )}
+    </div>
+  );
+}
+
 function Comentarios({ jid, user, versao, aoErro, t }) {
   const [lista, setLista] = useState(null);
   const [texto, setTexto] = useState('');
   const [editando, setEditando] = useState(null);
   const [enviando, setEnviando] = useState(false);
+  const [arquivos, setArquivos] = useState([]); // escolhidos, ainda não publicados: { chave, arquivo, anexo (já no servidor) }
+  const [progresso, setProgresso] = useState(null); // { chave, pct }
+  const [soltando, setSoltando] = useState(false);
+  const inputRef = useRef(null);
   const listaRef = useRef(null);
   const carregar = useCallback(() => {
     api(`/grupos/cards/${encodeURIComponent(jid)}/comentarios`).then((d) => setLista(d.comentarios)).catch((e) => aoErro(e.message));
@@ -169,15 +201,40 @@ function Comentarios({ jid, user, versao, aoErro, t }) {
   // Rola só a lista de comentários até o mais novo (scrollIntoView rolava o kanban inteiro para o lado)
   useEffect(() => { const el = listaRef.current; if (el) el.scrollTop = el.scrollHeight; }, [lista?.length]);
 
+  // Trocar de grupo descarta o que não foi publicado (o arquivo não pode ir parar em outro grupo)
+  const jidAtual = useRef(jid);
+  useEffect(() => { jidAtual.current = jid; setArquivos([]); setProgresso(null); setSoltando(false); }, [jid]);
+
+  const escolher = (lista) => {
+    const novos = [...(lista || [])];
+    if (!novos.length || enviando) return;
+    if (arquivos.length + novos.length > MAX_ARQUIVOS) aoErro(t('whatsapp.grupos.maxArquivos', { n: MAX_ARQUIVOS }));
+    setArquivos((a) => [...a, ...novos.map((arquivo) => ({ chave: `${Date.now()}-${Math.random()}`, arquivo, anexo: null }))].slice(0, MAX_ARQUIVOS));
+  };
+
   const enviar = async (e) => {
     e?.preventDefault();
-    if (!texto.trim() || enviando) return;
+    if ((!texto.trim() && !arquivos.length) || enviando) return;
     setEnviando(true);
     try {
-      const d = await api(`/grupos/cards/${encodeURIComponent(jid)}/comentarios`, { method: 'POST', body: { texto } });
+      const ids = [];
+      for (const item of arquivos) {
+        let { anexo } = item;
+        if (!anexo) {
+          setProgresso({ chave: item.chave, pct: 0 });
+          const p = new URLSearchParams({ nome: item.arquivo.name || 'arquivo', mime: item.arquivo.type || 'application/octet-stream' });
+          anexo = (await enviarArquivo(rota(`/api/grupos/anexos?${p}`), item.arquivo, (pct) => setProgresso({ chave: item.chave, pct }))).anexo;
+          // Se um dos próximos falhar, este não precisa subir de novo
+          setArquivos((a) => a.map((x) => (x.chave === item.chave ? { ...x, anexo } : x)));
+        }
+        ids.push(anexo.id);
+      }
+      const d = await api(`/grupos/cards/${encodeURIComponent(jid)}/comentarios`, { method: 'POST', body: { texto, anexos: ids } });
+      setTexto((atual) => (atual === texto ? '' : atual));
+      if (jidAtual.current !== jid) return; // já está em outro grupo: o comentário foi publicado no certo
       setLista(d.comentarios);
-      setTexto('');
-    } catch (err) { aoErro(err.message); } finally { setEnviando(false); }
+      setArquivos([]);
+    } catch (err) { aoErro(err.message); } finally { setEnviando(false); setProgresso(null); }
   };
   const salvarEdicao = async (c, novo) => {
     try {
@@ -189,6 +246,10 @@ function Comentarios({ jid, user, versao, aoErro, t }) {
   const apagar = async (c) => {
     if (!confirm(t('whatsapp.grupos.apagarComentarioConfirmar'))) return;
     try { setLista((await api(`/grupos/comentarios/${c.id}`, { method: 'DELETE' })).comentarios); } catch (err) { aoErro(err.message); }
+  };
+  const apagarAnexo = async (a) => {
+    if (!confirm(t('whatsapp.grupos.apagarArquivoConfirmar', { nome: a.nome }))) return;
+    try { setLista((await api(`/grupos/anexos/${a.id}`, { method: 'DELETE' })).comentarios); } catch (err) { aoErro(err.message); }
   };
   const pode = (c) => c.user_id === user?.id || user?.role === 'admin';
 
@@ -215,30 +276,62 @@ function Comentarios({ jid, user, versao, aoErro, t }) {
                   )}
                 </div>
                 {editando === c.id ? (
-                  <EditarComentario valor={c.texto} aoSalvar={(n) => salvarEdicao(c, n)} aoCancelar={() => setEditando(null)} t={t} />
-                ) : <p>{c.texto}</p>}
+                  <EditarComentario valor={c.texto} podeVazio={c.anexos?.length > 0} aoSalvar={(n) => salvarEdicao(c, n)} aoCancelar={() => setEditando(null)} t={t} />
+                ) : c.texto && <p>{c.texto}</p>}
+                {c.anexos?.length > 0 && (
+                  <div className="gk-anexos">
+                    {c.anexos.map((a) => <AnexoComentario key={a.id} anexo={a} podeApagar={pode(c)} onApagar={() => apagarAnexo(a)} t={t} />)}
+                  </div>
+                )}
               </div>
             </li>
           ))}
         </ul>
       )}
-      <form className="gk-novo-comentario" onSubmit={enviar}>
+      <form className={`gk-novo-comentario ${soltando ? 'soltando' : ''}`} onSubmit={enviar}
+        onDragOver={(e) => { if (temArquivos(e)) { e.preventDefault(); setSoltando(true); } }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setSoltando(false); }}
+        onDrop={(e) => { if (temArquivos(e)) { e.preventDefault(); setSoltando(false); escolher(e.dataTransfer.files); } }}>
         <textarea value={texto} onChange={(e) => setTexto(e.target.value)} placeholder={t('whatsapp.grupos.escrevaComentario')} rows={3} maxLength={4000}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) enviar(e); }} />
-        <button type="submit" className="btn btn-ouro btn-pequeno" disabled={!texto.trim() || enviando}><Send size={13} /> {t('whatsapp.grupos.comentar')}</button>
+        {arquivos.length > 0 && (
+          <div className="gk-anexos">
+            {arquivos.map((x) => (
+              <div className="gk-anexo" key={x.chave}>
+                <span className="gk-anexo-nome" title={x.arquivo.name}>
+                  <span className="gk-anexo-tipo">{extensaoDe(x.arquivo.name) || <FileText size={14} />}</span>
+                  <span className="gk-anexo-info"><b>{x.arquivo.name}</b>
+                    <small>{progresso?.chave === x.chave ? t('whatsapp.grupos.enviandoArquivo', { pct: progresso.pct }) : tamanhoArquivo(x.arquivo.size)}</small></span>
+                </span>
+                {!enviando && (
+                  <button type="button" className="gk-anexo-botao" onClick={() => setArquivos((a) => a.filter((y) => y.chave !== x.chave))}
+                    aria-label={t('whatsapp.grupos.tirarArquivo', { nome: x.arquivo.name })}><X size={14} /></button>
+                )}
+                {progresso?.chave === x.chave && <span className="gk-anexo-barra" style={{ width: `${progresso.pct}%` }} />}
+              </div>
+            ))}
+          </div>
+        )}
+        <input ref={inputRef} type="file" multiple hidden onChange={(e) => { escolher(e.target.files); e.target.value = ''; }} />
+        <div className="gk-novo-acoes">
+          <button type="button" className="btn btn-pequeno" onClick={() => inputRef.current?.click()} disabled={enviando || arquivos.length >= MAX_ARQUIVOS} title={t('whatsapp.grupos.anexarDica')}>
+            <Paperclip size={13} /> {t('whatsapp.grupos.anexar')}
+          </button>
+          <button type="submit" className="btn btn-ouro btn-pequeno" disabled={(!texto.trim() && !arquivos.length) || enviando}><Send size={13} /> {t('whatsapp.grupos.comentar')}</button>
+        </div>
       </form>
     </div>
   );
 }
 
-function EditarComentario({ valor, aoSalvar, aoCancelar, t }) {
+function EditarComentario({ valor, podeVazio, aoSalvar, aoCancelar, t }) {
   const [texto, setTexto] = useState(valor);
   return (
     <div className="gk-editar-comentario">
       <textarea autoFocus value={texto} onChange={(e) => setTexto(e.target.value)} rows={3} maxLength={4000}
-        onKeyDown={(e) => { if (e.key === 'Escape') aoCancelar(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && texto.trim()) aoSalvar(texto.trim()); }} />
+        onKeyDown={(e) => { if (e.key === 'Escape') aoCancelar(); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && (texto.trim() || podeVazio)) aoSalvar(texto.trim()); }} />
       <div className="acoes-linha">
-        <button type="button" className="btn btn-ouro btn-pequeno" disabled={!texto.trim()} onClick={() => aoSalvar(texto.trim())}><Check size={13} /> {t('whatsapp.grupos.salvar')}</button>
+        <button type="button" className="btn btn-ouro btn-pequeno" disabled={!texto.trim() && !podeVazio} onClick={() => aoSalvar(texto.trim())}><Check size={13} /> {t('whatsapp.grupos.salvar')}</button>
         <button type="button" className="btn btn-pequeno" onClick={aoCancelar}>{t('whatsapp.grupos.cancelar')}</button>
       </div>
     </div>
@@ -499,7 +592,7 @@ export default function GruposKanban({ user, onVoltar, onAbrirConversa, numeros 
     return (dados?.cards || []).filter((c) => {
       if (c.oculto && !mostrarOcultos) return false;
       if (filtroTag && !c.tags.includes(filtroTag)) return false;
-      if (termo && !`${c.nome} ${c.ultimo_comentario?.texto || ''}`.toLowerCase().includes(termo)) return false;
+      if (termo && !`${c.nome} ${c.ultimo_comentario?.texto || ''} ${c.ultimo_comentario?.arquivos || ''}`.toLowerCase().includes(termo)) return false;
       return true;
     });
   }, [dados, busca, filtroTag, mostrarOcultos]);
