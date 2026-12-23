@@ -7,7 +7,7 @@ const GUARDAR = 300;
 const DIA = 86400000;
 const nome = (id) => `whatsapp_quedas_${id}`;
 
-/** Marca o último pedido feito pelo CRM neste número ('historico', 'mensagem', 'foto') */
+/** Marca o último pedido feito pelo CRM neste número ('historico', 'mensagem', 'foto', 'grupos') */
 export function anotarPedido(e, tipo) {
   if (e) e.ultimoPedido = { tipo, em: Date.now() };
 }

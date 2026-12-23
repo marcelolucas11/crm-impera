@@ -43,6 +43,7 @@ import { avisarGancho } from '../../ganchos.js';
 import { codigoDaDesconexao } from '../../catalogoErros.js';
 import { confirmarStatusDosContatos } from './statusDosContatos.js';
 import { anotarPedido, retratoDaQueda, guardarQueda, resumoDasQuedas } from './quedas.js';
+import { registrarGrupo, sincronizarGrupos } from './gruposDoNumero.js';
 
 const pastaMidia = () => path.join(config.filesDir, 'whatsapp');
 const absoluto = (rel) => path.join(config.filesDir, rel);
@@ -213,7 +214,10 @@ export async function conectar(id) {
   sock.ev.on('contacts.update', protegido('contatos', (lista) => aoAtualizarContatos(lib, lista)));
   sock.ev.on('chats.upsert', protegido('conversas', (lista) => aplicarEstadoChats(lib, id, lista, { historico: true })));
   sock.ev.on('chats.update', protegido('conversas', (lista) => aplicarEstadoChats(lib, id, lista)));
-  sock.ev.on('groups.upsert', protegido('grupos', (lista) => aoAtualizarContatos(lib, lista)));
+  sock.ev.on('groups.upsert', protegido('grupos', (lista) => { // entrou num grupo novo
+    aoAtualizarContatos(lib, lista);
+    for (const g of lista || []) if (g?.id) registrarGrupo(id, g.id);
+  }));
   sock.ev.on('groups.update', protegido('grupos', (lista) => aoAtualizarContatos(lib, lista)));
   sock.ev.on('lid-mapping.update', protegido('lid', (m) => aplicarMapeamentos(lib, Array.isArray(m) ? m : [m])));
   sock.ev.on('presence.update', protegido('presença', (p) => aoAtualizarPresenca(lib, p)));
@@ -253,7 +257,11 @@ function aoAtualizarConexao(id, sock, u, lib) {
     aoConectar(id, { conexaoNova: Boolean(e.mostrouQr || e.conexaoNova) });
     avisarGancho('whatsapp:conectou', { instanciaId: id });
     e.conexaoNova = false;
-    setTimeout(() => { if (socketConectado(id)) completarNomesDosGrupos(lib, sock).catch(() => {}); }, 20000).unref?.();
+    setTimeout(async () => {
+      if (!socketConectado(id)) return;
+      await sincronizarGrupos(id, sock).catch((err) => console.warn(`[whatsapp #${id}] não consegui ler os grupos do número:`, err.message));
+      completarNomesDosGrupos(lib, sock).catch(() => {});
+    }, 20000).unref?.();
     avisar({ numeros: true });
   }
 

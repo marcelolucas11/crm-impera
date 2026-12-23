@@ -22,6 +22,7 @@ import { registrarUso, statusTeto } from './uso.js';
 import { criarConversa, gravarMensagemUsuario, executarTurno, registrarFalha } from './motor.js';
 import { entregar } from './whatsapp.js';
 import { registrarExecutor } from './acoes.js';
+import { grupoDaquiSql, grupoEhDaqui } from '../whatsapp/gruposDoNumero.js';
 
 const TIPOS_FREQ = ['uma_vez', 'diario', 'dias_uteis', 'semanal', 'mensal', 'a_cada_horas'];
 export const TIPOS_DESTINO = ['aba', 'proprio', 'numero', 'grupo'];
@@ -134,7 +135,7 @@ export function normalizarDestino(d = {}) {
         else if (achados.length > 1) throw new Error(`Mais de um grupo bate com "${d.conversa}": ${achados.map((a) => a.nome).join(', ')}`);
       }
     }
-    if (!jid) throw new Error('Grupo de destino não encontrado');
+    if (!jid || !grupoEhDaqui(jid)) throw new Error('Grupo de destino não encontrado');
     saida.jid = jid;
     saida.nome = get('SELECT name FROM wa_chats WHERE jid = ?', [jid])?.name || null;
   }
@@ -254,7 +255,7 @@ export async function melhorarPrompt(userId, entrada = {}) {
   if (st.atingido) throw new ErroHttp(429, 'O teto de gasto do chat de hoje foi atingido (o "Melhorar prompt" conta nele)');
   const cfg = lerConfig(userId);
   const usuario = get('SELECT id, name, role FROM users WHERE id = ?', [userId]);
-  const grupos = all("SELECT jid, name FROM wa_chats WHERE is_group = 1 AND name IS NOT NULL ORDER BY updated_at DESC LIMIT 80").map((g) => `${g.name} → g:${g.jid}`).join('\n');
+  const grupos = all(`SELECT jid, name FROM wa_chats WHERE is_group = 1 AND name IS NOT NULL AND ${grupoDaquiSql('jid')} ORDER BY updated_at DESC LIMIT 80`).map((g) => `${g.name} → g:${g.jid}`).join('\n');
   const numeros = all('SELECT id, name, phone FROM wa_instances WHERE num_dono(id) ORDER BY id').map((n) => `${n.id}: ${n.name || ''} ${n.phone ? `(+${n.phone})` : ''} — ${socketConectado(n.id) ? 'conectado' : 'desconectado'}`).join('\n');
   const respostas = (Array.isArray(entrada.respostas) ? entrada.respostas : []).filter((r) => r?.resposta).map((r) => `- ${r.pergunta}: ${r.resposta}`).join('\n');
   const instrucao = `Você vai preparar um AGENDADO (tarefa recorrente que você mesma executará sozinha, sem ninguém para responder perguntas na hora).

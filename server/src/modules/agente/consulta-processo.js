@@ -15,6 +15,7 @@ function filtrarPorAmbiente(db, { id, principal, numeros = [], perfis = [] }) {
   const PERF = lista(perfis);
   const amb = (col = 'ambiente_id') => `COALESCE(${col}, ${P}) = ${A}`;
   const LEADS = `SELECT id FROM main.leads WHERE ${amb()}`;
+  const GRUPOS = `SELECT jid FROM main.wa_grupo_numeros WHERE instance_id IN (${NUM})`;
   const existe = new Set(db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all().map((r) => r.name));
   const visoes = {
     leads: `SELECT * FROM main.leads WHERE ${amb()}`,
@@ -41,7 +42,9 @@ function filtrarPorAmbiente(db, { id, principal, numeros = [], perfis = [] }) {
     wa_apagadas: `SELECT * FROM main.wa_apagadas WHERE instance_id IN (${NUM})`,
     wa_conversas_apagadas: `SELECT * FROM main.wa_conversas_apagadas WHERE instance_id IN (${NUM})`,
     wa_contacts: `SELECT c.* FROM main.wa_contacts c WHERE EXISTS (SELECT 1 FROM main.wa_messages m WHERE m.chat_jid = c.jid AND m.instance_id IN (${NUM}))`,
-    wa_chats: `SELECT c.* FROM main.wa_chats c WHERE c.is_group = 1 OR EXISTS (SELECT 1 FROM main.wa_messages m WHERE m.chat_jid = c.jid AND m.instance_id IN (${NUM}))`,
+    wa_chats: `SELECT c.* FROM main.wa_chats c WHERE c.jid IN (${GRUPOS}) OR EXISTS (SELECT 1 FROM main.wa_messages m WHERE m.chat_jid = c.jid AND m.instance_id IN (${NUM}))`,
+    wa_grupo_numeros: `SELECT * FROM main.wa_grupo_numeros WHERE instance_id IN (${NUM})`,
+    wa_grupo_comentarios: `SELECT * FROM main.wa_grupo_comentarios WHERE jid IN (${GRUPOS})`,
     ig_perfis: `SELECT * FROM main.ig_perfis WHERE id IN (${PERF})`,
     ig_contatos: `SELECT * FROM main.ig_contatos WHERE perfil_id IN (${PERF})`,
     ig_conversas: `SELECT * FROM main.ig_conversas WHERE perfil_id IN (${PERF})`,

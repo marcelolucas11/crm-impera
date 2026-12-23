@@ -136,7 +136,21 @@ test('não lidas por WhatsApp: num grupo com os dois números a mensagem não co
   assert.equal(card.ultima_em, quando);
 });
 
+// Marcelo e Ana, cada um no seu ambiente, com o próprio WhatsApp dentro dos três grupos
+async function numerosNosGrupos() {
+  const amb = await import('../src/ambiente.js');
+  const { prepararAmbientes } = await import('../src/modules/ambientes/preparar.js');
+  const { registrarGrupo } = await import('../src/modules/whatsapp/gruposDoNumero.js');
+  run("INSERT OR IGNORE INTO wa_instances (id, name) VALUES (1, 'MARCELO ZAP'), (2, 'ANA')");
+  prepararAmbientes();
+  amb.recarregarAmbientes();
+  run('UPDATE wa_instances SET ambiente_id = ? WHERE id = 2', [amb.ambienteDoUsuario(2)]);
+  amb.recarregarAmbientes();
+  for (const numero of [1, 2]) for (const jid of [G1, G2, G3]) registrarGrupo(numero, jid);
+}
+
 async function comServidor(fn) {
+  await numerosNosGrupos();
   const app = express();
   app.use(express.json());
   let usuario = 1;

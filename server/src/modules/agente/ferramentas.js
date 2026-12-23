@@ -22,6 +22,7 @@ import { extrairTexto, ehPdf, ehImagem } from './documentos.js';
 import * as transcricao from './transcricao.js';
 import { propor, TIPOS as TIPOS_ACAO } from './acoes.js';
 import { temPermissao } from '../auth/permissoes.js';
+import { grupoDaquiSql } from '../whatsapp/gruposDoNumero.js';
 
 const json = (obj) => JSON.stringify(obj, null, 1);
 const cortar = (t, n) => (t && t.length > n ? `${t.slice(0, n)}… (cortado)` : t || '');
@@ -402,7 +403,7 @@ const IMPL = {
       `SELECT c.jid, c.name, c.archived, (SELECT count(*) FROM wa_messages m WHERE m.chat_jid = c.jid AND num_ok(m.instance_id) AND m.timestamp >= ? ${ate ? 'AND m.timestamp <= ?' : ''}) AS mensagens,
               (SELECT max(timestamp) FROM wa_messages m WHERE m.chat_jid = c.jid AND num_ok(m.instance_id)) AS ultima,
               (SELECT max(m.instance_id) FROM wa_messages m WHERE m.chat_jid = c.jid AND num_ok(m.instance_id)) AS numero_id
-         FROM wa_chats c WHERE c.is_group = 1 AND COALESCE(c.name, '') LIKE ?
+         FROM wa_chats c WHERE c.is_group = 1 AND COALESCE(c.name, '') LIKE ? AND ${grupoDaquiSql('c.jid')}
         ORDER BY ultima DESC LIMIT ?`,
       ate ? [desde, ate, busca, limite] : [desde, busca, limite]
     );

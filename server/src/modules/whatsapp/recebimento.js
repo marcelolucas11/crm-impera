@@ -10,6 +10,7 @@ import { criarLead } from '../leads/service.js';
 import { TIPOS_IGNORADOS, analisarConteudo, horarioDaMensagem, descreverChamada } from './conteudo.js';
 import { vincularConversa, ehGrupo, telefoneDoJid } from './ligacao.js';
 import { avisar, respirar } from './instancias.js';
+import { registrarGrupo } from './gruposDoNumero.js';
 import { agendarDownload, podeBaixarNaHora } from './midia.js';
 
 import { serializar, desserializar } from './formato.js';
@@ -258,6 +259,7 @@ function garantirChat(instanciaId, chatJid, grupo, aoVivo) {
        hidden_at = CASE WHEN ? THEN NULL ELSE wa_chats.hidden_at END`,
     [chatJid, instanciaId, grupo, agora(), aoVivo]
   );
+  if (grupo) registrarGrupo(instanciaId, chatJid);
 }
 
 function registrarChamadaNoLead(leadId, linhaId, p) {
@@ -565,6 +567,7 @@ export function aplicarEstadoChats(lib, instanciaId, chats, { historico = false 
         'INSERT INTO wa_chats (jid, instance_id, is_group, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(jid) DO NOTHING',
         [jid, instanciaId, grupo, agora()]
       );
+      if (grupo) registrarGrupo(instanciaId, jid);
       const sets = [];
       const vals = [];
       const nome = c.name || c.subject || (grupo ? c.displayName : null);
