@@ -1,8 +1,9 @@
 // Kanban de grupos do WhatsApp (tela WhatsApp → botão "Grupos"): organiza os grupos de clientes em colunas, com tags
-// coloridas e comentários que todos veem.
+// coloridas e comentários da equipe.
 //
-// Cada usuário tem o SEU setup: colunas, tags, onde cada grupo está e grupos ocultos são dele (migração 028). Os
-// comentários são da equipe (todos veem). Todo grupo do WhatsApp aparece sozinho na coluna fixa "Novos grupos"
+// Cada ambiente vê só os grupos dos números dele (whatsapp/gruposDoNumero.js). Cada usuário tem o SEU setup: colunas, tags,
+// onde cada grupo está e grupos ocultos são dele (migração 028). Os comentários são da equipe: num grupo com dois números da
+// empresa, os dois lados veem. Todo grupo do ambiente aparece sozinho na coluna fixa "Novos grupos"
 // (coluna_id = null) até o usuário arrastar para uma coluna dele. Nada aqui mexe no WhatsApp: fica tudo só no CRM.
 // Exige a permissão de ver o WhatsApp. Toda mudança avisa as telas abertas (evento "grupos"); mudança do setup leva
 // "usuario" para só as telas daquela pessoa recarregarem.
@@ -13,6 +14,8 @@ import { ErroHttp, idValido, criarRota } from '../../util.js';
 import { emitir } from '../../tempoReal.js';
 import { memoizar } from '../../cache.js';
 import { telefoneDoJid } from '../whatsapp/ligacao.js';
+import { grupoDaquiSql, grupoEhDaqui } from '../whatsapp/gruposDoNumero.js';
+import { numeroNoContexto } from '../../ambiente.js';
 import { enviarArquivoSeguro } from '../../arquivos.js';
 import {
   receberAnexo, anexosSoltos, ligarAoComentario, anexosDoComentario, anexosDoGrupo, anexoPublicado, caminhoDoAnexo, apagarDoDisco,
@@ -30,6 +33,12 @@ const avisarUsuario = (userId, dados = {}) => avisar({ usuario: userId, ...dados
 function jidValido(jid) {
   const j = String(jid || '').trim();
   if (!JID_GRUPO.test(j)) throw new ErroHttp(400, 'Grupo inválido');
+  return j;
+}
+// Grupo citado num pedido: só vale se for de um número deste ambiente
+function exigirGrupo(jid) {
+  const j = jidValido(jid);
+  if (!grupoEhDaqui(j)) throw new ErroHttp(404, 'Grupo não encontrado neste ambiente');
   return j;
 }
 function nomeValido(nome, max = 40) {
@@ -54,14 +63,15 @@ function garantirCard(userId, jid) {
 
 // ------------------------------------------------------------------ leitura
 
-// Última mensagem de cada grupo (prévia no cartão), guardada até chegar mensagem nova
-const ultimas = () => memoizar('grupos|ultimas', ['wa_messages'], 5 * 60000, () => new Map());
+// Última mensagem de cada grupo nos números do ambiente (prévia no cartão), guardada até chegar mensagem nova
+const TABELAS = ['wa_messages', 'wa_instances', 'ambiente_numeros'];
+const ultimas = () => memoizar('grupos|ultimas', TABELAS, 5 * 60000, () => new Map());
 function ultimaMensagem(jid, contatos) {
   const cache = ultimas();
   if (!cache.has(jid)) {
     cache.set(jid, get(
       `SELECT body, legenda, type, from_me, deleted_at, participant_name, participant_jid FROM wa_messages
-        WHERE chat_jid = ? AND hidden_at IS NULL ORDER BY timestamp DESC, id DESC LIMIT 1`,
+        WHERE chat_jid = ? AND hidden_at IS NULL AND num_ok(instance_id) ORDER BY timestamp DESC, id DESC LIMIT 1`,
       [jid]
     ));
   }
@@ -77,15 +87,15 @@ function ultimaMensagem(jid, contatos) {
   };
 }
 
-// Última mensagem e não lidas de cada grupo em cada WhatsApp. Os números são separados: num grupo com os dois números
+// Última mensagem e não lidas de cada grupo em cada WhatsApp do ambiente. Os números são separados: num grupo com os dois números
 // da empresa cada um guarda a sua cópia da mensagem, então as não lidas são contadas por número (somar contaria em dobro).
-const resumoGrupos = () => memoizar('grupos|resumo', ['wa_messages'], 60000, () => all(
+const resumoGrupos = () => memoizar('grupos|resumo', TABELAS, 60000, () => all(
   `SELECT chat_jid, instance_id, max(timestamp) AS ultima_em,
           sum(CASE WHEN from_me = 0 AND read_at IS NULL THEN 1 ELSE 0 END) AS nao_lidas
      FROM wa_messages WHERE hidden_at IS NULL AND chat_jid LIKE '%@g.us' GROUP BY chat_jid, instance_id`
-));
+).filter((r) => numeroNoContexto(r.instance_id)));
 
-/** Tudo o que a tela do kanban do usuário precisa: as colunas e tags dele, e os cartões (todos os grupos) */
+/** Tudo o que a tela do kanban do usuário precisa: as colunas e tags dele, e os cartões (grupos dos números do ambiente) */
 export function montarKanban(userId) {
   const uid = usuarioValido(userId);
   const colunas = all('SELECT id, nome, cor, posicao FROM wa_gk_colunas WHERE user_id = ? ORDER BY posicao, id', [uid]);
@@ -102,10 +112,10 @@ export function montarKanban(userId) {
     g.nao_lidas = Math.max(g.nao_lidas, r.nao_lidas || 0);
     if (r.instance_id) g.numeros[r.instance_id] = { nao_lidas: r.nao_lidas || 0, ultima_em: r.ultima_em };
   }
-  const chats = new Map(all("SELECT jid, name, archived FROM wa_chats WHERE is_group = 1 OR jid LIKE '%@g.us'").map((c) => [c.jid, c]));
+  const chats = new Map(all(`SELECT jid, name, archived FROM wa_chats WHERE (is_group = 1 OR jid LIKE '%@g.us') AND ${grupoDaquiSql('jid')}`).map((c) => [c.jid, c]));
   for (const jid of chats.keys()) if (!porJid.has(jid)) porJid.set(jid, vazio());
   const cards = new Map(all('SELECT jid, coluna_id, posicao, oculto FROM wa_gk_cards WHERE user_id = ?', [uid]).map((c) => [c.jid, c]));
-  for (const jid of cards.keys()) if (!porJid.has(jid)) porJid.set(jid, vazio());
+  for (const jid of cards.keys()) if (!porJid.has(jid) && grupoEhDaqui(jid)) porJid.set(jid, vazio());
 
   const tagsPorJid = new Map();
   for (const t of all('SELECT jid, tag_id FROM wa_gk_card_tags WHERE user_id = ?', [uid])) {
@@ -264,7 +274,7 @@ function listarComentarios(jid) {
 
 function comentarioDoUsuario(id, user) {
   const c = get('SELECT id, jid, user_id FROM wa_grupo_comentarios WHERE id = ?', [id]);
-  if (!c) throw new ErroHttp(404, 'Comentário não encontrado');
+  if (!c || !grupoEhDaqui(c.jid)) throw new ErroHttp(404, 'Comentário não encontrado');
   if (c.user_id !== user.id && user.role !== 'admin') throw new ErroHttp(403, 'Só quem escreveu (ou um administrador) pode mudar este comentário');
   return c;
 }
@@ -309,29 +319,29 @@ export default {
 
     // ---------- cartões (posição, ocultar e tags: de cada usuário)
     r.put('/cards/:jid/mover', rota((req, res) => {
-      const jid = jidValido(req.params.jid);
+      const jid = exigirGrupo(req.params.jid);
       const antes = req.body?.antes_de ? jidValido(req.body.antes_de) : null;
       moverGrupo(req.user.id, jid, req.body?.coluna_id ?? null, antes);
       avisarUsuario(req.user.id, { jid });
       res.json({ ok: true });
     }));
     r.patch('/cards/:jid', rota((req, res) => {
-      const jid = jidValido(req.params.jid);
+      const jid = exigirGrupo(req.params.jid);
       if (req.body?.oculto !== undefined) ocultarGrupo(req.user.id, jid, req.body.oculto);
       avisarUsuario(req.user.id, { jid });
       res.json({ ok: true });
     }));
     r.put('/cards/:jid/tags', rota((req, res) => {
-      const jid = jidValido(req.params.jid);
+      const jid = exigirGrupo(req.params.jid);
       definirTags(req.user.id, jid, req.body?.ids);
       avisarUsuario(req.user.id, { jid });
       res.json({ ok: true });
     }));
 
-    // ---------- comentários (todos veem; editar/apagar: quem escreveu ou administrador)
-    r.get('/cards/:jid/comentarios', rota((req, res) => res.json({ comentarios: listarComentarios(jidValido(req.params.jid)) })));
+    // ---------- comentários (todos que têm o grupo veem; editar/apagar: quem escreveu ou administrador)
+    r.get('/cards/:jid/comentarios', rota((req, res) => res.json({ comentarios: listarComentarios(exigirGrupo(req.params.jid)) })));
     r.post('/cards/:jid/comentarios', rota((req, res) => {
-      const jid = jidValido(req.params.jid);
+      const jid = exigirGrupo(req.params.jid);
       const anexos = anexosSoltos(req.body?.anexos, req.user.id);
       const texto = textoComentario(req.body?.texto, anexos.length > 0);
       const id = tx(() => {
@@ -357,10 +367,11 @@ export default {
       res.json({ ok: true, comentarios: listarComentarios(c.jid) });
     }));
 
-    // ---------- arquivos dos comentários (todos baixam; apagar: quem escreveu o comentário ou administrador)
+    // ---------- arquivos dos comentários (quem tem o grupo baixa; apagar: quem escreveu o comentário ou administrador)
     r.post('/anexos', rota(async (req, res) => res.status(201).json({ anexo: await receberAnexo(req, req.user.id) })));
     r.get('/anexos/:id', rota((req, res) => {
       const a = anexoPublicado(idValido(req.params.id));
+      exigirGrupo(a.jid);
       // no-store: depois de apagado, o arquivo não fica guardado no navegador
       enviarArquivoSeguro(res, caminhoDoAnexo(a), { mime: a.mime, nome: a.nome, download: req.query.download === '1', cache: 'private, no-store' });
     }));

@@ -3,6 +3,7 @@
 import { get, all } from '../../db.js';
 import { lerJson } from '../../events.js';
 import { ErroHttp, idValido, variantesTelefone, semAcento } from '../../util.js';
+import { grupoDaquiSql, CONTATO_DAQUI } from '../whatsapp/gruposDoNumero.js';
 
 // ------------------------------------------------------------------ datas no fuso do usuário
 
@@ -125,7 +126,7 @@ export function acharConversas(termo, { limite = 8 } = {}) {
   const like = semAcento(t);
   const digitos = t.replace(/\D/g, '');
   const achados = [];
-  for (const g of all("SELECT jid, name FROM wa_chats WHERE is_group = 1 AND instr(sem_acento(name), ?) > 0 ORDER BY updated_at DESC LIMIT ?", [like, limite])) {
+  for (const g of all(`SELECT jid, name FROM wa_chats WHERE is_group = 1 AND instr(sem_acento(name), ?) > 0 AND ${grupoDaquiSql('jid')} ORDER BY updated_at DESC LIMIT ?`, [like, limite])) {
     achados.push({ chave: `g:${g.jid}`, nome: g.name, tipo: 'grupo' });
   }
   for (const l of all(`SELECT id, name FROM leads WHERE (instr(sem_acento(name), ?) > 0 ${digitos.length >= 6 ? 'OR phone LIKE ?' : ''}) AND amb_ok(ambiente_id) ORDER BY updated_at DESC LIMIT ?`,
@@ -134,7 +135,8 @@ export function acharConversas(termo, { limite = 8 } = {}) {
   }
   for (const c of all(
     `SELECT jid, phone, COALESCE(name, push_name) AS n FROM wa_contacts
-      WHERE lead_id IS NULL AND jid NOT LIKE '%@g.us' AND (instr(sem_acento(COALESCE(name, push_name)), ?) > 0 ${digitos.length >= 6 ? 'OR phone LIKE ?' : ''}) LIMIT ?`,
+      WHERE lead_id IS NULL AND jid NOT LIKE '%@g.us' AND (instr(sem_acento(COALESCE(name, push_name)), ?) > 0 ${digitos.length >= 6 ? 'OR phone LIKE ?' : ''})
+        AND ${CONTATO_DAQUI} LIMIT ?`,
     digitos.length >= 6 ? [like, `%${digitos}%`, limite] : [like, limite]
   )) {
     achados.push({ chave: chaveDe(c.jid, null, c.phone), nome: c.n || `+${c.phone}`, tipo: 'contato' });

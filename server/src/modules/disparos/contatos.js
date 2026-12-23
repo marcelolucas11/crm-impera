@@ -3,6 +3,7 @@
 // uma vez só, como lead, com os dados do kanban.
 import { all, get } from '../../db.js';
 import { lerJson } from '../../events.js';
+import { CONTATO_DAQUI } from '../whatsapp/gruposDoNumero.js';
 import { chaveTelefone } from './texto.js';
 
 const ORIGENS = { yayforms: 'Yay! Forms', whatsapp: 'WhatsApp', calendly: 'Calendly', manual: 'Manual' };
@@ -115,7 +116,9 @@ export function identificarTelefone(phone) {
     variantes
   );
   const wa = !lead
-    ? get(`SELECT name, push_name FROM wa_contacts WHERE phone IN (${variantes.map(() => '?').join(',')}) ORDER BY name IS NULL LIMIT 1`, variantes)
+    ? get(`SELECT name, push_name FROM wa_contacts WHERE phone IN (${variantes.map(() => '?').join(',')})
+             AND ${CONTATO_DAQUI}
+           ORDER BY name IS NULL LIMIT 1`, variantes)
     : null;
   return { telefone: tel, lead_id: lead?.id || null, nome: lead?.name || wa?.name || wa?.push_name || null };
 }

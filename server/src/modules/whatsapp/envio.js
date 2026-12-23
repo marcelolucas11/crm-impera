@@ -17,6 +17,7 @@ import { serializar, desserializar } from './formato.js';
 import { socketConectado, algumConectado, avisar, carregarBaileys, esperar } from './instancias.js';
 import { aplicarReacao, marcarApagada } from './recebimento.js';
 import { anotarPedido } from './quedas.js';
+import { registrarGrupo } from './gruposDoNumero.js';
 import { caminhoRelativo, absoluto, baixarMidia } from './midia.js';
 import { arquivoDaFigurinha, marcarUsada, registrarFigurinha } from './figurinhas.js';
 import * as ff from './ffmpeg.js';
@@ -218,6 +219,7 @@ function gravarSaindo({ numeroId, leadId, jid, waId, userId, horario, tipo, prev
        ON CONFLICT(jid) DO UPDATE SET hidden_at = NULL`,
       [jid, numeroId, grupo ? 1 : 0, horario]
     );
+    if (grupo) registrarGrupo(numeroId, jid);
     const r = run(
       `INSERT INTO wa_messages
          (instance_id, lead_id, chat_jid, wa_id, from_me, type, body, legenda, sent_by, timestamp, status,

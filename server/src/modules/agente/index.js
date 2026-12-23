@@ -26,6 +26,7 @@ import * as contexto from './contexto.js';
 import * as agendados from './agendados.js';
 import * as transcricao from './transcricao.js';
 import * as canal from './canal.js';
+import { grupoDaquiSql } from '../whatsapp/gruposDoNumero.js';
 
 const MAX_ANEXO = 25 * 1024 * 1024;
 let relogioContexto = null;
@@ -88,7 +89,7 @@ export default {
       res.json(resumo(req.user));
     }));
     r.get('/grupos', rota((req, res) => {
-      res.json({ grupos: all("SELECT jid, name AS nome FROM wa_chats WHERE is_group = 1 AND name IS NOT NULL ORDER BY archived, updated_at DESC LIMIT 400") });
+      res.json({ grupos: all(`SELECT jid, name AS nome FROM wa_chats WHERE is_group = 1 AND name IS NOT NULL AND ${grupoDaquiSql('jid')} ORDER BY archived, updated_at DESC LIMIT 400`) });
     }));
 
     // ------------------------------------------------------------ conversas

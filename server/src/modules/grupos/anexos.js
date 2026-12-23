@@ -71,9 +71,9 @@ export function anexosDoGrupo(jid) {
   return porComentario;
 }
 
-/** Anexo já publicado num comentário (todos da equipe podem baixar) */
+/** Anexo já publicado num comentário, com o grupo dele (quem tem o grupo pode baixar) */
 export function anexoPublicado(id) {
-  const a = id && get('SELECT * FROM wa_grupo_anexos WHERE id = ? AND comentario_id IS NOT NULL', [id]);
+  const a = id && get('SELECT a.*, c.jid FROM wa_grupo_anexos a JOIN wa_grupo_comentarios c ON c.id = a.comentario_id WHERE a.id = ?', [id]);
   if (!a) throw new ErroHttp(404, 'Arquivo não encontrado');
   return a;
 }
