@@ -2,8 +2,7 @@
 // horário e modo copiloto/automático). Aqui ela: cumprimenta, entende quem é a pessoa, descobre se é lead, faz uma
 // entrevista curta e pede o WhatsApp. Com o WhatsApp, o lead entra no kanban com o que ela levantou (nicho, @ do
 // Instagram, experiência…) e a equipe continua por lá. Ela para na hora em que alguém da equipe responde.
-//
-// Regras do Instagram: só responde quem escreveu, em até 24 h; nada de disparo nem de follow-up depois disso.
+// Só responde quem escreveu: nada de disparo nem de follow-up pelo Direct.
 import { get, all, run, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { lerJson, registrarEvento } from '../../events.js';
@@ -19,7 +18,7 @@ import { primeiroNome, periodoDoDia } from '../ia/prompt.js';
 import { jaCumprimentouHoje, frasesUsadas, tirarRepeticoes, contextoDeRepeticao, aberturaSemCumprimento } from '../ia/repeticao.js';
 import { lerConfig } from './config.js';
 import { obterPerfil } from './perfis.js';
-import { obterConversa, janelaDaConversa, enviar, ligarAoLead, baixarMidiasDaMensagem } from './direct.js';
+import { obterConversa, enviar, ligarAoLead, baixarMidiasDaMensagem } from './direct.js';
 import { noAmbiente, donoDoPerfil } from '../../ambiente.js';
 
 // A Alice do Direct é a do ambiente DONO do perfil (config, chave, playbook e diretrizes de lá) — nunca a de outro ambiente
@@ -100,15 +99,13 @@ function aoReceberNoDono({ conversaId, perfilId }) {
     return estadoDe(conversaId);
   }
   if (estado.status === 'ativa') atualizarEstado(conversaId, { proxima_em: espera });
-  // A janela tinha fechado e a pessoa voltou a escrever: a Alice retoma (se ninguém da equipe falou nesse meio tempo)
-  else if (estado.status === 'janela_fechada' && !teveContatoHumano(conversaId, estado.ativada_em)) atualizarEstado(conversaId, { status: 'ativa', proxima_em: espera, motivo: null });
   return estadoDe(conversaId);
 }
 
 /** Alguém da equipe falou com a pessoa (pelo CRM ou pelo app do Instagram): a Alice para */
 export function aoMensagemHumana({ conversaId }) {
   const estado = estadoDe(conversaId);
-  if (!estado || !['ativa', 'aguardando_humano', 'pausada', 'erro', 'janela_fechada'].includes(estado.status)) return null;
+  if (!estado || !['ativa', 'aguardando_humano', 'pausada', 'erro'].includes(estado.status)) return null;
   atualizarEstado(conversaId, { status: 'humano', motivo: 'Equipe assumiu a conversa', proxima_em: null });
   run("UPDATE ig_ia_sugestoes SET status = 'expirada', decidida_em = ? WHERE conversa_id = ? AND status = 'pendente'", [agora(), conversaId]);
   const c = get('SELECT lead_id FROM ig_conversas WHERE id = ?', [conversaId]);
@@ -119,11 +116,10 @@ export function aoMensagemHumana({ conversaId }) {
 }
 
 /** Ligar/pausar a Alice numa conversa (botões da faixa da IA) */
-export function definirEstadoManual(conversaId, status, { userId = null } = {}) {
-  const conversa = obterConversa(conversaId);
+export function definirEstadoManual(conversaId, status) {
+  obterConversa(conversaId);
   const estado = estadoDe(conversaId);
   if (status === 'ativa') {
-    if (!janelaDaConversa(conversa).aberta) throw new ErroIA('Passou o prazo de 24 h desta conversa: a Alice só volta quando a pessoa escrever de novo', { status: 409 });
     if (!estado) run("INSERT INTO ig_ia (conversa_id, status, proxima_em) VALUES (?, 'ativa', ?)", [conversaId, daquiA(3000)]);
     else atualizarEstado(conversaId, { status: 'ativa', motivo: null, proxima_em: daquiA(3000), ativada_em: agora(), ultima_lida_id: 0 });
   } else if (status === 'pausada') {
@@ -131,7 +127,6 @@ export function definirEstadoManual(conversaId, status, { userId = null } = {}) 
     else atualizarEstado(conversaId, { status: 'pausada', motivo: 'Pausada pela equipe', proxima_em: null });
     run("UPDATE ig_ia_sugestoes SET status = 'expirada', decidida_em = ? WHERE conversa_id = ? AND status = 'pendente'", [agora(), conversaId]);
   }
-  void userId;
   avisarTela(conversaId);
   return estadoParaTela(conversaId);
 }
@@ -149,7 +144,7 @@ export function estadoParaTela(conversaId) {
 
 // ------------------------------------------------------------------ prompt
 
-export function textoDoSistemaInstagram(cfg, cfgIg, diretrizes, perfil) {
+function textoDoSistemaInstagram(cfg, cfgIg, diretrizes, perfil) {
   const f = falas(cfg);
   const listaDiretrizes = (diretrizes || []).filter((d) => d?.conteudo?.trim());
   return `Você é ${f.artigo} ${cfg.nome_atendente}, atendente da ${cfg.empresa}, e faz o PRIMEIRO ATENDIMENTO de quem manda mensagem no Direct do Instagram @${perfil.username || 'da empresa'}.
@@ -196,7 +191,7 @@ Em "lead", preencha só o que a pessoa disse (deixe vazio o resto). Inclua "midi
 const ROTULO = {
   imagem: '[mandou uma foto]', video: '[mandou um vídeo]', audio: '[mandou um áudio]', arquivo: '[mandou um arquivo]',
   story_resposta: '[respondeu a um story seu]', story_mencao: '[mencionou o perfil num story]', post: '[compartilhou uma publicação]',
-  reel: '[compartilhou um reel]', compartilhamento: '[compartilhou um link]', nao_suportada: '[mensagem que a API não mostra]',
+  reel: '[compartilhou um reel]', compartilhamento: '[compartilhou um link]', nao_suportada: '[mensagem que só abre no app]',
 };
 
 function linhaDaMensagem(m) {
@@ -215,7 +210,6 @@ function montarPedido({ cfg, perfil, nome, historico, foraDoHorario, saudacao, p
     foraDoHorario && jaAvisou ? 'O aviso de fora do horário já foi dado: não repita.' : null,
     `Canal: Direct do Instagram @${perfil.username || ''}.`,
     `Primeiro nome da pessoa: ${nome || 'desconhecido (não invente)'}.`,
-    conversa.anuncio_titulo || conversa.anuncio_id ? `Ela chegou por um anúncio${conversa.anuncio_titulo ? ` ("${conversa.anuncio_titulo}")` : ''}.` : null,
     conversa.origem === 'comentario' ? 'A conversa começou porque a equipe chamou a pessoa no Direct depois de um comentário dela.' : null,
     Object.keys(dados || {}).length ? `O que você já sabe dela: ${JSON.stringify(dados)}` : null,
     primeiroContato ? 'Esta é a PRIMEIRA resposta da empresa: cumprimente, apresente-se e responda/pergunte com naturalidade.' : 'Continue a conversa a partir da última mensagem da pessoa.',
@@ -389,11 +383,6 @@ async function decidir(conversaId, cfg, r, { automatico, precisaAviso }) {
     if (precisaAviso) atualizarEstado(conversaId, { aviso_fora_horario_em: agora() });
   } catch (err) {
     registrarIa(null, 'ig_erro', `Envio: ${err.message}`);
-    if (err.status === 409) {
-      atualizarEstado(conversaId, { status: 'janela_fechada', motivo: err.message.slice(0, 200), proxima_em: null });
-      avisarTela(conversaId);
-      return { feito: 'janela_fechada' };
-    }
     await passarParaHumano(conversaId, { motivo: `Não consegui enviar pelo Instagram: ${err.message}`.slice(0, 200), resumo, ehLead });
     return { feito: 'erro' };
   }
@@ -425,12 +414,7 @@ async function processarNoDono(conversaId) {
     avisarTela(conversaId);
     return { feito: 'humano' };
   }
-  if (!janelaDaConversa(conversa).aberta) {
-    atualizarEstado(conversaId, { status: 'janela_fechada', motivo: 'Passou o prazo de 24 h do Instagram' });
-    avisarTela(conversaId);
-    return { feito: 'janela_fechada' };
-  }
-  const historico = all('SELECT * FROM ig_mensagens WHERE conversa_id = ? AND apagada_em IS NULL ORDER BY timestamp, id', [conversaId]);
+  const historico = all('SELECT * FROM ig_mensagens WHERE conversa_id = ? ORDER BY timestamp, id', [conversaId]);
   const novas = historico.filter((m) => !m.de_mim && m.id > estado.ultima_lida_id);
   const iaNuncaFalou = !estado.mensagens_ia && !historico.some((m) => m.de_mim && m.origem === 'ia');
   if (!novas.length && !iaNuncaFalou) return { feito: 'sem_novidade' };

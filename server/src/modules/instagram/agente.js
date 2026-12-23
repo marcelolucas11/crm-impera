@@ -2,12 +2,11 @@
 // Ela lê o Direct, os comentários, o desempenho, os anúncios e os relatórios, e PROPÕE respostas no Direct
 // (cartão de aprovação — nada é enviado sem o usuário aprovar). Cada ferramenta respeita as permissões do usuário.
 import { get, all } from '../../db.js';
-import { lerJson } from '../../events.js';
 import { temPermissao } from '../auth/permissoes.js';
-import { registrarFerramenta, } from '../agente/ferramentas.js';
+import { registrarFerramenta } from '../agente/ferramentas.js';
 import { registrarExecutor } from '../agente/acoes.js';
 import { interpretarData, dataHora } from '../agente/dados.js';
-import { listarConversas, janelaDaConversa, enviar, conversaCompleta } from './direct.js';
+import { listarConversas, enviar, conversaCompleta } from './direct.js';
 import { painel, listarPosts, listarAnuncios } from './desempenho.js';
 import { listarComentarios } from './comentarios.js';
 import { listarRelatorios, obterRelatorio } from './relatorios.js';
@@ -91,13 +90,13 @@ export function registrarFerramentasInstagram() {
   registrarFerramenta({
     definicao: {
       name: 'instagram_conversas',
-      description: 'Lista conversas do Direct do Instagram (a chave de cada uma é ig:<id>; use em instagram_ler_conversa). Mostra quem é (@), perfil, última mensagem, se a janela de 24 h para responder está aberta, lead do kanban e status da Alice.',
+      description: 'Lista conversas do Direct do Instagram (a chave de cada uma é ig:<id>; use em instagram_ler_conversa). Mostra quem é (@), perfil, última mensagem, lead do kanban e status da Alice.',
       input_schema: {
         type: 'object',
         properties: {
           busca: { type: 'string', description: '@, nome ou texto das mensagens' },
           perfil: { type: 'string', description: '@ do perfil da Impera (vazio = todos)' },
-          filtro: { type: 'string', enum: ['todas', 'nao_lidas', 'aguardando', 'responder', 'leads', 'nao_leads', 'alice', 'anuncios', 'arquivadas'] },
+          filtro: { type: 'string', enum: ['todas', 'nao_lidas', 'aguardando', 'responder', 'leads', 'nao_leads', 'alice', 'arquivadas'] },
           ...PERIODO,
           limite: { type: 'integer', description: 'Padrão 40, máx. 200' },
         },
@@ -113,8 +112,7 @@ export function registrarFerramentasInstagram() {
         return {
           chave: `ig:${c.id}`, pessoa: c.username ? `@${c.username}` : null, nome: c.nome, perfil: `@${c.perfil_username}`,
           ultima: dataHora(c.ultima_em, ctx.fuso), previa: c.ultima_previa, ultima_e_nossa: c.ultima_minha, nao_lidas: c.nao_lidas,
-          pode_responder: c.janela.aberta, janela_fecha: c.janela.aberta ? dataHora(c.janela.fecha_em, ctx.fuso) : null,
-          lead: c.lead_id ? { id: c.lead_id, etapa: c.etapa?.nome } : null, alice: c.ia_status, aguardando: c.aguardando, anuncio: c.anuncio_titulo || (c.anuncio_id ? 'sim' : null),
+          lead: c.lead_id ? { id: c.lead_id, etapa: c.etapa?.nome } : null, alice: c.ia_status, aguardando: c.aguardando,
         };
       });
       return json({ total: lista.length, conversas: lista });
@@ -141,13 +139,11 @@ export function registrarFerramentasInstagram() {
         [id, limite]
       );
       const ia = get('SELECT status, resumo, dados FROM ig_ia WHERE conversa_id = ?', [id]);
-      const linhas = msgs.map((m) => `[${dataHora(m.timestamp, ctx.fuso)}] ${autor(m, nome)}: ${m.apagada_em ? '[apagada]' : [m.tipo === 'texto' ? '' : ROTULO[m.tipo] || '', m.texto || '', m.transcricao ? `(transcrição/descrição: ${cortar(m.transcricao, 600)})` : ''].filter(Boolean).join(' ')}`);
+      const linhas = msgs.map((m) => `[${dataHora(m.timestamp, ctx.fuso)}] ${autor(m, nome)}: ${[m.tipo === 'texto' ? '' : ROTULO[m.tipo] || '', m.texto || '', m.transcricao ? `(transcrição/descrição: ${cortar(m.transcricao, 600)})` : ''].filter(Boolean).join(' ')}`);
       return [
         `Conversa ${nome} no @${c.perfil_username} (ig:${id}) · ${msgs.length} mensagem(ns)`,
-        `Janela para responder: ${c.janela.aberta ? `aberta até ${dataHora(c.janela.fecha_em, ctx.fuso)}` : 'fechada (só responde quando a pessoa escrever de novo)'}`,
         c.lead_id ? `Lead ${c.lead_id} (etapa "${c.etapa?.nome}")` : 'Ainda não é lead',
         ia ? `Alice: ${ia.status}${ia.resumo ? ` — ${ia.resumo}` : ''}${ia.dados && ia.dados !== '{}' ? ` · entrevista: ${ia.dados}` : ''}` : null,
-        c.anuncio_id ? `Veio de anúncio${c.anuncio_titulo ? `: ${c.anuncio_titulo}` : ''}` : null,
         '',
         linhas.join('\n') || '(sem mensagens)',
       ].filter((x) => x !== null).join('\n');
@@ -246,11 +242,9 @@ export function registrarFerramentasInstagram() {
       if (!texto) throw new Error('Escreva o texto da mensagem');
       const id = conversaPorTexto(d.conversa);
       const c = conversaCompleta(id);
-      const j = janelaDaConversa(get('SELECT * FROM ig_conversas WHERE id = ? AND perfil_ok(perfil_id)', [id]));
-      if (!j.aberta) throw new Error('A janela de 24 h desta conversa está fechada: o Instagram só deixa responder quando a pessoa escrever de novo.');
       return {
         dados: { conversa: `ig:${id}`, conversa_id: id, texto },
-        resumo: `Responder ${c.username ? `@${c.username}` : c.nome || 'a pessoa'} no Direct do @${c.perfil_username} (janela até ${new Date(j.fecha_em).toLocaleString('pt-BR')})`,
+        resumo: `Responder ${c.username ? `@${c.username}` : c.nome || 'a pessoa'} no Direct do @${c.perfil_username}`,
         editaveis: ['texto'],
       };
     },
@@ -262,7 +256,7 @@ export function registrarFerramentasInstagram() {
   registrarFerramenta({
     definicao: {
       name: 'propor_mensagem_instagram',
-      description: 'Propõe responder uma conversa do Direct do Instagram (chave ig:<id> ou @ da pessoa). Vira um cartão para o usuário aprovar ou editar. Só funciona com a janela de 24 h aberta (a pessoa escreveu nas últimas 24 h).',
+      description: 'Propõe responder uma conversa do Direct do Instagram (chave ig:<id> ou @ da pessoa). Vira um cartão para o usuário aprovar ou editar.',
       input_schema: { type: 'object', properties: { conversa: { type: 'string' }, texto: { type: 'string' } }, required: ['conversa', 'texto'] },
     },
     permitido: pode('instagram_responder'),
@@ -278,5 +272,3 @@ export function contadores() {
     dia: diaNoFuso(),
   };
 }
-
-export { lerJson };

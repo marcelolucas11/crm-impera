@@ -1,12 +1,9 @@
-// Ajustes do Instagram (só administrador): Alice no Direct de cada perfil e a entrevista dela, Direct, comentários
-// (desligados de fábrica), relatórios da IA e a coleta das métricas e dos anúncios. A conexão com a Meta fica em
-// Equipe e integrações → Instagram.
+// Ajustes do Instagram (só administrador), que valem para todos os perfis: entrevista da Alice, Direct, comentários
+// (desligados de fábrica), relatórios da IA e a coleta das métricas e dos anúncios. Cada perfil fica na aba Conectar.
 import { useCallback, useEffect, useState } from 'react';
-import { Bot, MessageCircle, MessagesSquare, FileText, Database, Save, RotateCcw, RefreshCw, Camera as IconeInstagram, Megaphone } from 'lucide-react';
+import { Bot, MessageCircle, MessagesSquare, FileText, Database, Save, RotateCcw, Megaphone } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
-import { useEvento } from '../../tempoReal.js';
-import { tempoDesde } from '../../utils.js';
 import { Interruptor, useAviso } from '../disparos/comum.jsx';
 import { rotuloModelo } from '../ia/agente/comum.js';
 
@@ -39,47 +36,41 @@ function Numero({ rotulo, valor, onChange, min, max, passo = 1, sufixo, dica }) 
   );
 }
 
-export default function Ajustes({ perfis: perfisAtivos, aoMudar }) {
+export default function Ajustes({ temPerfis, aoMudar }) {
   const t = useT();
   const aviso = useAviso();
-  const [dados, setDados] = useState(null);
+  const [cfg, setCfg] = useState(null);
   const [form, setForm] = useState(null);
   const [salvando, setSalvando] = useState(false);
-  const [ocupado, setOcupado] = useState('');
+  const [buscando, setBuscando] = useState(false);
 
   const carregar = useCallback(async () => {
     try {
-      const d = await api('/instagram/config');
-      setDados(d);
-      setForm((f) => f || Object.fromEntries(CAMPOS.map((k) => [k, d.config[k]])));
+      const { config } = await api('/instagram/config');
+      setCfg(config);
+      setForm(Object.fromEntries(CAMPOS.map((k) => [k, config[k]])));
     } catch (e) { aviso(e.message, 'erro'); }
   }, [aviso]);
   useEffect(() => { carregar(); }, [carregar]);
-  useEvento('instagram', (d) => { if (d?.perfis || d?.conexao) carregar(); });
 
-  if (!dados || !form) return <div className="pagina"><div className="dp-centro"><span className="girando" /></div></div>;
-  const cfg = dados.config;
+  if (!form) return <div className="pagina"><div className="dp-centro"><span className="girando" /></div></div>;
   const mudou = CAMPOS.some((k) => form[k] !== cfg[k]);
   const campo = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
-  const perfis = dados.perfis.filter((p) => p.ativo);
-  void perfisAtivos;
 
   const salvar = async () => {
     setSalvando(true);
     try {
       const r = await api('/instagram/ajustes', { method: 'PUT', body: form });
-      setDados((d) => ({ ...d, config: r.config }));
+      setCfg(r.config);
       setForm(Object.fromEntries(CAMPOS.map((k) => [k, r.config[k]])));
       aviso(t('instagram.ajustes.salvos'));
       aoMudar?.();
     } catch (e) { aviso(e.message, 'erro'); } finally { setSalvando(false); }
   };
-  const acao = async (chave, fn, ok) => {
-    setOcupado(chave);
-    try { await fn(); aviso(ok); carregar(); aoMudar?.(); } catch (e) { aviso(e.message, 'erro'); } finally { setOcupado(''); }
+  const buscarAnuncios = async () => {
+    setBuscando(true);
+    try { await api('/instagram/anuncios/sincronizar', { method: 'POST' }); aviso(t('instagram.ajustes.coleta.anunciosBuscando')); } catch (e) { aviso(e.message, 'erro'); } finally { setBuscando(false); }
   };
-  const alice = (p, ligada) => acao(`alice-${p.id}`, () => api(`/instagram/perfis/${p.id}`, { method: 'PATCH', body: { alice_ativa: ligada } }),
-    ligada ? t('instagram.conexao.aliceLigada', { perfil: p.username }) : t('instagram.conexao.aliceDesligada', { perfil: p.username }));
 
   return (
     <div className="pagina ig-aba ig-ajustes">
@@ -91,16 +82,6 @@ export default function Ajustes({ perfis: perfisAtivos, aoMudar }) {
       </div>
 
       <Bloco icone={Bot} titulo={t('instagram.ajustes.alice.titulo')} texto={t('instagram.ajustes.alice.texto')}>
-        <div className="ig-lista-perfis">
-          {perfis.length === 0 && <p className="suave pequeno">{t('instagram.conexao.nenhumPerfil')}</p>}
-          {perfis.map((p) => (
-            <div key={p.id} className="ig-linha-perfil">
-              <span><IconeInstagram size={14} /> <b>@{p.username}</b> <small className="suave">{p.nome || ''}</small></span>
-              <Interruptor ligado={p.alice_ativa} disabled={ocupado === `alice-${p.id}`} aoMudar={(v) => alice(p, v)}
-                rotulo={p.alice_ativa ? t('instagram.ajustes.alice.ligada') : t('instagram.ajustes.alice.desligada')} />
-            </div>
-          ))}
-        </div>
         <p className="dp-dica-admin">{t('instagram.ajustes.alice.requisitos')}</p>
         <label className="ig-texto-grande">
           <span className="ig-campo-topo">
@@ -119,7 +100,7 @@ export default function Ajustes({ perfis: perfisAtivos, aoMudar }) {
       <Bloco icone={MessageCircle} titulo={t('instagram.ajustes.direct.titulo')} texto={t('instagram.ajustes.direct.texto')}>
         <Interruptor ligado={Boolean(form.direct_ativo)} aoMudar={campo('direct_ativo')} rotulo={t('instagram.ajustes.direct.ativo')} />
         <div className="ig-linha-campos">
-          <Numero rotulo={t('instagram.ajustes.direct.intervalo')} valor={form.intervalo_direct_seg} min={30} max={900} sufixo={t('instagram.ajustes.segundos')} onChange={campo('intervalo_direct_seg')} dica={t('instagram.ajustes.direct.intervaloDica')} />
+          <Numero rotulo={t('instagram.ajustes.direct.intervalo')} valor={form.intervalo_direct_seg} min={20} max={600} sufixo={t('instagram.ajustes.segundos')} onChange={campo('intervalo_direct_seg')} dica={t('instagram.ajustes.direct.intervaloDica')} />
         </div>
       </Bloco>
 
@@ -170,23 +151,10 @@ export default function Ajustes({ perfis: perfisAtivos, aoMudar }) {
         <div className="ig-linha-campos">
           <Numero rotulo={t('instagram.ajustes.coleta.anunciosDias')} valor={form.anuncios_dias} min={7} max={1095} sufixo={t('instagram.ajustes.dias')} onChange={campo('anuncios_dias')} dica={t('instagram.ajustes.coleta.anunciosDiasDica')} />
         </div>
-        <div className="ig-lista-perfis">
-          {perfis.map((p) => (
-            <div key={p.id} className="ig-linha-perfil">
-              <span><IconeInstagram size={14} /> <b>@{p.username}</b> <small className="suave">{p.sync_conta_em ? t('instagram.conexao.metricasSync', { quando: tempoDesde(p.sync_conta_em) }) : t('instagram.conexao.metricasNunca')}</small></span>
-              <button type="button" className="btn btn-pequeno" disabled={ocupado === `sync-${p.id}`}
-                onClick={() => acao(`sync-${p.id}`, () => api(`/instagram/perfis/${p.id}/sincronizar`, { method: 'POST' }), t('instagram.conexao.sincronizando'))}>
-                <RefreshCw size={13} /> {t('instagram.conexao.sincronizar')}
-              </button>
-            </div>
-          ))}
-        </div>
-        <button type="button" className="btn btn-pequeno ig-botao-sozinho" disabled={ocupado === 'anuncios' || !perfis.length}
-          onClick={() => acao('anuncios', () => api('/instagram/anuncios/sincronizar', { method: 'POST' }), t('instagram.ajustes.coleta.anunciosBuscando'))}>
+        <button type="button" className="btn btn-pequeno ig-botao-sozinho" disabled={buscando || !temPerfis} onClick={buscarAnuncios}>
           <Megaphone size={13} /> {t('instagram.ajustes.coleta.anunciosAgora')}
         </button>
       </Bloco>
-      <p className="suave pequeno">{t('instagram.ajustes.conexaoNaEquipe')}</p>
     </div>
   );
 }

@@ -1,23 +1,16 @@
-// Comentários das publicações: acompanhar (busca a cada N minutos as publicações recentes e recebe pelo webhook quando
-// o app tem acesso avançado), responder publicamente, ocultar e "chamar no Direct" (resposta privada: a Meta deixa
-// mandar UMA mensagem no Direct para quem comentou, em até 7 dias; a conversa continua se a pessoa responder).
+// Comentários das publicações: acompanhar (busca as publicações recentes a cada N minutos), responder publicamente e
+// ocultar pela API da Meta; "chamar no Direct" vai pela sessão do Instagram, uma vez por comentário.
 // Vem desligado de fábrica: liga na aba Instagram → Ajustes.
 import { get, all, run, agora } from '../../db.js';
 import { emitir } from '../../tempoReal.js';
 import { ErroHttp } from '../../util.js';
-import { chamar, paginar } from './graph.js';
+import { chamar, paginar, dataMeta } from './graph.js';
 import { lerConfig } from './config.js';
 import { obterPerfil, atualizarPerfil, tokenDoPerfil, registrar, registrarErro, perfilPausado } from './perfis.js';
-import { registrarMensagem } from './direct.js';
+import { enviar } from './direct.js';
+import { conversaCom } from './login/index.js';
 
-const PRAZO_DIRECT_MS = 7 * 86400000;
 const CAMPOS = 'id,text,timestamp,username,like_count,from,parent_id,hidden';
-
-const dataMeta = (v) => {
-  if (!v) return null;
-  const t = Date.parse(String(v).replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
-  return Number.isFinite(t) ? new Date(t).toISOString() : null;
-};
 
 function gravar(perfil, postId, c, paiId = null) {
   const deMim = String(c.from?.id || '') === String(perfil.ig_id) || (c.username && c.username === perfil.username);
@@ -63,22 +56,12 @@ export async function sincronizarComentarios(perfilId) {
   return novos;
 }
 
-/** Comentário que chegou pelo webhook (field "comments") */
-export function aoReceberComentario(perfil, valor) {
-  if (!lerConfig().comentarios_ativo || !valor?.id) return;
-  const c = { id: valor.id, text: valor.text, username: valor.from?.username, from: valor.from, parent_id: valor.parent_id || null, timestamp: new Date().toISOString() };
-  gravar(perfil, valor.media?.id || null, c);
-  if (valor.media?.ad_id) run('UPDATE ig_comentarios SET anuncio_id = ? WHERE id = ?', [String(valor.media.ad_id), String(valor.id)]);
-  emitir('instagram', { perfil: perfil.id, comentarios: true });
-}
-
 // ------------------------------------------------------------------ tela
 
 const FILTROS = {
   todos: '1 = 1',
   nao_lidos: 'c.lido = 0',
   sem_resposta: 'c.respondido_em IS NULL AND c.direct_em IS NULL',
-  anuncios: 'c.anuncio_id IS NOT NULL',
   ocultos: 'c.oculto = 1',
 };
 
@@ -100,15 +83,11 @@ export function listarComentarios({ perfilId = null, postId = null, filtro = 'to
     id: c.id, perfil_id: c.perfil_id, perfil_username: c.perfil_username, post_id: c.post_id, usuario: c.usuario, texto: c.texto,
     curtidas: c.curtidas, oculto: Boolean(c.oculto), lido: Boolean(c.lido), publicado_em: c.publicado_em,
     respondido_em: c.respondido_em, respondido_por: c.respondido_por_nome, direct_em: c.direct_em, direct_por: c.direct_por_nome,
-    pode_direct: !c.direct_em && Date.now() - new Date(c.publicado_em).getTime() < PRAZO_DIRECT_MS,
-    anuncio: Boolean(c.anuncio_id),
     post: c.post_id ? { legenda: c.legenda ? String(c.legenda).slice(0, 120) : null, permalink: c.permalink, produto: c.produto } : null,
     respostas: all('SELECT id, usuario, texto, de_mim, publicado_em FROM ig_comentarios WHERE pai_id = ? AND apagado_em IS NULL ORDER BY publicado_em', [c.id])
       .map((r) => ({ ...r, de_mim: Boolean(r.de_mim) })),
   }));
 }
-
-export const naoLidos = () => get('SELECT count(*) AS n FROM ig_comentarios c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.lido = 0 AND c.de_mim = 0 AND c.pai_id IS NULL').n;
 
 function obterComentario(id) {
   const c = get('SELECT * FROM ig_comentarios WHERE id = ?', [String(id)]);
@@ -135,27 +114,17 @@ export async function responder(id, texto, userId) {
   return { id: r?.id || null };
 }
 
-/** "Chamar no Direct": resposta privada (uma mensagem; a conversa continua se a pessoa responder) */
+/** "Chamar no Direct": manda a primeira mensagem para quem comentou (uma vez por comentário) */
 export async function chamarNoDirect(id, texto, userId) {
   const c = obterComentario(id);
   if (c.direct_em) throw new ErroHttp(409, 'Esta pessoa já foi chamada no Direct por este comentário');
-  if (Date.now() - new Date(c.publicado_em).getTime() > PRAZO_DIRECT_MS) throw new ErroHttp(409, 'O Instagram só deixa chamar no Direct até 7 dias depois do comentário');
   const msg = String(texto || '').trim().slice(0, 1000);
   if (!msg) throw new ErroHttp(400, 'Escreva a mensagem');
-  const perfil = obterPerfil(c.perfil_id);
-  const r = await chamar(`${perfil.page_id}/messages`, {
-    metodo: 'POST', token: tokenDoPerfil(perfil), corpo: { recipient: { comment_id: c.id }, message: { text: msg } },
-  });
+  const conversaId = await conversaCom(c.perfil_id, c.usuario);
+  await enviar(conversaId, { texto: msg }, { userId });
   run('UPDATE ig_comentarios SET direct_em = ?, direct_por = ?, lido = 1 WHERE id = ?', [agora(), userId, c.id]);
-  let conversaId = null;
-  if (r?.recipient_id) {
-    const { mensagem } = registrarMensagem(perfil, {
-      igsid: String(r.recipient_id), mid: r.message_id || null, deMim: true, timestamp: agora(), texto: msg, origem: 'crm', enviadoPor: userId, status: 2,
-    }, { aoVivo: true });
-    conversaId = mensagem.conversa_id;
-    run("UPDATE ig_conversas SET origem = COALESCE(origem, 'comentario') WHERE id = ?", [conversaId]);
-  }
-  registrar(perfil.id, 'comentario', `Chamou @${c.usuario || '?'} no Direct pelo comentário`);
+  run("UPDATE ig_conversas SET origem = COALESCE(origem, 'comentario') WHERE id = ?", [conversaId]);
+  registrar(c.perfil_id, 'comentario', `Chamou @${c.usuario} no Direct pelo comentário`);
   emitir('instagram', { comentarios: true });
   return { conversa_id: conversaId };
 }

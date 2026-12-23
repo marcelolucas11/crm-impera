@@ -1,17 +1,18 @@
-// Aba Instagram: Direct (como o WhatsApp, com a Alice), Comentários, Desempenho, Relatórios da IA e Ajustes.
+// Aba Instagram: Direct (como o WhatsApp, com a Alice), Comentários, Desempenho, Relatórios da IA, Conectar e Ajustes.
 // Cada parte aparece só para quem tem a permissão dela (o servidor confere de novo).
 import { Component, useCallback, useEffect, useState } from 'react';
-import { MessageCircle, MessagesSquare, BarChart3, FileText, Settings, Camera as IconeInstagram } from 'lucide-react';
+import { MessageCircle, MessagesSquare, BarChart3, FileText, Settings, LogIn, Camera as IconeInstagram } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
 import { useEvento } from '../../tempoReal.js';
 import { pode } from '../../permissoes.js';
-import { ProvedorAvisos } from '../disparos/comum.jsx';
+import { ProvedorAvisos, Vazio } from '../disparos/comum.jsx';
 import Direct from './Direct.jsx';
 import Comentarios from './Comentarios.jsx';
 import Desempenho from './Desempenho.jsx';
 import Relatorios from './Relatorios.jsx';
 import Ajustes from './Ajustes.jsx';
+import Conectar from './Conectar.jsx';
 import '../disparos/disparos.css';
 import '../estatisticas/estatisticas.css';
 import './instagram.css';
@@ -55,15 +56,19 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
     pode(user, 'instagram_comentarios') && estado?.comentarios_ativo && { id: 'comentarios', icone: MessagesSquare },
     pode(user, 'instagram_desempenho') && { id: 'desempenho', icone: BarChart3 },
     pode(user, 'instagram_desempenho') && { id: 'relatorios', icone: FileText },
+    admin && { id: 'conectar', icone: LogIn },
     admin && { id: 'ajustes', icone: Settings },
   ].filter(Boolean);
   const [aba, setAbaEstado] = useState(() => ler('crm.igAba', 'direct'));
+  const semPerfis = estado && !estado.perfis.length;
   const abaAtual = abas.some((a) => a.id === aba) ? aba : abas[0]?.id;
   const setAba = (a) => { setAbaEstado(a); gravar('crm.igAba', a); };
+  // Sem nenhum perfil ainda, o administrador só tem o que fazer em Conectar (e Ajustes)
+  useEffect(() => { if (semPerfis && admin && aba !== 'ajustes') setAbaEstado('conectar'); }, [semPerfis, admin, aba]);
 
   const carregar = useCallback(() => api('/instagram/estado').then(setEstado).catch((e) => setErro?.(e.message)), [setErro]);
   useEffect(() => { carregar(); }, [carregar]);
-  useEvento('instagram', (d) => { if (d?.perfis || d?.comentarios || d?.reconectou || d?.conexao) carregar(); });
+  useEvento('instagram', (d) => { if (d?.perfis || d?.comentarios || d?.reconectou) carregar(); });
 
   // "Abrir conversa" vindo de outra tela (ficha do lead, aviso da Alice, assistente pessoal)
   useEffect(() => {
@@ -75,7 +80,8 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
 
   if (!estado) return <div className="tela-cheia"><div className="carregando" /></div>;
 
-  const semPerfis = !estado.perfis.length;
+  // Desempenho, Comentários e Relatórios vêm da Meta: sem o token (e sem números já guardados) não há o que mostrar
+  const semNumeros = ['comentarios', 'desempenho', 'relatorios'].includes(abaAtual) && !estado.perfis.some((p) => p.estatisticas || p.sync_conta_em);
   return (
     <div className="ig-pagina">
       <div className="ig-subtopo">
@@ -95,13 +101,17 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
         </span>
       </div>
 
-      {semPerfis && abaAtual !== 'ajustes' ? (
+      {semPerfis && !admin ? (
         <div className="pagina">
           <div className="dp-vazio">
             <IconeInstagram size={34} strokeWidth={1.4} />
             <b>{t('instagram.semPerfis.titulo')}</b>
-            <span>{admin ? t('instagram.semPerfis.admin') : t('instagram.semPerfis.membro')}</span>
+            <span>{t('instagram.semPerfis.texto')}</span>
           </div>
+        </div>
+      ) : semNumeros ? (
+        <div className="pagina">
+          <Vazio titulo={t('instagram.semNumeros.titulo')}>{t(admin ? 'instagram.semNumeros.admin' : 'instagram.semNumeros.membro')}</Vazio>
         </div>
       ) : (
         <Protecao chave={abaAtual} t={t}>
@@ -109,7 +119,8 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
           {abaAtual === 'comentarios' && <Comentarios user={user} perfis={estado.perfis} />}
           {abaAtual === 'desempenho' && <Desempenho user={user} perfis={estado.perfis} />}
           {abaAtual === 'relatorios' && <Relatorios user={user} perfis={estado.perfis} modelos={estado.modelos} modeloPadrao={estado.relatorio_modelo} />}
-          {abaAtual === 'ajustes' && <Ajustes perfis={estado.perfis} aoMudar={carregar} />}
+          {abaAtual === 'conectar' && <Conectar aoMudar={carregar} irParaDirect={() => setAba('direct')} />}
+          {abaAtual === 'ajustes' && <Ajustes temPerfis={!semPerfis} aoMudar={carregar} />}
         </Protecao>
       )}
     </div>

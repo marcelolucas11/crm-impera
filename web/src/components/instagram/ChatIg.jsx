@@ -1,13 +1,13 @@
 // Conversa do Direct: mensagens (texto, fotos, vídeos, áudios, stories, publicações compartilhadas), faixa da Alice
-// e a caixa de resposta (só dentro da janela de 24 h do Instagram e para quem tem a permissão de responder).
+// e a caixa de resposta (para quem tem a permissão de responder).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Send, X, Pause, Play, Sparkles, Smile, Paperclip, SendHorizontal, ChevronDown, Download, ExternalLink, Megaphone, RefreshCw, Lock, FileText, Reply, Ban, Clock } from 'lucide-react';
+import { Bot, Send, X, Pause, Play, Sparkles, Smile, Paperclip, SendHorizontal, ChevronDown, Download, ExternalLink, RefreshCw, Lock, FileText, Reply } from 'lucide-react';
 import { api } from '../../api.js';
 import { rota } from '../../base.js';
 import { useT } from '../../i18n/index.jsx';
 import { useEvento, avisoTem, useAtualizacaoPeriodica } from '../../tempoReal.js';
 import { pode } from '../../permissoes.js';
-import { tempoDesde, dataHora } from '../../utils.js';
+import { tempoDesde } from '../../utils.js';
 import { TextoFormatado } from '../chat/formatacao.jsx';
 import { Tique, hora, tamanhoArquivo } from '../chat/Mensagem.jsx';
 import SeletorEmoji from '../chat/SeletorEmoji.jsx';
@@ -100,13 +100,10 @@ function MensagemIg({ m, primeira, citada, onAbrir, onBaixar, t }) {
         : m.origem === 'crm' ? m.enviado_por || t('instagram.chat.autorEquipe')
           : t('instagram.chat.autorApp');
   const reacoes = m.reacoes ? Object.entries(m.reacoes) : [];
-  const anuncio = m.referral?.ad_id ? (m.referral.ads_context_data?.ad_title || t('instagram.chat.anuncioSemTitulo')) : null;
   const rotuloStory = m.tipo === 'story_resposta' ? t('instagram.chat.storyResposta') : m.tipo === 'story_mencao' ? t('instagram.chat.storyMencao') : null;
   return (
     <div className={`linha-mensagem ${m.de_mim ? 'minha' : 'dele'} ${primeira ? 'inicio-grupo' : ''} ${reacoes.length ? 'com-reacao' : ''}`}>
-      <div className={`bolha ig-bolha ${primeira ? 'com-cauda' : ''} ${m.apagada ? 'apagada' : ''} ${m.origem === 'ia' ? 'ig-bolha-alice' : ''}`}>
-        {anuncio && <div className="ig-referral"><Megaphone size={12} /> {t('instagram.chat.veioDoAnuncio', { titulo: anuncio })}</div>}
-        {!anuncio && m.referral && <div className="ig-referral"><ExternalLink size={12} /> {t('instagram.chat.veioDeLink', { origem: String(m.referral.source || m.referral.type || 'link').toLowerCase() })}</div>}
+      <div className={`bolha ig-bolha ${primeira ? 'com-cauda' : ''} ${m.origem === 'ia' ? 'ig-bolha-alice' : ''}`}>
         {m.resposta_mid && (
           <div className={`citacao ${citada?.de_mim ? 'de-mim' : ''}`}>
             <b><Reply size={12} /> {citada ? (citada.de_mim ? t('instagram.chat.voce') : t('instagram.chat.contato')) : t('instagram.chat.respondeu')}</b>
@@ -129,16 +126,13 @@ function MensagemIg({ m, primeira, citada, onAbrir, onBaixar, t }) {
           </div>
         ))}
         {m.tipo === 'nao_suportada' && <div className="bolha-texto suave"><i>{t('instagram.chat.naoSuportada')}</i></div>}
-        {m.apagada && <div className="bolha-texto suave"><i><Ban size={12} /> {t('instagram.chat.apagada')}</i></div>}
-        {m.texto && !m.apagada && <div className={`bolha-texto ${m.anexos.length || rotuloStory ? 'legenda-midia' : ''}`}><TextoFormatado texto={m.texto} /></div>}
+        {m.texto && <div className={`bolha-texto ${m.anexos.length || rotuloStory ? 'legenda-midia' : ''}`}><TextoFormatado texto={m.texto} /></div>}
         {m.transcricao && <div className="bolha-texto ig-transcricao"><small className="suave">{t('instagram.chat.transcricao')}</small> {m.transcricao}</div>}
         <div className="bolha-info">
-          {m.editada && <span>{t('instagram.chat.editada')}</span>}
           {autor && <span className="autor">{autor}</span>}
           <span>{hora(m.timestamp)}</span>
           {m.de_mim && <Tique status={m.status} />}
         </div>
-        {m.status === 0 && m.erro && <div className="reenviar">{m.erro}</div>}
         {reacoes.length > 0 && (
           <span className="reacoes" title={reacoes.map(([q, e]) => `${q === 'eu' ? t('instagram.chat.voce') : t('instagram.chat.contato')}: ${e}`).join('\n')}>
             {reacoes.map(([, e]) => e).join('')}
@@ -185,8 +179,7 @@ function FaixaAlice({ conversa, perfil, podeResponder, t }) {
   const mudar = (novo) => agir(() => api(`/instagram/conversas/${conversa.id}/ia`, { method: 'POST', body: { status: novo } }));
   const aprovar = () => agir(() => api(`/instagram/sugestoes/${s.id}/aprovar`, { method: 'POST', body: { mensagens: textos } }));
   const descartar = () => agir(() => api(`/instagram/sugestoes/${s.id}/descartar`, { method: 'POST' }));
-  const janela = conversa.janela?.aberta;
-  const classe = { ira_atender: 'ativa', janela_fechada: 'pausada', ignorada: 'humano', concluida: 'humano' }[status] || status || 'humano';
+  const classe = { ira_atender: 'ativa', ignorada: 'humano', concluida: 'humano' }[status] || status || 'humano';
 
   return (
     <div className={`ia-faixa ia-faixa-${classe}`}>
@@ -201,7 +194,6 @@ function FaixaAlice({ conversa, perfil, podeResponder, t }) {
           {status === 'humano' && <span className="suave">{t('instagram.alice.humano')}</span>}
           {status === 'pausada' && <span className="suave">{t('instagram.alice.pausada')}</span>}
           {status === 'ignorada' && <span className="suave">{t('instagram.alice.ignorada', { motivo: estado.motivo || '' })}</span>}
-          {status === 'janela_fechada' && <span className="suave">{t('instagram.alice.janelaFechada')}</span>}
           {status === 'erro' && <span className="alerta">{t('instagram.alice.erro')}{estado.motivo ? ` · ${estado.motivo}` : ''}</span>}
           {!aliceNoPerfil && status && <span className="suave"> · {t('instagram.alice.desligadaNoPerfil')}</span>}
         </div>
@@ -210,7 +202,7 @@ function FaixaAlice({ conversa, perfil, podeResponder, t }) {
             {(status === 'ativa' || status === 'ira_atender') && (
               <button type="button" className="btn btn-pequeno" disabled={ocupado} onClick={() => mudar('pausada')}><Pause size={13} /> {t('instagram.alice.pausar')}</button>
             )}
-            {janela && aliceNoPerfil && ['pausada', 'aguardando_humano', 'humano', 'ignorada', 'erro', null].includes(status) && (
+            {aliceNoPerfil && ['pausada', 'aguardando_humano', 'humano', 'ignorada', 'erro', null].includes(status) && (
               <button type="button" className="btn btn-pequeno" disabled={ocupado} onClick={() => mudar('ativa')} title={t('instagram.alice.ligarDica')}>
                 <Play size={13} /> {status ? t('instagram.alice.devolver') : t('instagram.alice.ligarAqui')}
               </button>
@@ -235,7 +227,7 @@ function FaixaAlice({ conversa, perfil, podeResponder, t }) {
           {podeResponder && (
             <div className="ia-sugestao-acoes">
               <button type="button" className="btn btn-pequeno" disabled={ocupado} onClick={descartar}><X size={13} /> {t('instagram.alice.descartar')}</button>
-              <button type="button" className="btn btn-ouro btn-pequeno" disabled={ocupado || !janela || !textos.some((x) => x.trim())} onClick={aprovar}><Send size={13} /> {t('instagram.alice.enviar')}</button>
+              <button type="button" className="btn btn-ouro btn-pequeno" disabled={ocupado || !textos.some((x) => x.trim())} onClick={aprovar}><Send size={13} /> {t('instagram.alice.enviar')}</button>
             </div>
           )}
         </div>
@@ -245,7 +237,7 @@ function FaixaAlice({ conversa, perfil, podeResponder, t }) {
   );
 }
 
-// Caixa de resposta: emoji, anexo (foto, vídeo, áudio, PDF) e texto (Enter envia)
+// Caixa de resposta: emoji, anexo (foto, vídeo ou áudio) e texto (Enter envia)
 function CompositorIg({ conversaId, onEnviarTexto, onArquivos, devolver, t }) {
   const chave = `ig-rascunho:${conversaId}`;
   const [texto, setTexto] = useState(() => { try { return localStorage.getItem(chave) || ''; } catch { return ''; } });
@@ -296,7 +288,7 @@ function CompositorIg({ conversaId, onEnviarTexto, onArquivos, devolver, t }) {
         <button type="button" className="botao-icone" onClick={() => arquivoInput.current?.click()} aria-label={t('instagram.compositor.anexar')} title={t('instagram.compositor.anexarDica')}>
           <Paperclip size={22} />
         </button>
-        <input ref={arquivoInput} type="file" accept="image/*,video/*,audio/*,application/pdf" multiple hidden
+        <input ref={arquivoInput} type="file" accept="image/*,video/*,audio/*" multiple hidden
           onChange={(e) => { onArquivos([...(e.target.files || [])]); e.target.value = ''; }} />
         <textarea
           ref={campo}
@@ -358,7 +350,6 @@ export default function ChatIg({ conversa, perfil, user, onEnviado }) {
   const ultimo = useRef(null);
   const alturaAntes = useRef(null);
   const podeResponder = pode(user, 'instagram_responder');
-  const janela = conversa.janela;
   const url = `/instagram/conversas/${conversa.id}`;
 
   const carregar = useCallback(async () => {
@@ -466,13 +457,12 @@ export default function ChatIg({ conversa, perfil, user, onEnviado }) {
   };
 
   const porMid = useMemo(() => new Map(mensagens.filter((m) => m.mid).map((m) => [m.mid, m])), [mensagens]);
-  const podeEscrever = podeResponder && janela?.aberta;
 
   return (
     <div className="conversa conversa-cheia ig-conversa"
-      onDragOver={(e) => { if (podeEscrever && e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); setArrastando(true); } }}
+      onDragOver={(e) => { if (podeResponder && e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); setArrastando(true); } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setArrastando(false); }}
-      onDrop={(e) => { e.preventDefault(); setArrastando(false); if (podeEscrever) enviarArquivos([...(e.dataTransfer?.files || [])]); }}>
+      onDrop={(e) => { e.preventDefault(); setArrastando(false); if (podeResponder) enviarArquivos([...(e.dataTransfer?.files || [])]); }}>
       <div className="conversa-lista">
         {!carregou && <div className="conversa-vazia"><span className="girando" /></div>}
         {carregou && !mensagens.length && <div className="conversa-vazia">{t('instagram.chat.vazia')}</div>}
@@ -524,10 +514,6 @@ export default function ChatIg({ conversa, perfil, user, onEnviado }) {
 
       {!podeResponder ? (
         <p className="suave pequeno aviso-sem-numero"><Lock size={13} /> {t('instagram.compositor.semPermissao')}</p>
-      ) : !janela?.aberta ? (
-        <p className="suave pequeno aviso-sem-numero ig-janela-fechada">
-          <Clock size={13} /> {conversa.ultima_dele_em ? t('instagram.compositor.janelaFechada', { quando: dataHora(conversa.ultima_dele_em) }) : t('instagram.compositor.semMensagemDele')}
-        </p>
       ) : (
         <CompositorIg key={conversa.id} conversaId={conversa.id} onEnviarTexto={enviarTexto} onArquivos={enviarArquivos} devolver={devolver} t={t} />
       )}

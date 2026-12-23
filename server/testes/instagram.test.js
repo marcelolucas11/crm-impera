@@ -1,21 +1,19 @@
-// Instagram: permissões, webhook, Direct (janela de 24 h, envio, busca pela API), Alice SDR (entrevista e WhatsApp → lead),
-// métricas (conta, publicações), comentários, anúncios, relatórios e ferramentas da assistente pessoal.
-// A Meta e o modelo são falsos: nada sai da máquina.
+// Instagram: permissões, Direct (gravar, enviar, virar lead), Alice SDR (entrevista e WhatsApp → lead), estatísticas pela
+// Meta (token, conta, publicações), comentários, anúncios, relatórios e ferramentas da assistente pessoal.
+// A Meta, o motor do Instagram e o modelo são falsos: nada sai da máquina.
 import { prepararBanco, limparBanco, criarLeadDireto } from './ajuda.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 
 process.env.ANTHROPIC_API_KEY = 'sk-ant-teste-00000000000000000000000000';
-process.env.PUBLIC_URL = 'https://crm.exemplo.com/interno';
 await prepararBanco();
-const { run, get, all, exec } = await import('../src/db.js');
-const { salvarEstado } = await import('../src/estado.js');
+const { run, get, exec } = await import('../src/db.js');
 const graph = await import('../src/modules/instagram/graph.js');
 const igConfig = await import('../src/modules/instagram/config.js');
 const perfis = await import('../src/modules/instagram/perfis.js');
 const direct = await import('../src/modules/instagram/direct.js');
-const webhook = await import('../src/modules/instagram/webhook.js');
+const login = await import('../src/modules/instagram/login/index.js');
+const meta = await import('../src/modules/instagram/meta.js');
 const sdr = await import('../src/modules/instagram/sdr.js');
 const metricas = await import('../src/modules/instagram/metricas.js');
 const desempenho = await import('../src/modules/instagram/desempenho.js');
@@ -25,13 +23,12 @@ const relatorios = await import('../src/modules/instagram/relatorios.js');
 const permissoes = await import('../src/modules/auth/permissoes.js');
 const { salvarConfig: salvarConfigIa } = await import('../src/modules/ia/config.js');
 const { definirChamadaFalsa } = await import('../src/modules/ia/cliente.js');
-const { limparGanchos, aoAcontecer } = await import('../src/ganchos.js');
+const { limparGanchos } = await import('../src/ganchos.js');
 const moduloIg = (await import('../src/modules/instagram/index.js')).default;
 
 const SEMPRE = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, { inicio: '00:00', fim: '23:59' }]));
 const IG = '17841400000000001';
 const PAGINA = '100000000000001';
-const SEGREDO = 'a'.repeat(32);
 
 // ------------------------------------------------------------------ Meta falsa
 let respostasMeta = {};
@@ -45,10 +42,11 @@ graph.definirChamadaFalsaMeta(async ({ metodo, caminho, params, corpo }) => {
 });
 graph.definirDownloadFalso(async () => ({ buffer: Buffer.from('arquivo'), mime: 'image/jpeg' }));
 let enviadosIg = [];
-direct.definirEnvioFalso(async ({ igsid, mensagem }) => {
-  enviadosIg.push({ igsid, mensagem });
-  return { recipient_id: igsid, message_id: `mid.enviada.${enviadosIg.length}.${Date.now()}` };
+direct.definirEnvioFalso(async (perfil, conversa, mensagem) => {
+  enviadosIg.push({ igsid: conversa.igsid, mensagem });
+  return `mid.enviada.${enviadosIg.length}.${Date.now()}`;
 });
+login.definirMotorFalso(async (cmd, d) => (cmd === 'pessoa' ? { pk: '555', username: d.username, nome: 'João' } : {}));
 sdr.definirDependenciasSdr({ esperar: async () => {}, aleatorio: () => 0 });
 
 // Modelo falso (Alice e relatórios)
@@ -65,25 +63,23 @@ async function preparar({ alice = false } = {}) {
         DELETE FROM ig_posts_diario; DELETE FROM ig_posts; DELETE FROM ig_conta_diaria; DELETE FROM ig_comentarios; DELETE FROM ig_anuncios_diario;
         DELETE FROM ig_anuncios; DELETE FROM ig_anuncios_contas; DELETE FROM ig_relatorios; DELETE FROM ig_registro; DELETE FROM ig_credenciais;
         DELETE FROM ig_perfis; DELETE FROM ia_registro;`);
-  salvarEstado('instagram', { app_secret: SEGREDO, app_id: '1234567890' });
-  run('INSERT INTO ig_perfis (id, ig_id, page_id, username, seguidores, alice_ativa, historico_direct_em) VALUES (1, ?, ?, ?, ?, ?, ?)', [IG, PAGINA, 'impera', 1000, alice ? 1 : 0, new Date().toISOString()]);
-  perfis.salvarCredencial(`pagina:${PAGINA}`, { token: 'EAAPAGINA', tipo: 'pagina' });
-  perfis.salvarCredencial('usuario', { token: 'EAAUSUARIO', tipo: 'sistema' });
+  run('INSERT INTO ig_perfis (id, ig_id, page_id, username, seguidores, alice_ativa) VALUES (1, ?, ?, ?, ?, ?)', [IG, PAGINA, 'impera', 1000, alice ? 1 : 0]);
+  perfis.salvarCredencial(`pagina:${PAGINA}`, 'EAAPAGINA');
+  perfis.salvarCredencial('usuario', 'EAAUSUARIO');
+  perfis.salvarCredencial('login:1', JSON.stringify({ sessionid: '1%3Aabcdefghijk' }));
   salvarConfigIa({ ativo: true, modo: 'automatico', horario: SEMPRE, automatico_fora_horario: true, espera_agrupar_seg: 3 });
-  respostasMeta = {
-    [`GET \\d+$`]: { name: 'Fulano da Silva', username: 'fulano', follower_count: 120, is_user_follow_business: true },
-  };
+  respostasMeta = {};
   chamadas.length = 0;
   enviadosIg = [];
   metricas._zerarRecusadas();
 }
 
 const perfil = () => perfis.obterPerfil(1);
-const assinar = (corpo) => `sha256=${crypto.createHmac('sha256', SEGREDO).update(corpo).digest('hex')}`;
-const eventoMensagem = ({ de = '9001', texto = 'Oi', mid = `m${Math.random()}`, eco = false, ts = Date.now(), extra = {} } = {}) => ({
-  object: 'instagram',
-  entry: [{ id: IG, time: ts, messaging: [{ sender: { id: eco ? IG : de }, recipient: { id: eco ? de : IG }, timestamp: ts, message: { mid, text: texto, ...(eco ? { is_echo: true } : {}), ...extra } }] }],
-});
+/** Mensagem que chegou (ou que a equipe mandou pelo celular), como o motor entrega */
+function chegou({ de = '9001', texto = 'Oi', mid = `m${Math.random()}`, deMim = false, ...resto } = {}) {
+  run("INSERT INTO ig_contatos (perfil_id, igsid, username, nome) VALUES (1, ?, 'fulano', 'Fulano da Silva') ON CONFLICT DO NOTHING", [de]);
+  return direct.registrarMensagem(perfil(), { igsid: de, mid, texto, deMim, timestamp: new Date().toISOString(), ...resto }, { aoVivo: true });
+}
 const esperar = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------------ permissões
@@ -115,90 +111,46 @@ test('permissões: o middleware barra quem não tem e deixa passar quem tem', ()
   assert.equal(passou, true);
 });
 
-// ------------------------------------------------------------------ webhook e Direct
+// ------------------------------------------------------------------ Direct
 
-test('webhook: assinatura conferida com a chave secreta do app', async () => {
+test('mensagem nova: cria a conversa, conta como não lida e não duplica', async () => {
   await preparar();
-  const corpo = Buffer.from(JSON.stringify(eventoMensagem()));
-  assert.equal(webhook.assinaturaValida(corpo, assinar(corpo)), true);
-  assert.equal(webhook.assinaturaValida(corpo, 'sha256=00'), false);
-  assert.equal(webhook.assinaturaValida(corpo, assinar(Buffer.from('outro'))), false);
-});
-
-test('webhook: mensagem nova cria a conversa, conta como não lida, abre a janela de 24 h e busca o @ da pessoa', async () => {
-  await preparar();
-  await webhook.processarCorpo(eventoMensagem({ texto: 'Quero saber mais', mid: 'mid.1' }));
-  await esperar();
+  chegou({ texto: 'Quero saber mais', mid: 'mid.1' });
+  chegou({ texto: 'Quero saber mais', mid: 'mid.1' });
   const c = get('SELECT * FROM ig_conversas');
   assert.equal(c.igsid, '9001');
   assert.equal(c.nao_lidas, 1);
-  assert.ok(direct.janelaDaConversa(c).aberta);
-  const m = get('SELECT * FROM ig_mensagens');
-  assert.equal(m.texto, 'Quero saber mais');
-  assert.equal(m.de_mim, 0);
-  const k = get('SELECT * FROM ig_contatos');
-  assert.equal(k.username, 'fulano');
-  // A mesma mensagem de novo (webhook repetido ou busca pela API) não duplica
-  await webhook.processarCorpo(eventoMensagem({ texto: 'Quero saber mais', mid: 'mid.1' }));
   assert.equal(get('SELECT count(*) AS n FROM ig_mensagens').n, 1);
+  assert.equal(direct.conversaCompleta(c.id).username, 'fulano');
 });
 
-test('webhook: resposta a story, anexo e anúncio click-to-Direct', async () => {
+test('resposta a story e foto: as mídias ficam guardadas no CRM', async () => {
   await preparar();
-  await webhook.processarCorpo(eventoMensagem({
-    texto: 'Que legal!', mid: 'mid.story',
-    extra: { reply_to: { story: { url: 'https://cdn/story.jpg', id: 'st1' } }, referral: { ad_id: '555', source: 'ADS', type: 'OPEN_THREAD', ads_context_data: { ad_title: 'Rifa 2026' } } },
-  }));
-  await webhook.processarCorpo(eventoMensagem({ texto: null, mid: 'mid.foto', extra: { attachments: [{ type: 'image', payload: { url: 'https://cdn/foto.jpg' } }] } }));
+  chegou({ texto: 'Que legal!', mid: 'mid.story', story: { tipo: 'resposta', url: 'https://cdn/story.jpg' } });
+  chegou({ texto: null, mid: 'mid.foto', anexos: [{ tipo: 'imagem', url: 'https://cdn/foto.jpg' }] });
   await esperar(60);
   const story = get("SELECT * FROM ig_mensagens WHERE mid = 'mid.story'");
   assert.equal(story.tipo, 'story_resposta');
-  const conversa = get('SELECT * FROM ig_conversas');
-  assert.equal(conversa.anuncio_id, '555');
-  assert.equal(conversa.anuncio_titulo, 'Rifa 2026');
-  // Com anúncio, a Meta dá 7 dias para responder
-  assert.ok(direct.janelaDaConversa({ ...conversa, ultima_dele_em: new Date(Date.now() - 3 * 86400000).toISOString() }).aberta);
+  assert.ok(story.story_local);
   const foto = get("SELECT * FROM ig_mensagens WHERE mid = 'mid.foto'");
   assert.equal(foto.tipo, 'imagem');
-  assert.ok(JSON.parse(foto.anexos)[0].local, 'a foto foi baixada para o CRM');
+  assert.ok(JSON.parse(foto.anexos)[0].local);
 });
 
-test('envio: respeita a janela de 24 h, divide textos longos e zera o "aguardando"', async () => {
+test('envio: sem prazo para responder, divide textos longos e zera o "aguardando"', async () => {
   await preparar();
-  await webhook.processarCorpo(eventoMensagem({ texto: 'Oi', mid: 'mid.a' }));
+  chegou({ mid: 'mid.a', timestamp: new Date(Date.now() - 30 * 86400000).toISOString() });
   const c = get('SELECT * FROM ig_conversas');
   run('UPDATE ig_conversas SET aguardando_desde = ? WHERE id = ?', [new Date().toISOString(), c.id]);
-  const longo = 'palavra '.repeat(300);
-  const msgs = await direct.enviar(c.id, { texto: longo }, { userId: null, origem: 'crm' });
+  const msgs = await direct.enviar(c.id, { texto: 'palavra '.repeat(300) }, { userId: null, origem: 'crm' });
   assert.ok(msgs.length >= 2, 'texto longo vira mais de uma mensagem');
-  assert.ok(enviadosIg.every((e) => Buffer.byteLength(e.mensagem.text, 'utf8') <= 1000));
+  assert.ok(enviadosIg.every((e) => Buffer.byteLength(e.mensagem.texto, 'utf8') <= 1000));
   assert.equal(get('SELECT aguardando_desde FROM ig_conversas WHERE id = ?', [c.id]).aguardando_desde, null);
-  // Janela fechada: não envia
-  run('UPDATE ig_conversas SET ultima_dele_em = ? WHERE id = ?', [new Date(Date.now() - 25 * 3600000).toISOString(), c.id]);
-  await assert.rejects(direct.enviar(c.id, { texto: 'oi' }, { origem: 'crm' }), /24 horas/);
-});
-
-test('busca pela API de conversas: grava as mensagens e não duplica o que já veio pelo webhook', async () => {
-  await preparar();
-  await webhook.processarCorpo(eventoMensagem({ de: '7001', texto: 'pelo webhook', mid: 'mid.w1' }));
-  run('UPDATE ig_perfis SET sync_direct_em = NULL WHERE id = 1');
-  respostasMeta = {
-    [`GET ${PAGINA}/conversations`]: { data: [{ id: 'conv1', updated_time: new Date().toISOString().replace('Z', '+0000'), participants: { data: [{ id: IG, username: 'impera' }, { id: '7001', username: 'maria' }] } }] },
-    'GET conv1': { messages: { data: [
-      { id: 'mid.api2', created_time: new Date().toISOString(), from: { id: '7001', username: 'maria' }, to: { data: [{ id: IG }] }, message: 'pela api' },
-      { id: 'mid.w1', created_time: new Date(Date.now() - 60000).toISOString(), from: { id: '7001' }, to: { data: [{ id: IG }] }, message: 'pelo webhook' },
-    ] } },
-    'GET \\d+$': { username: 'maria' },
-  };
-  const r = await direct.sincronizarDirect(1);
-  assert.equal(r.mensagens, 1);
-  assert.equal(get('SELECT count(*) AS n FROM ig_mensagens').n, 2);
-  assert.equal(get('SELECT meta_id FROM ig_conversas').meta_id, 'conv1');
 });
 
 test('transformar em lead e ligar pelo telefone ao lead que já existe', async () => {
   await preparar();
-  await webhook.processarCorpo(eventoMensagem({ de: '8001', texto: 'oi', mid: 'mid.l1' }));
+  chegou({ de: '8001', texto: 'oi', mid: 'mid.l1' });
   const c = get('SELECT * FROM ig_conversas');
   const existente = await criarLeadDireto({ nome: 'Cliente WhatsApp', telefone: '5511987654321' });
   const r = direct.ligarAoLead(c.id, { telefone: '(11) 98765-4321' });
@@ -214,7 +166,7 @@ test('transformar em lead e ligar pelo telefone ao lead que já existe', async (
 test('Alice: entrevista no Direct e, com o WhatsApp, o lead entra no kanban com o que ela levantou', async () => {
   await preparar({ alice: true });
   respostaModelo = { mensagens: ['Oi! Aqui é a Alice, da Impera Services.', 'Qual é o seu nicho?'], acao: 'responder', eh_lead: true, lead: { nicho: '' }, resumo: 'pessoa nova' };
-  await webhook.processarCorpo(eventoMensagem({ de: '9100', texto: 'Oi, vi o anúncio', mid: 'mid.s1' }));
+  chegou({ de: '9100', texto: 'Oi, vi o anúncio', mid: 'mid.s1' });
   const c = get('SELECT * FROM ig_conversas');
   assert.equal(get('SELECT status FROM ig_ia WHERE conversa_id = ?', [c.id]).status, 'ativa');
   run('UPDATE ig_ia SET proxima_em = ? WHERE conversa_id = ?', [new Date(Date.now() - 1000).toISOString(), c.id]);
@@ -228,7 +180,7 @@ test('Alice: entrevista no Direct e, com o WhatsApp, o lead entra no kanban com 
     mensagens: ['Perfeito, obrigada! Um especialista vai te chamar no WhatsApp em breve.'], acao: 'responder', eh_lead: true,
     lead: { nome: 'Carlos', nicho: 'rifas', experiencia: '2 anos', whatsapp: '11912345678' }, resumo: 'Carlos, rifas há 2 anos, quer escalar',
   };
-  await webhook.processarCorpo(eventoMensagem({ de: '9100', texto: 'Trabalho com rifas há 2 anos, meu whats é (11) 91234-5678', mid: 'mid.s2' }));
+  chegou({ de: '9100', texto: 'Trabalho com rifas há 2 anos, meu whats é (11) 91234-5678', mid: 'mid.s2' });
   run('UPDATE ig_ia SET proxima_em = ? WHERE conversa_id = ?', [new Date(Date.now() - 1000).toISOString(), c.id]);
   const r2 = await sdr.processar(c.id);
   assert.equal(r2.feito, 'lead');
@@ -244,24 +196,24 @@ test('Alice: entrevista no Direct e, com o WhatsApp, o lead entra no kanban com 
 
 test('Alice: para quando a equipe responde pelo app do Instagram', async () => {
   await preparar({ alice: true });
-  await webhook.processarCorpo(eventoMensagem({ de: '9200', texto: 'Olá', mid: 'mid.h1' }));
+  chegou({ de: '9200', texto: 'Olá', mid: 'mid.h1' });
   const c = get('SELECT * FROM ig_conversas');
   assert.equal(get('SELECT status FROM ig_ia WHERE conversa_id = ?', [c.id]).status, 'ativa');
-  // Eco de uma mensagem mandada pelo celular (mid que o CRM não conhece)
-  await webhook.processarCorpo(eventoMensagem({ de: '9200', texto: 'Oi! Sou o Marcelo', mid: 'mid.h2', eco: true }));
+  // Mensagem mandada pelo celular (o CRM não conhece)
+  chegou({ de: '9200', texto: 'Oi! Sou o Marcelo', mid: 'mid.h2', deMim: true });
   assert.equal(get('SELECT status FROM ig_ia WHERE conversa_id = ?', [c.id]).status, 'humano');
   assert.equal(get("SELECT origem FROM ig_mensagens WHERE mid = 'mid.h2'").origem, 'celular');
 });
 
 test('Alice: não atende conversa antiga nem perfil com a Alice desligada', async () => {
   await preparar({ alice: false });
-  await webhook.processarCorpo(eventoMensagem({ de: '9300', texto: 'Oi', mid: 'mid.x1' }));
+  chegou({ de: '9300', texto: 'Oi', mid: 'mid.x1' });
   assert.equal(get('SELECT count(*) AS n FROM ig_ia').n, 0);
   await preparar({ alice: true });
   // Conversa que já tinha mensagem nossa: equipe já falou
   const conv = direct.garantirConversa(1, '9301');
   run("INSERT INTO ig_mensagens (conversa_id, mid, de_mim, tipo, texto, origem, timestamp) VALUES (?, 'mid.old', 1, 'texto', 'oi', 'celular', ?)", [conv.id, new Date(Date.now() - 86400000).toISOString()]);
-  await webhook.processarCorpo(eventoMensagem({ de: '9301', texto: 'voltei', mid: 'mid.x2' }));
+  chegou({ de: '9301', texto: 'voltei', mid: 'mid.x2' });
   assert.equal(get('SELECT status FROM ig_ia WHERE conversa_id = ?', [conv.id]).status, 'ignorada');
 });
 
@@ -271,7 +223,32 @@ test('Alice: acha o WhatsApp no texto mesmo se o modelo esquecer', () => {
   assert.equal(sdr.telefoneNoTexto('tenho 2 anos'), null);
 });
 
-// ------------------------------------------------------------------ métricas
+// ------------------------------------------------------------------ estatísticas (Meta)
+
+test('token da Meta: acha a Página do perfil pelo @, guarda o acesso e não mostra nada na tela', async () => {
+  await preparar();
+  run("UPDATE ig_perfis SET ig_id = 'web:1', page_id = NULL");
+  exec("DELETE FROM ig_credenciais WHERE chave <> 'login:1'");
+  assert.equal(perfis.perfilPublico(perfil()).estatisticas, false);
+  await assert.rejects(meta.guardarToken('abc'), /não parece um token/);
+  respostasMeta = {
+    'GET me$': { id: '1', name: 'CRM' },
+    'GET me/accounts': { data: [
+      { id: '77', name: 'Outra', access_token: 'EAAOUTRA', instagram_business_account: { id: '900', username: 'outra' } },
+      { id: PAGINA, name: 'Impera', access_token: 'EAAPAGINA', instagram_business_account: { id: IG, username: 'Impera' } },
+    ] },
+  };
+  const token = `EAA${'x'.repeat(40)}`;
+  assert.deepEqual(await meta.guardarToken(token), [1]);
+  assert.equal(perfil().ig_id, IG);
+  assert.equal(perfis.tokenDoPerfil(perfil()), 'EAAPAGINA');
+  assert.deepEqual(meta.situacao(), { ligado: true, conta: 'CRM' });
+  assert.doesNotMatch(JSON.stringify([perfis.perfilPublico(perfil()), perfis.ultimosRegistros()]), /EAA/);
+  assert.deepEqual(await meta.ligarEstatisticas(), [], 'renovar não conta como perfil novo');
+  meta.removerToken();
+  assert.equal(perfis.perfilPublico(perfil()).estatisticas, false);
+  assert.throws(() => perfis.tokenDoPerfil(perfil()), /Instagram → Conectar/);
+});
 
 test('métricas da conta: grava o dia e pula a métrica que a Meta recusa', async () => {
   await preparar();
@@ -340,17 +317,16 @@ test('comentários: busca, chama no Direct (uma vez) e responde em público', as
   run("INSERT INTO ig_posts (id, perfil_id, tipo, produto, publicado_em) VALUES ('p9', 1, 'IMAGE', 'FEED', ?)", [new Date().toISOString()]);
   respostasMeta = {
     'GET p9/comments': { data: [{ id: 'c1', text: 'Quanto custa?', username: 'joao', from: { id: '555', username: 'joao' }, timestamp: new Date().toISOString().replace('Z', '+0000'), replies: { data: [] } }] },
-    [`POST ${PAGINA}/messages`]: { recipient_id: '9555', message_id: 'mid.priv' },
     'POST c1/replies': { id: 'c1r' },
   };
   const novos = await comentarios.sincronizarComentarios(1);
   assert.equal(novos, 1);
   const lista = comentarios.listarComentarios({ filtro: 'sem_resposta' });
   assert.equal(lista.length, 1);
-  assert.equal(lista[0].pode_direct, true);
   const r = await comentarios.chamarNoDirect('c1', 'Oi João! Te chamei aqui no Direct.', null);
   assert.ok(r.conversa_id);
   assert.equal(get('SELECT origem FROM ig_conversas WHERE id = ?', [r.conversa_id]).origem, 'comentario');
+  assert.deepEqual(enviadosIg, [{ igsid: 'p555', mensagem: { texto: 'Oi João! Te chamei aqui no Direct.' } }]);
   await assert.rejects(comentarios.chamarNoDirect('c1', 'de novo', null), /já foi chamada/);
   await comentarios.responder('c1', 'Te chamei no Direct!', null);
   assert.ok(get("SELECT respondido_em FROM ig_comentarios WHERE id = 'c1'").respondido_em);
@@ -358,7 +334,7 @@ test('comentários: busca, chama no Direct (uma vez) e responde em público', as
 
 // ------------------------------------------------------------------ anúncios
 
-test('anúncios: liga os anúncios aos perfis e junta com o que viraram no CRM', async () => {
+test('anúncios: liga os anúncios aos perfis com gasto e custo por conversa', async () => {
   await preparar();
   run("INSERT INTO ig_posts (id, perfil_id, tipo, produto, publicado_em) VALUES ('p7', 1, 'VIDEO', 'REELS', ?)", [new Date().toISOString()]);
   respostasMeta = {
@@ -371,12 +347,9 @@ test('anúncios: liga os anúncios aos perfis e junta com o que viraram no CRM',
   };
   const r = await anuncios.sincronizarAnuncios();
   assert.equal(r.anuncios, 1);
-  const conv = direct.garantirConversa(1, '4444');
-  run("UPDATE ig_conversas SET anuncio_id = 'ad1', primeira_em = ? WHERE id = ?", [new Date().toISOString(), conv.id]);
   const lista = desempenho.listarAnuncios({ perfilId: 1, dias: 7 });
   assert.equal(lista[0].gasto, 150.5);
   assert.equal(lista[0].conversas_meta, 25);
-  assert.equal(lista[0].conversas_crm, 1);
   assert.equal(lista[0].custo_por_conversa, 6.02);
   const post = desempenho.postParaTela(get("SELECT * FROM ig_posts WHERE id = 'p7'"));
   assert.equal(post.pago.gasto, 150.5);
@@ -413,7 +386,7 @@ test('assistente pessoal: ferramentas do Instagram respeitam permissões e a res
   assert.ok(nomesAdmin.includes('instagram_conversas'));
   assert.ok(nomesAdmin.includes('propor_mensagem_instagram'));
 
-  await webhook.processarCorpo(eventoMensagem({ de: '6001', texto: 'Oi, tudo bem?', mid: 'mid.ag1' }));
+  chegou({ de: '6001', texto: 'Oi, tudo bem?', mid: 'mid.ag1' });
   const c = get('SELECT * FROM ig_conversas');
   const ctx = { userId: 51, papel: 'admin', fuso: 'America/Sao_Paulo', fonte: () => {}, progresso: () => {}, acoes: [] };
   const lida = await executarFerramenta('instagram_ler_conversa', { conversa: `ig:${c.id}` }, ctx);
@@ -436,19 +409,3 @@ test('dividir texto: nunca passa de 1.000 bytes e não perde conteúdo', () => {
   assert.ok(partes.every((p) => Buffer.byteLength(p, 'utf8') <= 1000));
   assert.equal(partes.join(' ').replace(/\s+/g, ' ').trim(), texto.replace(/\s+/g, ' ').trim());
 });
-
-test('webhook real (assinatura) só aceita notificações assinadas e responde 200 na hora', async () => {
-  await preparar();
-  const corpo = JSON.stringify(eventoMensagem({ de: '5001', texto: 'pelo endpoint', mid: 'mid.e1' }));
-  let status = null;
-  const res = { status(s) { status = s; return this; }, send() { return this; } };
-  webhook.receber({ rawBody: Buffer.from(corpo), body: JSON.parse(corpo), get: () => 'sha256=errada' }, res);
-  assert.equal(status, 401);
-  webhook.receber({ rawBody: Buffer.from(corpo), body: JSON.parse(corpo), get: () => assinar(Buffer.from(corpo)) }, res);
-  assert.equal(status, 200);
-  await esperar(50);
-  assert.ok(get("SELECT 1 AS ok FROM ig_mensagens WHERE mid = 'mid.e1'"));
-});
-
-void aoAcontecer;
-void all;

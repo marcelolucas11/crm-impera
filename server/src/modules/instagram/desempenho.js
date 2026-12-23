@@ -117,7 +117,6 @@ function leadsFormularioDoInstagram(perfilId, { desde, ate }) {
 function numerosDoDirect(perfilId, { desde, ate }) {
   const f = filtroPerfil(perfilId, 'c');
   const conversas = get(`SELECT count(*) AS n FROM ig_conversas c WHERE c.primeira_em >= ? AND c.primeira_em < ?${f.sql}`, [desde, ate, ...f.v]).n;
-  const deAnuncio = get(`SELECT count(*) AS n FROM ig_conversas c WHERE c.primeira_em >= ? AND c.primeira_em < ? AND c.anuncio_id IS NOT NULL${f.sql}`, [desde, ate, ...f.v]).n;
   const recebidas = get(`SELECT count(*) AS n FROM ig_mensagens m JOIN ig_conversas c ON c.id = m.conversa_id WHERE m.de_mim = 0 AND m.timestamp >= ? AND m.timestamp < ?${f.sql}`, [desde, ate, ...f.v]).n;
   const leads = all(
     `SELECT DISTINCT l.id, s.kind, l.created_at,
@@ -127,7 +126,7 @@ function numerosDoDirect(perfilId, { desde, ate }) {
     [desde, ate, ...f.v]
   );
   return {
-    conversas_novas: conversas, conversas_de_anuncio: deAnuncio, mensagens_recebidas: recebidas,
+    conversas_novas: conversas, mensagens_recebidas: recebidas,
     leads: leads.length, reunioes: leads.filter((l) => l.reuniao).length, fechados: leads.filter((l) => l.kind === 'won').length,
     perdidos: leads.filter((l) => l.kind === 'lost').length,
   };
@@ -407,7 +406,7 @@ export function detalhePost(id) {
 
 // ------------------------------------------------------------------ anúncios
 
-/** Anúncios ligados aos perfis com os números do período e o que eles geraram no CRM (Direct → lead → fechado) */
+/** Anúncios ligados aos perfis com os números do período */
 export function listarAnuncios({ perfilId = null, inicio = null, fim = null, dias = 30 } = {}) {
   const p = periodoEmDias({ inicio, fim, dias });
   const f = filtroPerfil(perfilId, 'a');
@@ -418,25 +417,15 @@ export function listarAnuncios({ perfilId = null, inicio = null, fim = null, dia
       WHERE d.dia >= ? AND d.dia <= ?${f.sql} GROUP BY a.id ORDER BY gasto DESC`,
     [p.de, p.ate, ...f.v]
   );
-  const { desde, ate } = limitesIso(p);
   return linhas.map((a) => {
-    const crm = get(
-      `SELECT count(*) AS conversas, count(c.lead_id) AS leads,
-              sum(CASE WHEN s.kind = 'won' THEN 1 ELSE 0 END) AS fechados,
-              sum(CASE WHEN EXISTS (SELECT 1 FROM calendly_events e WHERE e.lead_id = c.lead_id AND e.status = 'active') THEN 1 ELSE 0 END) AS reunioes
-         FROM ig_conversas c LEFT JOIN leads l ON l.id = c.lead_id LEFT JOIN stages s ON s.id = l.stage_id
-        WHERE c.anuncio_id = ? AND c.primeira_em >= ? AND c.primeira_em < ?`,
-      [a.id, desde, ate]
-    );
     const gasto = Math.round((a.gasto || 0) * 100) / 100;
     return {
       id: a.id, nome: a.nome, status: a.status, campanha: a.campanha_nome, objetivo: a.objetivo, conjunto: a.conjunto_nome,
       perfil_id: a.perfil_id, post_id: a.post_id, permalink: a.permalink,
       gasto, impressoes: a.impressoes || 0, alcance: a.alcance || 0, cliques: a.cliques || 0, cliques_link: a.cliques_link || 0,
       conversas_meta: a.conversas_meta || 0, leads_meta: a.leads_meta || 0,
-      conversas_crm: crm?.conversas || 0, leads_crm: crm?.leads || 0, reunioes_crm: crm?.reunioes || 0, fechados_crm: crm?.fechados || 0,
       custo_por_conversa: a.conversas_meta ? Math.round((gasto / a.conversas_meta) * 100) / 100 : null,
-      custo_por_lead_crm: crm?.leads ? Math.round((gasto / crm.leads) * 100) / 100 : null,
+      custo_por_lead: a.leads_meta ? Math.round((gasto / a.leads_meta) * 100) / 100 : null,
     };
   });
 }

@@ -367,18 +367,18 @@ export const CATALOGO = [
 
   // ------------------------------------------------------------------ Instagram
   {
-    codigo: 'IG_ACESSO_EXPIROU', nome: 'Acesso do Instagram expirou', grupo: 'instagram', nivel: 'erro', tecnico: true,
+    codigo: 'IG_ACESSO_EXPIROU', nome: 'Token das estatísticas do Instagram expirou', grupo: 'instagram', nivel: 'erro', tecnico: true,
     padroes: [/error validating access token/i, /OAuthException/i, /\bcode"?:?\s*190\b/i, /session has expired/i, /access token/i],
     origens: ['instagram'],
-    significa: 'O token da Meta que liga o perfil ao CRM venceu ou foi revogado (troca de senha, permissão retirada).',
-    fazer: 'Reconecte o perfil em Equipe e integrações → Instagram.',
+    significa: 'O token da Meta usado nas estatísticas venceu ou foi revogado (permissão retirada). O Direct não depende dele.',
+    fazer: 'Cole um token novo em Instagram → Conectar → Estatísticas.',
   },
   {
     codigo: 'IG_VERIFICACAO', nome: 'Instagram pediu verificação', grupo: 'instagram', nivel: 'erro', tecnico: true,
     padroes: [/challenge_?required/i, /checkpoint/i, /login_?required/i, /pediu verificação/i],
     origens: ['instagram'],
-    significa: 'O Instagram desconfiou do acesso do Direct pelo login e pediu confirmação ("Fui eu").',
-    fazer: 'Abra o Instagram no celular, confirme o acesso e reconecte o Direct do perfil no CRM.',
+    significa: 'O Instagram encerrou a sessão do Direct ou pediu confirmação ("Fui eu").',
+    fazer: 'Abra o Instagram no celular, confirme o acesso e entre de novo em Instagram → Conectar.',
   },
   {
     codigo: 'IG_BLOQUEIO_TEMPORARIO', nome: 'Instagram bloqueou por excesso', grupo: 'instagram', nivel: 'erro', tecnico: true,
