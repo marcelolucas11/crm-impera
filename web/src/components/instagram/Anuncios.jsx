@@ -1,5 +1,4 @@
-// Anúncios das contas da Impera ligados aos perfis: o que a Meta conta (gasto, impressões, conversas) ao lado do que
-// aconteceu no CRM com quem chegou por eles (conversa no Direct → lead → reunião → fechado).
+// Anúncios das contas da Impera ligados aos perfis: gasto, entrega, conversas e leads que a Meta conta em cada um.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Search, ExternalLink, Trophy } from 'lucide-react';
 import { api } from '../../api.js';
@@ -8,8 +7,8 @@ import { useEvento } from '../../tempoReal.js';
 import { useAviso, Vazio } from '../disparos/comum.jsx';
 import { numero, reais, paramsDoPeriodo } from './comum.jsx';
 
-const COLUNAS = ['gasto', 'impressoes', 'alcance', 'cliques_link', 'conversas_meta', 'conversas_crm', 'leads_crm', 'reunioes_crm', 'fechados_crm', 'custo_por_conversa', 'custo_por_lead_crm'];
-const DINHEIRO = new Set(['gasto', 'custo_por_conversa', 'custo_por_lead_crm']);
+const COLUNAS = ['gasto', 'impressoes', 'alcance', 'cliques_link', 'conversas_meta', 'leads_meta', 'custo_por_conversa', 'custo_por_lead'];
+const DINHEIRO = new Set(['gasto', 'custo_por_conversa', 'custo_por_lead']);
 const STATUS = new Set(['ACTIVE', 'PAUSED', 'ARCHIVED', 'DELETED', 'IN_PROCESS', 'WITH_ISSUES', 'CAMPAIGN_PAUSED', 'ADSET_PAUSED', 'DISAPPROVED', 'PENDING_REVIEW']);
 
 export default function Anuncios({ periodo, perfil }) {
@@ -43,13 +42,13 @@ export default function Anuncios({ periodo, perfil }) {
     const r = Object.fromEntries(COLUNAS.map((c) => [c, 0]));
     for (const a of filtrados) for (const c of COLUNAS) if (!c.startsWith('custo')) r[c] += Number(a[c]) || 0;
     r.custo_por_conversa = r.conversas_meta ? r.gasto / r.conversas_meta : null;
-    r.custo_por_lead_crm = r.leads_crm ? r.gasto / r.leads_crm : null;
+    r.custo_por_lead = r.leads_meta ? r.gasto / r.leads_meta : null;
     return r;
   }, [filtrados]);
 
   const melhor = useMemo(() => {
-    const comLead = filtrados.filter((a) => a.custo_por_lead_crm !== null);
-    return comLead.length > 1 ? comLead.reduce((m, a) => (a.custo_por_lead_crm < m.custo_por_lead_crm ? a : m)).id : null;
+    const comConversa = filtrados.filter((a) => a.custo_por_conversa !== null);
+    return comConversa.length > 1 ? comConversa.reduce((m, a) => (a.custo_por_conversa < m.custo_por_conversa ? a : m)).id : null;
   }, [filtrados]);
 
   const valor = (c, v) => (DINHEIRO.has(c) ? reais(v) : numero(v));

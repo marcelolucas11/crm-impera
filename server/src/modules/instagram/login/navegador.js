@@ -7,19 +7,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { emitir } from '../../../tempoReal.js';
 import { ErroHttp } from '../../../util.js';
-import { obterPerfil, registrar } from '../perfis.js';
-import * as privado from './index.js';
+import { registrar } from '../perfis.js';
+import { PASTA as PASTA_LOGIN, rodar, garantirInstalado, conectar } from './index.js';
 
 const VERSOES = { 'puppeteer-core': '26.3.0', '@sparticuz/chromium': '158.0.1' };
 const PRAZO_MS = Number(process.env.IG_NAVEGADOR_PRAZO_MS) || 10 * 60000;
 const ESPERA_TELA_MS = Number(process.env.IG_NAVEGADOR_ESPERA_MS) || 9000; // sem sessão até aqui: mostra a página para a pessoa
 const TELA = { width: 420, height: 760 };
 const SITE = () => (process.env.IG_WEB_SITE || 'https://www.instagram.com').replace(/\/$/, ''); // os testes apontam para um site falso
-const PASTA = () => path.join(privado.PASTA(), 'navegador');
+const PASTA = () => path.join(PASTA_LOGIN(), 'navegador');
 const MARCA = () => path.join(PASTA(), 'instalado.json');
 const TECLAS = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
 
@@ -45,16 +45,17 @@ async function instalar() {
   fs.writeFileSync(path.join(pasta, 'package.json'), '{"private":true}');
   const sistema = chromeDoSistema();
   if (!sistema && (process.platform !== 'linux' || process.arch !== 'x64')) throw new Error('Instale o Google Chrome neste computador para entrar por aqui');
-  const npm = [path.join(path.dirname(process.execPath), 'npm')].find((c) => fs.existsSync(c)) || 'npm';
+  const npmDoNode = path.join(path.dirname(process.execPath), 'npm');
+  const npm = fs.existsSync(npmDoNode) ? npmDoNode : 'npm';
   const pacotes = Object.entries(VERSOES).filter(([n]) => !sistema || n === 'puppeteer-core').map(([n, v]) => `${n}@${v}`);
-  await privado.rodar(npm, ['install', '--prefix', pasta, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', ...pacotes],
+  await rodar(npm, ['install', '--prefix', pasta, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error', ...pacotes],
     { env: { PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}` } });
   if (!sistema) {
     // O pacote descompacta em TMPDIR: usa uma pasta nossa (nunca /tmp, que outros usuários da VPS podem escrever)
     const roteiro = path.join(pasta, 'extrair.mjs');
     fs.writeFileSync(roteiro, `import { inflate } from '@sparticuz/chromium';
 for (const f of ['chromium.br', 'fonts.tar.br', 'al2023.tar.br']) await inflate(new URL('./node_modules/@sparticuz/chromium/bin/' + f, import.meta.url).pathname);\n`);
-    await privado.rodar(process.execPath, [roteiro], { env: { TMPDIR: path.join(pasta, 'chrome') } });
+    await rodar(process.execPath, [roteiro], { env: { TMPDIR: path.join(pasta, 'chrome') } });
     // O pacote espera as fontes em /tmp; aponta para a nossa pasta (sem nenhuma fonte, o navegador cai ao desenhar a página)
     fs.writeFileSync(path.join(pasta, 'chrome', 'fonts', 'fonts.conf'), `<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
@@ -65,18 +66,14 @@ for (const f of ['chromium.br', 'fonts.tar.br', 'al2023.tar.br']) await inflate(
   fs.writeFileSync(MARCA(), JSON.stringify({ versoes: VERSOES }));
 }
 
-async function abrirNavegador(proxy) {
-  const { default: puppeteer } = await import(pathToFileURL(path.join(PASTA(), 'node_modules', 'puppeteer-core', 'lib', 'puppeteer', 'puppeteer-core.js')).href)
-    .catch(async () => {
-      const { createRequire } = await import('node:module');
-      return import(pathToFileURL(createRequire(path.join(PASTA(), 'package.json')).resolve('puppeteer-core')).href);
-    });
+async function abrirNavegador() {
+  const { default: puppeteer } = await import(pathToFileURL(createRequire(path.join(PASTA(), 'package.json')).resolve('puppeteer-core')).href);
   const sistema = chromeDoSistema();
   const chrome = path.join(PASTA(), 'chrome');
   const dados = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-ig-'));
   const opcoes = {
     executablePath: sistema || path.join(chrome, 'chromium'), headless: sistema ? true : 'shell', userDataDir: dados, defaultViewport: TELA,
-    args: ['--no-sandbox', '--lang=pt-BR', '--disable-dev-shm-usage', '--no-first-run', '--disable-gpu', ...(proxy ? [`--proxy-server=${proxy.protocol}//${proxy.host}`] : [])],
+    args: ['--no-sandbox', '--lang=pt-BR', '--disable-dev-shm-usage', '--no-first-run', '--disable-gpu'],
   };
   const env = { ...process.env, LANG: 'pt_BR.UTF-8', ...(sistema ? {} : { FONTCONFIG_PATH: path.join(chrome, 'fonts') }) };
   let navegador;
@@ -97,7 +94,7 @@ async function abrirNavegador(proxy) {
 
 // ------------------------------------------------------------------ uma tentativa de login
 
-let atual = null; // { id, userId, perfilId, fase, erro, navegador, pagina, dados, relogio }
+let atual = null; // { userId, fase, perfilId, erro, navegador, pagina, dados, relogio }
 const FINAIS = ['pronto', 'erro', 'cancelado'];
 
 function mudar(s, fase, erro = null) {
@@ -109,7 +106,7 @@ function mudar(s, fase, erro = null) {
 export function estado(userId) {
   if (!atual) return { fase: 'parado' };
   if (atual.userId !== userId) return { fase: FINAIS.includes(atual.fase) ? 'parado' : 'ocupado' };
-  return { id: atual.id, fase: atual.fase, erro: atual.erro, perfil_id: atual.perfilId };
+  return { fase: atual.fase, erro: atual.erro, perfil_id: atual.perfilId };
 }
 
 async function fechar(s) {
@@ -132,20 +129,18 @@ const permitido = (url) => {
 };
 
 /** Começa. A senha é usada uma vez e esquecida; o andamento sai em estado() */
-export function entrar(userId, perfilId, { usuario, senha } = {}) {
-  const perfil = obterPerfil(perfilId);
-  if (!perfil.ativo) throw new ErroHttp(409, 'Conecte o perfil pela Meta primeiro (as estatísticas continuam por lá)');
-  const conta = String(usuario || perfil.username || '').trim().replace(/^@/, '');
+export function entrar(userId, { usuario, senha } = {}) {
+  const conta = String(usuario || '').trim().replace(/^@/, '');
   const segredo = String(senha || '');
   if (!conta || !segredo) throw new ErroHttp(400, 'Digite o @ e a senha do Instagram');
   if (conta.length > 200 || segredo.length > 300) throw new ErroHttp(400, 'Usuário ou senha longos demais');
   if (atual && !FINAIS.includes(atual.fase)) throw new ErroHttp(409, atual.userId === userId ? 'Já tem um login em andamento' : 'Outra pessoa está conectando um Instagram agora. Tente em alguns minutos.');
-  const s = { id: crypto.randomUUID(), userId, perfilId: perfil.id, fase: 'preparando', erro: null };
+  const s = { userId, perfilId: null, fase: 'preparando', erro: null };
   atual = s;
-  conduzir(s, perfil, conta, segredo).catch(async (err) => {
+  conduzir(s, conta, segredo).catch(async (err) => {
     if (viva(s)) {
       const texto = err instanceof ErroHttp ? err.message : String(err.message || err).slice(0, 300);
-      registrar(perfil.id, 'erro', `Login do Instagram pela aba Conectar: ${texto}`);
+      registrar(null, 'erro', `Entrar no @${conta}: ${texto}`);
       mudar(s, 'erro', texto);
     }
     await fechar(s);
@@ -153,14 +148,12 @@ export function entrar(userId, perfilId, { usuario, senha } = {}) {
   return estado(userId);
 }
 
-async function conduzir(s, perfil, conta, segredo) {
-  await privado.garantirInstalado();
+async function conduzir(s, conta, segredo) {
+  await garantirInstalado();
   await instalar();
   if (!viva(s)) return;
   mudar(s, 'abrindo');
-  const proxyTexto = privado.proxyDoPerfil(perfil.id);
-  const proxy = proxyTexto ? new URL(proxyTexto) : null;
-  Object.assign(s, await abrirNavegador(proxy));
+  Object.assign(s, await abrirNavegador());
   if (!viva(s)) { await fechar(s); return; }
   s.relogio = setTimeout(() => {
     if (!viva(s)) return;
@@ -172,7 +165,6 @@ async function conduzir(s, perfil, conta, segredo) {
   const ua = (await s.navegador.userAgent()).replace('HeadlessChrome', 'Chrome').replace(/(Chrome\/\d+)[\d.]*/, '$1.0.0.0');
   await pagina.setUserAgent({ userAgent: ua });
   await pagina.setExtraHTTPHeaders({ 'accept-language': 'pt-BR,pt;q=0.9,en;q=0.8' });
-  if (proxy?.username) await pagina.authenticate({ username: decodeURIComponent(proxy.username), password: decodeURIComponent(proxy.password) });
   // Só abre Instagram e Facebook; janelas novas são fechadas
   await pagina.setRequestInterception(true);
   pagina.on('request', (r) => {
@@ -185,7 +177,6 @@ async function conduzir(s, perfil, conta, segredo) {
   if (!viva(s)) return;
   mudar(s, 'entrando');
   const preencheu = await preencher(pagina, conta, segredo);
-  segredo = null; // eslint-disable-line no-param-reassign
   const enviadoEm = Date.now();
   if (!preencheu) mudar(s, 'tela');
 
@@ -194,7 +185,7 @@ async function conduzir(s, perfil, conta, segredo) {
     const cookies = await cookiesDaSessao(s);
     if (cookies) {
       mudar(s, 'conectando');
-      await privado.conectar(perfil.id, { sessionid: cookies, ua });
+      s.perfilId = await conectar({ cookies, ua });
       await fechar(s);
       mudar(s, 'pronto');
       return;

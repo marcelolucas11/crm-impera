@@ -1,16 +1,15 @@
-// Módulo Instagram: perfis da Impera conectados pela API oficial da Meta.
-//  - Direct dentro do CRM (como o WhatsApp), com a Alice (SDR) e a assistente pessoal de cada usuário
-//  - Comentários (desligado de fábrica), desempenho do perfil e das publicações, anúncios ligados e relatórios da IA
-// Rotas em /api/instagram (com login e permissões), webhook em /webhooks/instagram e arquivos públicos temporários
-// (para a Meta buscar o que o CRM manda pelo Direct) em /publico/instagram. Tirar este módulo da lista não quebra nada.
+// Módulo Instagram.
+//  - Direct dentro do CRM (como o WhatsApp), pela sessão do Instagram aberta na aba Conectar (login/), com a Alice (SDR) e
+//    a assistente pessoal de cada usuário
+//  - Estatísticas opcionais pela API da Meta (meta.js): desempenho, publicações, comentários, anúncios e relatórios da IA
+// Rotas em /api/instagram (com login e permissões). Tirar este módulo da lista não quebra nada.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { get, all, run, agora } from '../../db.js';
-import { ambienteAtual, ambienteParaGravar, perfilNoContexto, recarregarAmbientes } from '../../ambiente.js';
-import { config } from '../../config.js';
+import { get, agora } from '../../db.js';
+import { ambienteAtual, perfilNoContexto } from '../../ambiente.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { aoAcontecer } from '../../ganchos.js';
 import { emitir } from '../../tempoReal.js';
@@ -20,14 +19,15 @@ import { ErroHttp, idValido, criarRota } from '../../util.js';
 import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
 import { ErroIA } from '../ia/cliente.js';
 import { MODELOS } from '../ia/config.js';
-import { lerConfig, configPublica, salvarApp, salvarAjustes, removerSegredo, fuso } from './config.js';
+import { lerConfig, configPublica, salvarAjustes } from './config.js';
 import { ErroMeta } from './graph.js';
 import {
-  perfisAtivos, perfilPublico, obterPerfil, atualizarPerfil, ultimosRegistros, perfilPausado, configDoPerfil, registrar, motorDoPerfil,
+  perfisAtivos, perfilPublico, obterPerfil, atualizarPerfil, ultimosRegistros, perfilPausado, configDoPerfil, registrar,
+  tokenDaPagina, tokenUsuario, arquivoFotoPerfil,
 } from './perfis.js';
-import * as privado from './privado/index.js';
-import * as navegador from './privado/navegador.js';
-import * as conexao from './conexao.js';
+import * as login from './login/index.js';
+import * as navegador from './login/navegador.js';
+import * as meta from './meta.js';
 import * as direct from './direct.js';
 import * as sdr from './sdr.js';
 import * as metricas from './metricas.js';
@@ -35,8 +35,6 @@ import * as comentarios from './comentarios.js';
 import * as anuncios from './anuncios.js';
 import * as desempenho from './desempenho.js';
 import * as relatorios from './relatorios.js';
-import { verificar, receber, aoReceberMudanca } from './webhook.js';
-import { servirPublico, limparVencidos } from './publico.js';
 import { registrarFerramentasInstagram, contadores } from './agente.js';
 
 const MAX_ARQUIVO = 25 * 1024 * 1024;
@@ -83,14 +81,19 @@ async function tarefa(chave, fn) {
 
 const passou = (iso, ms) => !iso || Date.now() - new Date(iso).getTime() >= ms;
 
-/** Primeira sincronização de um perfil recém-conectado: histórico do Direct, publicações e conta */
-function primeiraSincronizacao(perfilId) {
-  tarefa(`${perfilId}:historico`, () => direct.sincronizarDirect(perfilId, { historico: true }));
-  tarefa(`${perfilId}:coleta`, async () => {
-    await metricas.coletarTudo(perfilId, { tudo: true });
-    await metricas.completarHistoricoDaConta(perfilId).catch(() => {});
-  }).then(() => tarefa('anuncios', () => anuncios.sincronizarAnuncios()));
+/** Perfis que acabaram de ganhar estatísticas: primeira coleta de cada um e os anúncios */
+async function primeiraColeta(perfis) {
+  for (const p of perfis) {
+    await tarefa(`${p}:coleta`, async () => {
+      await metricas.coletarTudo(p, { tudo: true });
+      await metricas.completarHistoricoDaConta(p);
+    });
+  }
+  if (perfis.length) await tarefa('anuncios', () => anuncios.sincronizarAnuncios());
 }
+
+/** Procura as Páginas dos perfis conectados no token da Meta e faz a primeira coleta das que apareceram */
+const ligarEstatisticas = async () => primeiraColeta(await meta.ligarEstatisticas());
 
 /** Instante de hoje (no fuso do CRM) em que a coleta diária deve rodar */
 function horaDaColetaHoje(cfg) {
@@ -102,18 +105,7 @@ function horaDaColetaHoje(cfg) {
 export async function ciclo() {
   const cfg = lerConfig();
   for (const p of perfisAtivos()) {
-    if (perfilPausado(p)) continue;
-    if (!get('SELECT 1 AS ok FROM ig_credenciais WHERE chave = ?', [`pagina:${p.page_id}`])) continue;
-    // Direct: busca pela API (rede de segurança). Com webhook chegando, só a cada 10 minutos.
-    // (perfil com o Direct pelo login: quem busca é o relógio do privado/, a cada ~45 s)
-    if (cfg.direct_ativo && motorDoPerfil(p) !== 'login') {
-      if (!p.historico_direct_em) tarefa(`${p.id}:historico`, () => direct.sincronizarDirect(p.id, { historico: true }));
-      else {
-        const webhookVivo = p.webhook_em && Date.now() - new Date(p.webhook_em).getTime() < 15 * 60000;
-        const intervalo = (webhookVivo ? 600 : cfg.intervalo_direct_seg) * 1000;
-        if (passou(p.sync_direct_em, intervalo)) tarefa(`${p.id}:direct`, () => direct.sincronizarDirect(p.id));
-      }
-    }
+    if (perfilPausado(p) || !tokenDaPagina(p)) continue;
     // Stories: a cada hora (somem em 24 h)
     if (p.sync_conta_em && passou(p.sync_stories_em, 60 * 60000)) tarefa(`${p.id}:stories`, () => metricas.coletarStories(p.id));
     // Comentários: a cada N minutos, se ligado
@@ -133,33 +125,21 @@ export async function ciclo() {
   }
   // Anúncios: uma vez por dia, depois da coleta
   const estado = lerEstado('instagram');
-  if (cfg.anuncios_ativo && Date.now() >= horaDaColetaHoje(cfg) && passou(estado.anuncios_em, 20 * 3600000) && perfisAtivos().length) {
+  const comToken = Boolean(tokenUsuario()) && perfisAtivos().length > 0;
+  if (cfg.anuncios_ativo && comToken && Date.now() >= horaDaColetaHoje(cfg) && passou(estado.anuncios_em, 20 * 3600000)) {
     tarefa('anuncios', async () => {
       salvarEstado('instagram', { anuncios_em: agora() });
       await anuncios.sincronizarAnuncios();
     });
   }
-  // Acessos (token perto de vencer, Página sem acesso): uma vez por dia
-  if (passou(estado.acessos_em, 24 * 3600000) && perfisAtivos().length) {
+  // Acesso às Páginas: renovado uma vez por dia
+  if (comToken && passou(estado.acessos_em, 24 * 3600000)) {
     tarefa('acessos', async () => {
       salvarEstado('instagram', { acessos_em: agora() });
-      await conexao.conferirAcessos();
+      await ligarEstatisticas();
     });
   }
   relatorios.verificarSemanal();
-  if (passou(estado.limpeza_em, 60 * 60000)) {
-    salvarEstado('instagram', { limpeza_em: agora() });
-    try { limparVencidos(); } catch { /* tenta na próxima */ }
-  }
-}
-
-/** Direct pelo login: instalação do motor e situação de cada perfil (para a tela de conexão) */
-function loginParaTela() {
-  return {
-    instalacao: privado.estadoInstalacao(),
-    perfis: Object.fromEntries(all('SELECT id FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)').map((p) => [p.id, privado.estadoParaTela(p.id)])),
-    intervalo_padrao: privado.INTERVALO_PADRAO_SEG,
-  };
 }
 
 // ------------------------------------------------------------------ rotas
@@ -174,15 +154,9 @@ export default {
       const { aoReceberLeadInstagram } = await import('../ia/motor.js');
       aoReceberLeadInstagram({ leadId });
     });
-    aoReceberMudanca('comentario', (perfil, valor) => comentarios.aoReceberComentario(perfil, valor));
-    aoReceberMudanca('storyInsights', (perfil, valor) => metricas.aoReceberMetricasDeStory(perfil, valor));
-    aoReceberMudanca('mencao', (perfil, valor) => registrar(perfil.id, 'mencao', `Mencionaram @${perfil.username} (${valor?.media_id ? `mídia ${valor.media_id}` : 'comentário'})`));
+    // Perfil conectado: se já existe o token da Meta, as estatísticas dele ligam sozinhas
+    aoAcontecer('instagram:conectado', () => tarefa('acessos', ligarEstatisticas));
     registrarFerramentasInstagram();
-
-    // Webhook e arquivos públicos (sem login: a Meta acessa)
-    app.get('/webhooks/instagram', verificar);
-    app.post('/webhooks/instagram', receber);
-    app.get('/publico/instagram/:arquivo', servirPublico);
 
     const r = Router();
     r.use(exigirLogin);
@@ -219,60 +193,35 @@ export default {
       return next();
     });
 
-    // Login do Facebook volta para cá (o navegador traz a sessão)
-    r.get('/oauth/retorno', exigirAdmin, rota(async (req, res) => {
-      const base = config.basePath || '';
-      try {
-        if (req.query.error) throw new ErroHttp(400, String(req.query.error_description || req.query.error_reason || 'Login cancelado').slice(0, 200));
-        await conexao.concluirLogin(req, { code: req.query.code, state: req.query.state });
-        res.redirect(`${base}/?ig=ok#equipe`);
-      } catch (err) {
-        res.redirect(`${base}/?ig=erro&msg=${encodeURIComponent(err.message.slice(0, 300))}#equipe`);
-      }
+    // ---------------------------------------------------------------- aba Conectar (administrador)
+    r.get('/conexao', exigirAdmin, rota((req, res) => res.json({
+      perfis: perfisAtivos().map((p) => ({ ...perfilPublico(p), login: login.situacao(p.id) })),
+      estatisticas: meta.situacao(), entrada: navegador.estado(req.user.id), registro: ultimosRegistros(40),
+    })));
+    // Entrar com @ e senha num navegador temporário da VPS (login/navegador.js)
+    r.post('/entrada', exigirAdmin, rota((req, res) => res.status(202).json(navegador.entrar(req.user.id, req.body))));
+    r.delete('/entrada', exigirAdmin, rota(async (req, res) => res.json(await navegador.cancelar(req.user.id))));
+    r.get('/entrada/tela', exigirAdmin, rota(async (req, res) => {
+      const jpg = await navegador.quadro(req.user.id);
+      res.set('Cache-Control', 'no-store').type('image/jpeg').send(jpg);
     }));
-
-    // ---------------------------------------------------------------- conexão (administrador)
-    r.get('/config', exigirAdmin, rota((req, res) => {
-      res.json({
-        config: configPublica(),
-        conexao: conexao.estadoConexao(),
-        urls: { webhook: conexao.urlWebhook(req), retorno: conexao.urlRetorno(req), publica: conexao.urlPublica(req) },
-        publica_https: /^https:\/\//.test(config.publicUrl || ''),
-        perfis: all('SELECT * FROM ig_perfis ORDER BY ativo DESC, id').map(perfilPublico),
-        registro: ultimosRegistros(40).filter((x) => x.tipo !== 'webhook_bruto'),
-        escopos: conexao.ESCOPOS,
-        login: loginParaTela(),
-      });
+    r.post('/entrada/acao', exigirAdmin, rota(async (req, res) => { await navegador.acao(req.user.id, req.body); res.json({ ok: true }); }));
+    // Plano B: a sessão copiada do navegador da pessoa
+    r.post('/entrada/cookies', exigirAdmin, rota(async (req, res) => res.json({ perfil_id: await login.conectar({ cookies: req.body?.cookies }) })));
+    r.put('/token', exigirAdmin, rota(async (req, res) => {
+      const ligados = await meta.guardarToken(req.body?.token);
+      primeiraColeta(ligados);
+      res.json({ ligados: ligados.length });
     }));
-    r.put('/app', exigirAdmin, rota((req, res) => res.json({ config: salvarApp(req.body || {}) })));
-    r.delete('/app/segredo', exigirAdmin, rota((req, res) => { removerSegredo(); res.json({ config: configPublica() }); }));
-    r.get('/oauth/inicio', exigirAdmin, rota((req, res) => res.json({ url: conexao.urlLogin(req) })));
-    r.post('/token', exigirAdmin, rota(async (req, res) => res.json({ conexao: await conexao.guardarTokenUsuario(req.body?.token) })));
-    r.delete('/token', exigirAdmin, rota((req, res) => { conexao.removerTokenUsuario(); res.json({ conexao: conexao.estadoConexao() }); }));
-    r.get('/contas', exigirAdmin, rota(async (req, res) => res.json({ contas: await conexao.contasDisponiveis() })));
-    r.post('/perfis', exigirAdmin, rota(async (req, res) => {
-      const existia = get('SELECT id, ativo FROM ig_perfis WHERE ig_id = ?', [String(req.body?.ig_id || '')]);
-      const perfil = await conexao.conectarPerfil(String(req.body?.ig_id || ''));
-      // Perfil novo fica no ambiente ativo do ADM (dono); depois pode ser liberado para outros ambientes.
-      // Reconectar um perfil que já existia não muda o dono.
-      if (!existia) {
-        run('UPDATE ig_perfis SET ambiente_id = ? WHERE id = ?', [ambienteParaGravar(), perfil.id]);
-        recarregarAmbientes();
-      }
-      primeiraSincronizacao(perfil.id);
-      res.status(201).json({ perfil });
-    }));
-    r.delete('/perfis/:id', exigirAdmin, rota(async (req, res) => { await conexao.desconectarPerfil(id(req)); res.json({ ok: true }); }));
+    r.delete('/token', exigirAdmin, rota((req, res) => { meta.removerToken(); res.json({ ok: true }); }));
+    r.delete('/perfis/:id', exigirAdmin, rota(async (req, res) => { await login.desconectar(id(req)); res.json({ ok: true }); }));
     r.patch('/perfis/:id', exigirAdmin, rota((req, res) => {
       const p = obterPerfil(id(req));
       const b = req.body || {};
       const campos = {};
       if (b.alice_ativa !== undefined) campos.alice_ativa = b.alice_ativa ? 1 : 0;
       if (b.config !== undefined) {
-        const atual = configDoPerfil(p);
-        const novo = { ...atual };
-        if (b.config.utm_contem !== undefined) novo.utm_contem = String(b.config.utm_contem || '').slice(0, 200);
-        campos.config = JSON.stringify(novo);
+        campos.config = JSON.stringify({ ...configDoPerfil(p), utm_contem: String(b.config.utm_contem || '').slice(0, 200) });
       }
       atualizarPerfil(p.id, campos);
       if (b.alice_ativa !== undefined) registrar(p.id, 'alice', b.alice_ativa ? 'Alice ligada no Direct' : 'Alice desligada no Direct');
@@ -280,33 +229,14 @@ export default {
       res.json({ perfil: perfilPublico(obterPerfil(p.id)) });
     }));
     r.post('/perfis/:id/sincronizar', exigirAdmin, rota((req, res) => {
-      const pid = obterPerfil(id(req)).id;
-      atualizarPerfil(pid, { pausado_ate: null });
-      tarefa(`${pid}:direct`, () => direct.sincronizarDirect(pid));
-      tarefa(`${pid}:coleta`, () => metricas.coletarTudo(pid, { tudo: true }));
+      const p = obterPerfil(id(req));
+      atualizarPerfil(p.id, { pausado_ate: null });
+      login.buscarAgora(p.id);
+      if (tokenDaPagina(p)) tarefa(`${p.id}:coleta`, () => metricas.coletarTudo(p.id, { tudo: true }));
+      else tarefa('acessos', ligarEstatisticas);
       res.status(202).json({ ok: true });
     }));
-    // ---------------------------------------------------------------- Direct pelo login (plugin privado/, não oficial)
-    r.get('/login', exigirAdmin, rota((req, res) => res.json(loginParaTela())));
-    r.post('/login/instalar', exigirAdmin, rota((req, res) => { privado.instalar(); res.status(202).json(loginParaTela()); }));
-    // Aba Conectar: login com @ e senha num navegador temporário da VPS (privado/navegador.js)
-    r.get('/entrada', exigirAdmin, rota((req, res) => res.json(navegador.estado(req.user.id))));
-    r.post('/perfis/:id/entrada', exigirAdmin, rota((req, res) => res.status(202).json(navegador.entrar(req.user.id, id(req), { usuario: req.body?.usuario, senha: req.body?.senha }))));
-    r.get('/entrada/tela', exigirAdmin, rota(async (req, res) => {
-      const jpg = await navegador.quadro(req.user.id);
-      res.set('Cache-Control', 'no-store').type('image/jpeg').send(jpg);
-    }));
-    r.post('/entrada/acao', exigirAdmin, rota(async (req, res) => { await navegador.acao(req.user.id, req.body || {}); res.json({ ok: true }); }));
-    r.delete('/entrada', exigirAdmin, rota(async (req, res) => res.json(await navegador.cancelar(req.user.id))));
-    r.post('/perfis/:id/login', exigirAdmin, rota(async (req, res) => {
-      const b = req.body || {};
-      const estado = await privado.conectar(id(req), { sessionid: b.sessionid || null, proxy: b.proxy === undefined ? undefined : String(b.proxy || '') });
-      res.json({ login: estado });
-    }));
-    r.patch('/perfis/:id/login', exigirAdmin, rota((req, res) => res.json({ login: privado.definirIntervalo(id(req), req.body?.intervalo_seg) })));
-    r.delete('/perfis/:id/login', exigirAdmin, rota(async (req, res) => res.json({ login: await privado.desligar(id(req), { apagarCookie: req.query.manter !== '1' }) })));
-    r.post('/perfis/:id/login/buscar', exigirAdmin, rota((req, res) => { privado.buscarAgora(obterPerfil(id(req)).id); res.status(202).json({ ok: true }); }));
-    r.post('/perfis/:id/inscrever', exigirAdmin, rota(async (req, res) => res.json({ ok: await conexao.inscreverPagina(id(req)) })));
+    r.get('/config', exigirAdmin, rota((req, res) => res.json({ config: configPublica() })));
     r.put('/ajustes', exigirAdmin, rota((req, res) => res.json({ config: salvarAjustes(req.body || {}) })));
     r.post('/anuncios/sincronizar', exigirAdmin, rota((req, res) => {
       tarefa('anuncios', () => anuncios.sincronizarAnuncios());
@@ -317,16 +247,13 @@ export default {
     r.get('/estado', algumInstagram, rota((req, res) => {
       const cfg = lerConfig();
       res.json({
-        perfis: all('SELECT * FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id) ORDER BY id').map(perfilPublico),
-        comentarios_ativo: cfg.comentarios_ativo, direct_ativo: cfg.direct_ativo, fuso: fuso(),
+        perfis: perfisAtivos().map(perfilPublico), comentarios_ativo: cfg.comentarios_ativo,
         relatorio_modelo: cfg.relatorio_modelo, modelos: MODELOS,
-        conectado: Boolean(get("SELECT 1 AS ok FROM ig_credenciais WHERE chave = 'usuario'")) || Boolean(get('SELECT 1 AS ok FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id)')),
-        publica_https: /^https:\/\//.test(config.publicUrl || ''),
         ...contadores(),
       });
     }));
     r.get('/resumo', algumInstagram, rota((req, res) => res.json(contadores())));
-    r.get('/perfis/:id/foto', algumInstagram, rota((req, res) => enviarArquivoLocal(res, conexao.arquivoFotoPerfil(id(req)))));
+    r.get('/perfis/:id/foto', algumInstagram, rota((req, res) => enviarArquivoLocal(res, arquivoFotoPerfil(id(req)))));
 
     // ---------------------------------------------------------------- Direct
     r.get('/conversas', verDirect, rota((req, res) => {
@@ -338,7 +265,7 @@ export default {
     }));
     r.get('/conversas/:id/contato', verDirect, rota((req, res) => res.json(direct.dadosDoContato(id(req)))));
     r.get('/conversas/:id/foto', verDirect, rota((req, res) => enviarArquivoLocal(res, direct.arquivoFotoContato(id(req)))));
-    r.patch('/conversas/:id', verDirect, rota((req, res) => res.json({ conversa: direct.definirEstado(id(req), req.body || {}, req.user.id) })));
+    r.patch('/conversas/:id', verDirect, rota((req, res) => res.json({ conversa: direct.definirEstado(id(req), req.body || {}) })));
     r.post('/conversas/:id/mensagens', verDirect, responder, rota(async (req, res) => {
       const texto = String(req.body?.texto || '').trim();
       if (!texto) throw new ErroHttp(400, 'Escreva a mensagem');
@@ -361,14 +288,14 @@ export default {
     r.get('/conversas/:id/ia', verDirect, rota((req, res) => res.json(sdr.estadoParaTela(id(req)))));
     r.post('/conversas/:id/ia', verDirect, responder, rota((req, res) => {
       const status = req.body?.status === 'ativa' ? 'ativa' : 'pausada';
-      res.json(sdr.definirEstadoManual(id(req), status, { userId: req.user.id }));
+      res.json(sdr.definirEstadoManual(id(req), status));
     }));
     r.post('/sugestoes/:id/aprovar', verDirect, responder, rota(async (req, res) => res.json(await sdr.aprovarSugestao(id(req), { mensagens: req.body?.mensagens, userId: req.user.id }))));
     r.post('/sugestoes/:id/descartar', verDirect, responder, rota((req, res) => res.json({ ok: sdr.descartarSugestao(id(req), req.user.id) })));
     r.get('/midia/:msg/:indice', verDirect, rota((req, res) => {
       const indice = req.params.indice === 'story' ? 'story' : Number(req.params.indice) || 0;
       const arq = direct.arquivoDaMidia(id(req, 'msg'), indice);
-      if (!arq) return res.status(404).json({ erro: 'A mídia ainda não foi baixada (ou expirou na Meta)' });
+      if (!arq) return res.status(404).json({ erro: 'A mídia ainda não foi baixada (ou expirou no Instagram)' });
       return enviarArquivoLocal(res, arq.caminho, arq.mime, { download: req.query.download === '1' });
     }));
     r.post('/midia/:msg/baixar', verDirect, rota(async (req, res) => {
@@ -423,7 +350,7 @@ export default {
   },
 
   start() {
-    privado.iniciarRelogio();
+    login.iniciarRelogio();
     relatorios.soltarPresos();
     sdr.iniciarRelogioSdr();
     relogio = setInterval(() => { ciclo().catch((err) => console.error('[instagram] ciclo:', err.message)); }, 30000);
@@ -433,7 +360,7 @@ export default {
   },
 
   stop() {
-    privado.pararRelogio();
+    login.pararRelogio();
     navegador.parar().catch(() => {});
     sdr.pararRelogioSdr();
     if (relogio) clearInterval(relogio);

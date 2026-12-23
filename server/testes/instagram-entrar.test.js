@@ -14,15 +14,14 @@ const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'ig-entrar-'));
 const falso = await siteFalso();
 Object.assign(process.env, { IG_LOGIN_DIR: pasta, IG_WEB_SITE: falso.url, IG_NAVEGADOR_BAIXADO: '1', IG_NAVEGADOR_ESPERA_MS: '2500' });
 await prepararBanco();
-const { run, get, all } = await import('../src/db.js');
-const privado = await import('../src/modules/instagram/privado/index.js');
-const nav = await import('../src/modules/instagram/privado/navegador.js');
+const { get, all } = await import('../src/db.js');
+const login = await import('../src/modules/instagram/login/index.js');
+const nav = await import('../src/modules/instagram/login/navegador.js');
 if (VENV) {
   fs.symlinkSync(VENV, path.join(pasta, 'venv'));
-  fs.writeFileSync(path.join(pasta, 'instalado.json'), JSON.stringify({ biblioteca: 'curl_cffi', versao: privado.VERSAO_BIBLIOTECA }));
+  fs.writeFileSync(path.join(pasta, 'instalado.json'), JSON.stringify({ biblioteca: 'curl_cffi', versao: login.VERSAO_BIBLIOTECA }));
 }
-run("INSERT INTO ig_perfis (id, ig_id, page_id, username, historico_direct_em) VALUES (1, '178', '100', 'impera', ?)", [new Date().toISOString()]);
-after(async () => { await nav.parar(); privado.pararMotor(); falso.fechar(); fs.rmSync(pasta, { recursive: true, force: true }); });
+after(async () => { await nav.parar(); login.pararMotor(); falso.fechar(); fs.rmSync(pasta, { recursive: true, force: true }); });
 
 async function ate(fases, ms = 240000) {
   const fim = Date.now() + ms;
@@ -36,13 +35,13 @@ async function ate(fases, ms = 240000) {
 const temporarias = () => fs.readdirSync(os.tmpdir()).filter((x) => x.startsWith('crm-ig-')).length;
 
 test('pede @ e senha', () => {
-  assert.throws(() => nav.entrar(1, 1, { usuario: '', senha: '' }), /senha/);
+  assert.throws(() => nav.entrar(1, { usuario: '', senha: '' }), /senha/);
   assert.equal(nav.estado(1).fase, 'parado');
 });
 
 test('senha errada: mostra a página do Instagram, sem tentar de novo; outra pessoa não vê nem mexe', { skip: pular }, async () => {
   const antes = temporarias();
-  nav.entrar(1, 1, { usuario: '@impera', senha: 'errada' });
+  nav.entrar(1, { usuario: '@impera', senha: 'errada' });
   await ate(['tela']);
   assert.equal(falso.visto.usuario, 'impera');
   await new Promise((r) => { setTimeout(r, 1500); });
@@ -51,22 +50,23 @@ test('senha errada: mostra a página do Instagram, sem tentar de novo; outra pes
   assert.equal(jpg.subarray(0, 2).toString('hex'), 'ffd8');
   assert.equal(nav.estado(2).fase, 'ocupado');
   await assert.rejects(nav.quadro(2), /não está aberta/);
-  assert.throws(() => nav.entrar(2, 1, { usuario: 'x', senha: 'y' }), /Outra pessoa/);
+  assert.throws(() => nav.entrar(2, { usuario: 'x', senha: 'y' }), /Outra pessoa/);
   assert.equal((await nav.cancelar(1)).fase, 'cancelado');
   assert.equal(temporarias(), antes);
 });
 
 test('senha certa com código: a pessoa digita na página e o Direct liga sozinho, sem guardar a senha', { skip: pular }, async () => {
-  nav.entrar(1, 1, { usuario: 'impera', senha: 'senha-certa' });
+  nav.entrar(1, { usuario: 'impera', senha: 'senha-certa' });
   await ate(['tela']);
-  assert.equal(privado.estadoParaTela(1).ligado, false); // sem o código, nada liga
+  assert.equal(get('SELECT count(*) AS n FROM ig_perfis').n, 0); // sem o código, nada liga
   await nav.acao(1, { tipo: 'clique', x: 100 / 420, y: 105 / 760 });
   await nav.acao(1, { tipo: 'texto', texto: '654321' });
   await nav.acao(1, { tipo: 'tecla', tecla: 'Enter' });
   await assert.rejects(nav.acao(1, { tipo: 'tecla', tecla: 'F12' }));
   const e = await ate(['pronto', 'erro']);
   assert.equal(e.fase, 'pronto', e.erro);
-  assert.equal(privado.estadoParaTela(1).ligado, true);
+  assert.equal(get('SELECT username FROM ig_perfis WHERE id = ?', [e.perfil_id]).username, 'impera'); // o perfil nasceu do login
+  assert.equal(login.situacao(e.perfil_id).conectado, true);
   assert.match(falso.visto.cookieDoMotor, /mid=MID/);
   // O motor se apresenta como o mesmo navegador que abriu a sessão
   assert.doesNotMatch([...falso.visto.uas].join(), /Headless/);

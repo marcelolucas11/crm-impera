@@ -56,6 +56,7 @@ const site = http.createServer((req, res) => {
         users: [{ pk: 8081, username: 'pela.reserva', full_name: 'R' }], items: [{ item_id: '3', message_id: 'mid.r', user_id: 8081, item_type: 'text', text: 'Oi', timestamp: Date.now() * 1000 }] }] } })
         : json({ message: 'não existe', status: 'fail' }, 404);
     }
+    if (url.pathname === '/api/v1/users/web_profile_info/') return json({ data: { user: url.searchParams.get('username') === 'comentou' ? { id: '7070', username: 'comentou', full_name: 'Comentou' } : null }, status: 'ok' });
     if (url.pathname.startsWith('/messenger_')) { vistos.push({ upload: url.pathname, headers: req.headers, tamanho: corpo.length }); return json({ media_id: 4242 }); }
     const f = new URLSearchParams(corpo.toString());
     const nome = f.get('fb_api_req_friendly_name');
@@ -75,24 +76,15 @@ process.env.IG_WEB_SITE = `http://127.0.0.1:${site.address().port}`;
 process.env.IG_WEB_RUPLOAD = process.env.IG_WEB_SITE;
 
 await prepararBanco();
-const { run, get, all } = await import('../src/db.js');
+const { get, all } = await import('../src/db.js');
 const { salvarEstado } = await import('../src/estado.js');
 const direct = await import('../src/modules/instagram/direct.js');
-const privado = await import('../src/modules/instagram/privado/index.js');
+const login = await import('../src/modules/instagram/login/index.js');
 if (VENV) {
   fs.symlinkSync(VENV, path.join(pasta, 'venv'));
-  fs.writeFileSync(path.join(pasta, 'instalado.json'), JSON.stringify({ biblioteca: 'curl_cffi', versao: privado.VERSAO_BIBLIOTECA }));
+  fs.writeFileSync(path.join(pasta, 'instalado.json'), JSON.stringify({ biblioteca: 'curl_cffi', versao: login.VERSAO_BIBLIOTECA }));
 }
-run('INSERT INTO ig_perfis (id, ig_id, page_id, username, historico_direct_em) VALUES (1, ?, ?, ?, ?)', ['178', '100', 'impera', new Date().toISOString()]);
-after(() => { privado.pararMotor(); site.close(); site.closeAllConnections?.(); fs.rmSync(pasta, { recursive: true, force: true }); });
-
-test('motor antigo (instagrapi) instalado não conta: a tela pede para instalar o novo', () => {
-  const arq = path.join(pasta, 'instalado.json');
-  const antes = fs.existsSync(arq) ? fs.readFileSync(arq) : null;
-  fs.writeFileSync(arq, JSON.stringify({ versao: '3.2.8' }));
-  assert.equal(privado.instalado(), false);
-  if (antes) fs.writeFileSync(arq, antes); else fs.rmSync(arq);
-});
+after(() => { login.pararMotor(); site.close(); site.closeAllConnections?.(); fs.rmSync(pasta, { recursive: true, force: true }); });
 
 test('conecta com a linha de cookies, importa e grava texto, foto, áudio, story e a nossa resposta', { skip: pular }, async () => {
   caixa = [conversa('11', '9001', 'lead.um', [
@@ -103,13 +95,13 @@ test('conecta com a linha de cookies, importa e grava texto, foto, áudio, story
     msg('mid.0', '9001', '1', { __typename: 'SlideMessageXMAContent', xma: { target_url: 'https://www.instagram.com/stories/impera/1/' }, xma_text_body: 'Top!' }, 5),
     msg('mid.s', '9001', '1', { __typename: 'SlideMessageAdminText' }, 6),
   ])];
-  const estado = await privado.conectar(1, { sessionid: `mid=MEUMID; csrftoken=MEUCSRF; sessionid=${COOKIE}; ds_user_id=${MEU_PK}` });
-  assert.equal(estado.username, 'impera');
-  assert.doesNotMatch(JSON.stringify(estado), /AbCdEf|MEUCSRF/);
+  assert.equal(await login.conectar({ cookies: `mid=MEUMID; csrftoken=MEUCSRF; sessionid=${COOKIE}; ds_user_id=${MEU_PK}` }), 1);
+  assert.equal(get('SELECT username FROM ig_perfis').username, 'impera');
+  assert.doesNotMatch(JSON.stringify(login.situacao(1)), /AbCdEf|MEUCSRF/);
   const p = vistos.find((x) => x.pagina);
   assert.match(p.headers.cookie, /mid=MEUMID/);
   assert.match(p.headers['user-agent'], /Chrome\//);
-  for (let i = 0; i < 100 && !privado.estadoParaTela(1).historico_em; i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 100 && !login.situacao(1).historico_em; i++) await new Promise((r) => setTimeout(r, 50));
   const ms = all('SELECT mid, tipo, texto, de_mim FROM ig_mensagens ORDER BY timestamp').map((m) => ({ ...m }));
   assert.deepEqual(ms.map((m) => [m.mid, m.tipo, m.de_mim]), [['mid.0', 'story_resposta', 0], ['mid.1', 'audio', 0], ['mid.2', 'imagem', 0], ['mid.3', 'texto', 1], ['mid.4', 'texto', 0]]);
   const g = vistos.find((x) => x.nome === 'PolarisDirectInboxQuery');
@@ -129,7 +121,7 @@ test('responde texto e foto; a busca seguinte não duplica', { skip: pular }, as
   caixa[0].node.as_ig_direct_thread.slide_messages.edges.unshift({ node: msg(enviada.mid, MEU_PK, '999', texto('Olá 👋 "tudo" certo?'), 0) });
   caixa[0].node.as_ig_direct_thread.last_activity_timestamp_ms = agoraMs(0);
   const antes = get('SELECT count(*) AS n FROM ig_mensagens').n;
-  await privado.sincronizar(1);
+  await login.sincronizar(1);
   assert.equal(get('SELECT count(*) AS n FROM ig_mensagens').n, antes);
   const foto = path.join(pasta, 'foto teste.png');
   fs.writeFileSync(foto, Buffer.alloc(1234, 1));
@@ -144,7 +136,7 @@ test('responde texto e foto; a busca seguinte não duplica', { skip: pular }, as
 test('solicitações: entram marcadas e responder aceita antes; se falharem, a caixa principal continua', { skip: pular }, async () => {
   pendentes = [conversa('55', '8080', 'desconhecido', [msg('mid.p', '8080', '2', texto('Vi seu anúncio'))])];
   salvarEstado('instagram_login_1', { pendentes_em: null });
-  await privado.sincronizar(1);
+  await login.sincronizar(1);
   const c = get("SELECT * FROM ig_conversas WHERE thread_id = '55'");
   assert.equal(c.pendente, 1);
   await direct.enviar(c.id, { texto: 'Oi!' });
@@ -153,26 +145,35 @@ test('solicitações: entram marcadas e responder aceita antes; se falharem, a c
 
   pendentesOk = 'reserva';
   salvarEstado('instagram_login_1', { pendentes_em: null });
-  await privado.sincronizar(1);
+  await login.sincronizar(1);
   assert.equal(get("SELECT pendente FROM ig_conversas WHERE thread_id = '77'").pendente, 1);
 
   pendentesOk = 'nenhum';
   salvarEstado('instagram_login_1', { pendentes_em: null });
-  const r = await privado.sincronizar(1);
+  const r = await login.sincronizar(1);
   assert.equal(r.erro, undefined);
-  const e = privado.estadoParaTela(1);
+  const e = login.situacao(1);
   assert.equal(e.solicitacoes_falhando, true);
   assert.equal(e.parado, false);
 });
 
+test('primeira mensagem para quem nunca escreveu (comentário → Direct)', { skip: pular }, async () => {
+  await assert.rejects(login.conversaCom(1, 'nao.existe'), /Não encontrado/);
+  const id = await login.conversaCom(1, 'comentou');
+  await direct.enviar(id, { texto: 'Oi! Vi seu comentário' });
+  const e = vistos.filter((x) => x.nome === 'IGDirectTextSendMutation').at(-1);
+  assert.equal(e.v.ig_thread_igid, null);
+  assert.deepEqual(e.v.recipient_igids, ['7070']);
+});
+
 test('limite pausa; sessão vencida e verificação param com a explicação certa', { skip: pular }, async () => {
   modo = 'limite';
-  assert.equal((await privado.sincronizar(1)).erro, 'limite');
-  assert.ok(privado.estadoParaTela(1).pausado_ate);
+  assert.equal((await login.sincronizar(1)).erro, 'limite');
+  assert.ok(login.situacao(1).pausado_ate);
   for (const [m, tipo] of [['login', 'login'], ['deslogado', 'login'], ['desafio', 'desafio']]) {
     modo = m;
-    privado.pararMotor();
-    assert.equal((await privado.sincronizar(1)).erro, tipo, m);
-    assert.equal(privado.estadoParaTela(1).parado, true);
+    login.pararMotor();
+    assert.equal((await login.sincronizar(1)).erro, tipo, m);
+    assert.equal(login.situacao(1).parado, true);
   }
 });

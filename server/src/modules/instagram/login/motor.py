@@ -1,4 +1,4 @@
-# Motor do Direct pelo login do Instagram (não oficial).
+# Motor do Direct: conversa com o Instagram usando a sessão do perfil (não oficial).
 #
 # Fala com o Instagram como o NAVEGADOR (instagram.com), com os cookies de uma sessão já aberta no Chrome:
 # abre /direct/inbox/, lê os códigos da página e usa as mesmas consultas (GraphQL) que o site usa.
@@ -7,7 +7,7 @@
 #   https://github.com/mautrix/meta — se o Instagram mudar o site, os números novos aparecem em pkg/messagix/graphql/docs.go
 #
 # Processo separado, ligado pelo CRM (index.js). Conversa por linhas JSON:
-#   entrada (stdin):  {"id": 1, "cmd": "inbox", "perfil": 3, ...}
+#   entrada (stdin):  {"id": 1, "cmd": "inbox", "sessionid": "...", ...}
 #   saída  (stdout):  {"id": 1, "ok": true, ...}  ou  {"id": 1, "erro": "texto", "tipo": "login|desafio|limite|..."}
 # Um pedido por vez, na ordem em que chegam (assim um envio nunca se cruza com uma busca do mesmo perfil).
 import json
@@ -33,7 +33,7 @@ except Exception as erro:  # biblioteca não instalada ou quebrada
 
 SITE = os.environ.get("IG_WEB_SITE", "https://www.instagram.com").rstrip("/")  # os testes apontam para um site falso
 RUPLOAD = os.environ.get("IG_WEB_RUPLOAD", "https://rupload.instagram.com").rstrip("/")
-PASTA_SESSOES = Path(os.environ.get("IG_PRIVADO_SESSOES", "."))
+PASTA_SESSOES = Path(os.environ.get("IG_SESSOES", "."))
 APP_ID = "936619743392459"  # o próprio site do Instagram
 VALIDADE_PAGINA_S = 6 * 3600  # depois disso abre a página de novo para renovar os códigos
 MIN_RECARGA_S = 10 * 60  # nunca recarrega a página mais que isso por erro
@@ -47,7 +47,7 @@ DOCS = {
     "useIGDirectAcceptMessageRequestMutation": "36571001125823973",
 }
 
-clientes = {}  # perfil -> Cliente
+clientes = {}  # número da conta (pk) -> Cliente
 
 
 def responder(dados):
@@ -56,7 +56,7 @@ def responder(dados):
 
 
 class ErroIG(Exception):
-    """tipo: login | desafio | suspensa | bloqueio | limite | proxy | rede | formato | recusada | dados | outro"""
+    """tipo: login | desafio | suspensa | bloqueio | limite | rede | formato | recusada | dados | nao_existe | outro"""
 
     def __init__(self, mensagem, tipo="outro"):
         super().__init__(mensagem)
@@ -115,12 +115,15 @@ def numero_unico():
     return str((int(time.time() * 1000) << 22) | random.getrandbits(22))
 
 
+def pk_da_sessao(sessionid):
+    """O cookie sessionid começa com o número da conta: 123%3Aabc…"""
+    return unquote(sessionid).split(":")[0]
+
+
 class Cliente:
-    def __init__(self, perfil, sessionid, cookies=None, proxy=None, ua=None):
-        self.perfil = int(perfil)
+    def __init__(self, sessionid, cookies=None, ua=None):
         self.sessionid = sessionid
-        self.proxy = proxy
-        self.pk = unquote(sessionid).split(":")[0]
+        self.pk = pk_da_sessao(sessionid)
         self.cookies = {k: v for k, v in (cookies or {}).items() if v}
         self.cookies.update({"sessionid": sessionid, "ds_user_id": self.pk})
         self.claim = "0"
@@ -135,14 +138,13 @@ class Cliente:
         self.meu_fbid = None
         self.username = None
         self.pedidos = 0
-        self.http = http.Session(impersonate="chrome", timeout=60, allow_redirects=False,
-                                 proxies={"http": proxy, "https": proxy} if proxy else None)
+        self.http = http.Session(impersonate="chrome", timeout=60, allow_redirects=False)
         self.carregar()
 
     # ---- cookies guardados (o Instagram renova alguns a cada resposta)
     @property
     def arquivo(self):
-        return PASTA_SESSOES / f"perfil-{self.perfil}-web.json"
+        return PASTA_SESSOES / f"{self.pk}.json"
 
     def carregar(self):
         try:
@@ -169,8 +171,7 @@ class Cliente:
         try:
             r = self.http.request(metodo, url, headers=h, data=dados, timeout=prazo)
         except RequestException as e:
-            texto = str(e)
-            raise ErroIG(texto, "proxy" if self.proxy and "proxy" in texto.lower() else "rede")
+            raise ErroIG(str(e), "rede")
         apagou_sessao = False
         for c in r.cookies.jar:
             if c.name == "sessionid" and (not c.value or c.value == '""'):
@@ -320,13 +321,10 @@ class Cliente:
 
 
 def cliente(p):
-    perfil, sessionid = p["perfil"], str(p.get("sessionid") or "").strip()
-    cl = clientes.get(perfil)
-    if cl and (not sessionid or (cl.sessionid == sessionid and cl.proxy == (p.get("proxy") or None))):
-        return cl
-    if not sessionid:
-        raise ErroIG("Perfil sem sessão no motor", "login")
-    cl = clientes[perfil] = Cliente(perfil, sessionid, p.get("cookies"), p.get("proxy") or None, p.get("ua"))
+    pk = pk_da_sessao(p["sessionid"])
+    cl = clientes.get(pk)
+    if not cl or cl.sessionid != p["sessionid"]:
+        cl = clientes[pk] = Cliente(p["sessionid"], p.get("cookies"), p.get("ua"))
     return cl
 
 
@@ -579,18 +577,29 @@ RELAY_CAIXA = {
 
 
 def cmd_entrar(p):
-    clientes.pop(p["perfil"], None)
+    clientes.pop(pk_da_sessao(p["sessionid"]), None)
     cl = cliente(p)
     cl.abrir()
-    return {"pk": cl.pk, "username": cl.username}
+    dados = (cl.cfg["PolarisViewer"].get("data") or {})
+    if not cl.username:
+        raise ErroIG("A página do Instagram não disse qual é o @ da conta", "formato")
+    return {"pk": cl.pk, "username": cl.username, "nome": dados.get("full_name"), "foto": dados.get("profile_pic_url_hd") or dados.get("profile_pic_url")}
 
 
 def cmd_sair(p):
-    clientes.pop(p["perfil"], None)
-    if p.get("apagar_sessao"):
-        for nome in (f"perfil-{int(p['perfil'])}-web.json", f"perfil-{int(p['perfil'])}.json"):
-            (PASTA_SESSOES / nome).unlink(missing_ok=True)
+    pk = pk_da_sessao(p["sessionid"])
+    clientes.pop(pk, None)
+    (PASTA_SESSOES / f"{pk}.json").unlink(missing_ok=True)
     return {}
+
+
+def cmd_pessoa(p):
+    """Quem é o @ (para começar uma conversa com quem ainda não escreveu)"""
+    d = cliente(p).api_v1("users/web_profile_info/", {"username": str(p["username"]).lstrip("@")})
+    u = (d.get("data") or {}).get("user") or {}
+    if not u.get("id"):
+        raise ErroIG("Perfil não encontrado no Instagram", "nao_existe")
+    return {"pk": str(u["id"]), "username": u.get("username"), "nome": u.get("full_name"), "foto": u.get("profile_pic_url"), "verificado": bool(u.get("is_verified"))}
 
 
 def conversas_da_lista(cl, caixa, pendente=False):
@@ -619,7 +628,7 @@ def solicitacoes(cl):
         try:
             return fn()
         except ErroIG as e:
-            if e.tipo in ("login", "desafio", "suspensa", "limite", "bloqueio", "proxy"):
+            if e.tipo in ("login", "desafio", "suspensa", "limite", "bloqueio"):
                 raise
             falhas.append(f"{nome}: {e}")
     raise ErroIG(" | ".join(falhas)[:380], "recusada")
@@ -725,13 +734,9 @@ def cmd_enviar_arquivo(p):
     return {"mid": enviada(d, "xig_direct_media_send_with_slide_messaging_response"), "thread_id": str(p["thread_id"])}
 
 
-def cmd_ping(p):
-    return {"versao": getattr(sys.modules.get("curl_cffi"), "__version__", None), "perfis": list(clientes.keys())}
-
-
 COMANDOS = {
-    "entrar": cmd_entrar, "sair": cmd_sair, "inbox": cmd_inbox, "thread": cmd_thread,
-    "enviar_texto": cmd_enviar_texto, "enviar_arquivo": cmd_enviar_arquivo, "ping": cmd_ping,
+    "entrar": cmd_entrar, "sair": cmd_sair, "pessoa": cmd_pessoa, "inbox": cmd_inbox, "thread": cmd_thread,
+    "enviar_texto": cmd_enviar_texto, "enviar_arquivo": cmd_enviar_arquivo,
 }
 
 
@@ -746,18 +751,14 @@ def main():
         except Exception:
             continue
         pid = p.get("id")
-        fn = COMANDOS.get(p.get("cmd"))
-        if not fn:
-            responder({"id": pid, "erro": f"Comando desconhecido: {p.get('cmd')}", "tipo": "dados"})
-            continue
         try:
-            r = fn(p) or {}
+            r = COMANDOS[p["cmd"]](p)
             r.update({"id": pid, "ok": True})
             responder(r)
         except Exception as e:
             tipo = e.tipo if isinstance(e, ErroIG) else "outro"
             if tipo in ("login", "desafio", "suspensa"):
-                clientes.pop(p.get("perfil"), None)
+                clientes.pop(pk_da_sessao(p.get("sessionid") or ""), None)
             responder({"id": pid, "erro": (str(e) or type(e).__name__)[:400], "tipo": tipo,
                        "detalhe": traceback.format_exc(limit=3)[-600:] if tipo == "outro" else None})
 

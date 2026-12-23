@@ -1,7 +1,7 @@
 // Comentários das publicações: ver, responder em público, ocultar e "chamar no Direct" (uma mensagem privada que a
 // Meta deixa mandar em até 7 dias; se a pessoa responder, a conversa segue no Direct com a Alice e a equipe).
 import { useCallback, useEffect, useState } from 'react';
-import { MessageCircle, Send, EyeOff, Eye, RefreshCw, Search, X, Heart, Megaphone, CheckCheck, ExternalLink, CornerDownRight, MessagesSquare } from 'lucide-react';
+import { MessageCircle, Send, EyeOff, Eye, RefreshCw, Search, X, Heart, CheckCheck, ExternalLink, CornerDownRight, MessagesSquare } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
 import { useEvento } from '../../tempoReal.js';
@@ -10,7 +10,7 @@ import { tempoDesde, dataHora } from '../../utils.js';
 import { useAviso, Vazio } from '../disparos/comum.jsx';
 import { Miniatura } from './comum.jsx';
 
-const FILTROS = ['todos', 'nao_lidos', 'sem_resposta', 'anuncios', 'ocultos'];
+const FILTROS = ['todos', 'nao_lidos', 'sem_resposta', 'ocultos'];
 
 function abrirNoDirect(conversaId) {
   window.__igAbrir = conversaId;
@@ -65,7 +65,6 @@ function Cartao({ c, podeDirect, varios, t, aoMudar }) {
           <a href={c.usuario ? `https://instagram.com/${c.usuario}` : undefined} target="_blank" rel="noreferrer"><b>@{c.usuario || '?'}</b></a>
           <small className="suave" title={dataHora(c.publicado_em)}>{tempoDesde(c.publicado_em)}</small>
           {varios && <span className="tag">@{c.perfil_username}</span>}
-          {c.anuncio && <span className="tag"><Megaphone size={10} /> {t('instagram.comentarios.noAnuncio')}</span>}
           {c.oculto && <span className="tag"><EyeOff size={10} /> {t('instagram.comentarios.oculto')}</span>}
           {c.curtidas > 0 && <small className="suave"><Heart size={11} /> {c.curtidas}</small>}
           <span className="espaco" />
@@ -102,8 +101,7 @@ function Cartao({ c, podeDirect, varios, t, aoMudar }) {
         ) : (
           <div className="acoes-linha">
             <button type="button" className="btn btn-pequeno" onClick={() => abrir('responder')}><MessagesSquare size={13} /> {t('instagram.comentarios.responder')}</button>
-            {podeDirect && c.pode_direct && <button type="button" className="btn btn-pequeno" onClick={() => abrir('direct')}><MessageCircle size={13} /> {t('instagram.comentarios.chamarDirect')}</button>}
-            {!c.pode_direct && !c.direct_em && <small className="suave">{t('instagram.comentarios.prazoDirect')}</small>}
+            {podeDirect && !c.direct_em && <button type="button" className="btn btn-pequeno" onClick={() => abrir('direct')}><MessageCircle size={13} /> {t('instagram.comentarios.chamarDirect')}</button>}
             <button type="button" className="btn btn-pequeno" onClick={ocultar} disabled={ocupado}>
               {c.oculto ? <><Eye size={13} /> {t('instagram.comentarios.mostrar')}</> : <><EyeOff size={13} /> {t('instagram.comentarios.ocultar')}</>}
             </button>

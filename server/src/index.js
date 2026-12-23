@@ -46,8 +46,8 @@ function mesmaOrigem(req, res, next) {
   return aceitos.filter(Boolean).includes(host) ? next() : recusar();
 }
 
-// Endereços públicos (webhooks e links temporários do Instagram): quem erra demais (token ou assinatura inválidos)
-// fica bloqueado por um tempo. Entregas certas nunca contam, então o Yay! Forms e a Meta não são afetados.
+// Endereços públicos (webhooks): quem erra demais (token ou assinatura inválidos) fica bloqueado por um tempo.
+// Entregas certas nunca contam, então o Yay! Forms não é afetado.
 const limiteTentativas = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 60,
@@ -161,7 +161,7 @@ function iniciar() {
   // Erros da API com nome em português (e guardados nos logs); 502/503/504 do CRM saem como 424 para o proxy não trocar
   app.use('/api', errosDaApi);
   app.use('/api', mesmaOrigem);
-  app.use(['/webhooks', '/publico'], limiteTentativas);
+  app.use('/webhooks', limiteTentativas);
 
   app.use(
     session({

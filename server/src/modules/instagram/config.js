@@ -1,15 +1,15 @@
-// Configuração do Instagram (integration_state 'instagram'), editada em Equipe e integrações → Instagram (conexão)
-// e na aba Instagram → Ajustes (Alice, comentários, relatórios). O segredo do app fica só no servidor.
-import crypto from 'node:crypto';
+// Configuração do Instagram (integration_state 'instagram'), editada na aba Instagram → Ajustes.
+import path from 'node:path';
+import { config } from '../../config.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { ErroHttp } from '../../util.js';
 import { MODELOS, modeloAtual, lerConfig as lerConfigIa } from '../ia/config.js';
 
 const ESTADO = 'instagram';
-export const VERSAO_API_PADRAO = process.env.META_API_VERSAO || 'v25.0';
-export const GRAPH_URL = (process.env.META_GRAPH_URL || 'https://graph.facebook.com').replace(/\/+$/, '');
+/** Fotos, mídias do Direct e miniaturas guardadas */
+export const PASTA = () => path.join(config.filesDir, 'instagram');
 
-export const PROMPT_SDR_PADRAO = [
+const PROMPT_SDR_PADRAO = [
   'Entrevista curta (uma pergunta por vez, no ritmo da conversa; pule o que a pessoa já respondeu):',
   '1. Qual é o negócio ou nicho dela (ex.: rifas, sorteios, ações premiadas, e-commerce, outro).',
   '2. Há quanto tempo atua e se já anuncia no Meta Ads (Facebook e Instagram).',
@@ -19,7 +19,7 @@ export const PROMPT_SDR_PADRAO = [
   'Se a pessoa não quiser passar o WhatsApp, respeite: diga que a equipe continua por aqui mesmo e passe para o humano.',
 ].join('\n');
 
-export const PROMPT_ANALISTA_PADRAO = [
+const PROMPT_ANALISTA_PADRAO = [
   'Você é o analista de Instagram da Impera Services (agência de tráfego pago no Meta Ads para nichos como rifas, sorteios e ações premiadas).',
   'Para a Impera, bom resultado no Instagram é: crescer seguidores, aumentar visualizações e engajamento (curtidas, comentários, salvamentos, compartilhamentos) e, principalmente, gerar conversas no Direct e leads (Direct e formulário do Yay! Forms).',
   'Analise os números do período comparando com o período anterior. Diga o que cresceu, o que caiu e o motivo provável, apontando as publicações que puxaram (ou derrubaram) o resultado.',
@@ -29,15 +29,9 @@ export const PROMPT_ANALISTA_PADRAO = [
 ].join('\n');
 
 export const PADRAO = {
-  // Conexão com a Meta (app criado em developers.facebook.com)
-  app_id: '',
-  // Login do Facebook para Empresas: ID da configuração (vazio = login comum com a lista de permissões)
-  config_id: '',
-  versao_api: VERSAO_API_PADRAO,
-  // Direct
+  // Direct: busca as mensagens novas a cada N segundos
   direct_ativo: true,
-  // Busca conversas novas pela API quando os webhooks não chegam (segundos)
-  intervalo_direct_seg: 60,
+  intervalo_direct_seg: 45,
   // Comentários (vem desligado de fábrica)
   comentarios_ativo: false,
   comentarios_intervalo_min: 10,
@@ -78,72 +72,24 @@ const numero = (v, min, max, padrao) => {
 };
 
 export function lerConfig() {
-  const salvo = lerEstado(ESTADO);
-  const cfg = { ...PADRAO, ...salvo };
+  const cfg = { ...PADRAO, ...lerEstado(ESTADO) };
   cfg.relatorio_modelo = modeloAtual(cfg.relatorio_modelo);
-  // Token de verificação do webhook: criado uma vez e guardado
-  if (!cfg.verify_token) {
-    cfg.verify_token = crypto.randomBytes(18).toString('base64url');
-    salvarEstado(ESTADO, { verify_token: cfg.verify_token });
-  }
   return cfg;
 }
-
-export const segredoApp = () => lerEstado(ESTADO).app_secret || process.env.META_APP_SECRET || '';
-export const idApp = () => lerConfig().app_id || process.env.META_APP_ID || '';
-export const versaoApi = () => lerConfig().versao_api || VERSAO_API_PADRAO;
 
 /** Fuso usado nos dias das métricas e nos horários dos relatórios (o mesmo da IA) */
 export function fuso() {
   try { return lerConfigIa().fuso || 'America/Sao_Paulo'; } catch { return 'America/Sao_Paulo'; }
 }
 
-/** O que a tela recebe (nunca o segredo do app) */
-export function configPublica() {
-  const { app_secret, ...resto } = lerConfig();
-  const segredo = segredoApp();
-  return {
-    ...resto,
-    app_id: idApp(),
-    segredo_configurado: Boolean(segredo),
-    segredo_final: segredo ? `••••${segredo.slice(-4)}` : null,
-    modelos: MODELOS,
-    fuso: fuso(),
-  };
-}
+/** O que a aba Ajustes recebe */
+export const configPublica = () => ({ ...lerConfig(), modelos: MODELOS, fuso: fuso() });
 
 function validarModelo(id, padrao) {
   const m = modeloAtual(String(id || '').trim());
   if (!m) return padrao;
   if (!MODELOS.some((x) => x.id === m)) throw new ErroHttp(400, `Modelo desconhecido: ${m}`);
   return m;
-}
-
-/** Ajustes do app da Meta (só administrador) */
-export function salvarApp({ app_id, app_secret, config_id, versao_api } = {}) {
-  const novo = {};
-  if (app_id !== undefined) {
-    const id = String(app_id).trim();
-    if (id && !/^\d{5,25}$/.test(id)) throw new ErroHttp(400, 'O ID do app tem só números (App ID no painel da Meta)');
-    novo.app_id = id;
-  }
-  if (app_secret !== undefined && String(app_secret).trim()) {
-    const s = String(app_secret).trim();
-    if (!/^[a-f0-9]{32}$/i.test(s)) throw new ErroHttp(400, 'A chave secreta do app tem 32 letras e números (Configurações do app → Básico → Chave secreta do app)');
-    novo.app_secret = s;
-  }
-  if (config_id !== undefined) {
-    const c = String(config_id).trim();
-    if (c && !/^\d{5,25}$/.test(c)) throw new ErroHttp(400, 'O ID da configuração tem só números (Login do Facebook para Empresas → Configurações)');
-    novo.config_id = c;
-  }
-  if (versao_api !== undefined && String(versao_api).trim()) {
-    const v = String(versao_api).trim();
-    if (!/^v\d{2}\.\d$/.test(v)) throw new ErroHttp(400, 'Versão da API no formato v25.0');
-    novo.versao_api = v;
-  }
-  salvarEstado(ESTADO, novo);
-  return configPublica();
 }
 
 /** Ajustes do dia a dia (aba Instagram → Ajustes) */
@@ -157,7 +103,7 @@ export function salvarAjustes(entrada = {}) {
   };
   const novo = {
     direct_ativo: Boolean(v('direct_ativo')),
-    intervalo_direct_seg: inteiro(v('intervalo_direct_seg'), 30, 900, 60),
+    intervalo_direct_seg: inteiro(v('intervalo_direct_seg'), 20, 600, 45),
     comentarios_ativo: Boolean(v('comentarios_ativo')),
     comentarios_intervalo_min: inteiro(v('comentarios_intervalo_min'), 5, 240, 10),
     comentarios_dias: inteiro(v('comentarios_dias'), 1, 90, 14),
@@ -177,8 +123,4 @@ export function salvarAjustes(entrada = {}) {
   };
   salvarEstado(ESTADO, novo);
   return configPublica();
-}
-
-export function removerSegredo() {
-  salvarEstado(ESTADO, { app_secret: null });
 }

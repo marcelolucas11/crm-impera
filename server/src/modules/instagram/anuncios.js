@@ -4,7 +4,7 @@
 // orgânico e o pago lado a lado, e o funil anúncio → Direct → lead → fechado fica completo.
 import { get, all, run, agora } from '../../db.js';
 import { emitir } from '../../tempoReal.js';
-import { chamar, paginar, ErroMeta } from './graph.js';
+import { paginar, ErroMeta } from './graph.js';
 import { lerConfig } from './config.js';
 import { tokenUsuario, registrar } from './perfis.js';
 import { diaNoFuso, somarDias } from './metricas.js';

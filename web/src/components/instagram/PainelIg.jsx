@@ -1,7 +1,7 @@
 // Painel à direita do Direct: quem é a pessoa no Instagram, o que a Alice já descobriu na entrevista,
 // "Transformar em lead" (com WhatsApp opcional) e, quando já é lead, a ficha completa do kanban.
 import { useCallback, useEffect, useState } from 'react';
-import { X, ExternalLink, BadgeCheck, Megaphone, Camera as IconeInstagram, Sparkles, UserPlus, Play } from 'lucide-react';
+import { X, ExternalLink, BadgeCheck, Camera as IconeInstagram, Sparkles, UserPlus, Play } from 'lucide-react';
 import { api } from '../../api.js';
 import { rota } from '../../base.js';
 import { useT } from '../../i18n/index.jsx';
@@ -9,7 +9,7 @@ import { useEvento, avisoTem } from '../../tempoReal.js';
 import { pode } from '../../permissoes.js';
 import { dataHora } from '../../utils.js';
 import LeadFicha from '../LeadFicha.jsx';
-import { FotoContato, nomeDaConversa, numero } from './comum.jsx';
+import { FotoContato, nomeDaConversa } from './comum.jsx';
 
 const CAMPOS_ENTREVISTA = ['nome', 'nicho', 'experiencia', 'anuncia', 'objetivo', 'quando_comecar', 'telefone', 'observacoes'];
 
@@ -90,12 +90,7 @@ export default function PainelIg({ conversa, user, stages, users, horas, onFecha
             <FotoContato conversa={c} tamanho={c.lead_id ? 96 : 140} />
             <h3>{nomeDaConversa(c)} {k?.verificado && <BadgeCheck size={18} className="ig-verificado" />}</h3>
             {c.username && <p className="suave">@{c.username}</p>}
-            <p className="suave pequeno">
-              {k?.seguidores !== null && k?.seguidores !== undefined ? t('instagram.painel.seguidores', { n: numero(k.seguidores) }) : ''}
-              {k?.segue_perfil !== null && k?.segue_perfil !== undefined ? ` · ${k.segue_perfil ? t('instagram.painel.segueVoce') : t('instagram.painel.naoSegue')}` : ''}
-            </p>
             <p className="suave pequeno"><IconeInstagram size={12} /> {t('instagram.painel.noPerfil', { perfil: c.perfil_username })}</p>
-            {c.anuncio_id && <span className="tag"><Megaphone size={11} /> {t('instagram.painel.veioDoAnuncio', { titulo: c.anuncio_titulo || t('instagram.chat.anuncioSemTitulo') })}</span>}
           </div>
 
           {!c.lead_id && podeCriarLead && <TransformarEmLead conversa={c} onFeito={aposMudar} t={t} />}

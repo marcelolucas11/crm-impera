@@ -8,10 +8,10 @@ import { get, all, run, agora } from '../../db.js';
 import { config } from '../../config.js';
 import { lerJson } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
-import { chamar, paginar, baixarArquivo, ErroMeta } from './graph.js';
-import { lerConfig, fuso } from './config.js';
+import { chamar, paginar, baixarArquivo, dataMeta, ErroMeta } from './graph.js';
+import { lerConfig, fuso, PASTA } from './config.js';
 import { obterPerfil, atualizarPerfil, tokenDoPerfil, registrarErro, limparErro, registrar, perfilPausado } from './perfis.js';
-import { atualizarDadosDoPerfil, PASTA } from './conexao.js';
+import { atualizarDadosDoPerfil } from './meta.js';
 
 const DIA_MS = 86400000;
 const MAX_DIAS_HISTORICO = 730;
@@ -162,7 +162,7 @@ function gravarFotoDoDia(perfil) {
 }
 
 /** Coleta diária da conta: foto do dia, ontem e anteontem (a Meta ajusta os números por até 48 h) e novos seguidores */
-export async function coletarConta(perfilId) {
+async function coletarConta(perfilId) {
   let perfil = obterPerfil(perfilId);
   const token = tokenDoPerfil(perfil);
   try { perfil = await atualizarDadosDoPerfil(perfilId); } catch (err) { if (err.limite || err.tipo === 'token') throw err; }
@@ -221,12 +221,6 @@ const METRICAS_POST = {
   STORY: ['reach', 'views', 'replies', 'shares', 'follows', 'profile_visits', 'total_interactions', 'reposts', 'navigation', 'link_clicks', 'total_views'],
 };
 
-const dataMeta = (v) => {
-  if (!v) return null;
-  const t = Date.parse(String(v).replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
-  return Number.isFinite(t) ? new Date(t).toISOString() : null;
-};
-
 function gravarMidia(perfilId, m, produto = null) {
   run(
     `INSERT INTO ig_posts (id, perfil_id, tipo, produto, legenda, permalink, media_url, thumb_url, publicado_em, curtidas, comentarios, atualizado_em)
@@ -242,7 +236,7 @@ function gravarMidia(perfilId, m, produto = null) {
 }
 
 /** Métricas de uma publicação (pelo tipo dela) e evolução do dia */
-export async function coletarMetricasDoPost(perfil, post, token = tokenDoPerfil(perfil)) {
+async function coletarMetricasDoPost(perfil, post, token = tokenDoPerfil(perfil)) {
   const grupo = post.produto === 'STORY' ? 'STORY' : post.produto === 'REELS' ? 'REELS' : 'FEED';
   let r;
   try {
@@ -354,23 +348,8 @@ export async function coletarStories(perfilId) {
   return lista.length;
 }
 
-/** Métricas de Story que a Meta manda pelo webhook quando ele sai do ar */
-export function aoReceberMetricasDeStory(perfil, valor) {
-  const id = String(valor?.media_id || '');
-  if (!id) return;
-  run("INSERT INTO ig_posts (id, perfil_id, produto, atualizado_em) VALUES (?, ?, 'STORY', ?) ON CONFLICT(id) DO NOTHING", [id, perfil.id, agora()]);
-  const post = get('SELECT metricas FROM ig_posts WHERE id = ?', [id]);
-  const m = { ...(lerJson(post?.metricas, {}) || {}) };
-  for (const [k, v] of Object.entries(valor)) if (typeof v === 'number' && v >= 0) m[k] = v;
-  run('UPDATE ig_posts SET alcance = COALESCE(?, alcance), respostas = COALESCE(?, respostas), metricas = ?, metricas_em = ? WHERE id = ?', [
-    typeof valor.reach === 'number' && valor.reach >= 0 ? valor.reach : null,
-    typeof valor.replies === 'number' && valor.replies >= 0 ? valor.replies : null, JSON.stringify(m), agora(), id,
-  ]);
-  emitir('instagram', { perfil: perfil.id, stories: true });
-}
-
 /** Miniatura guardada no CRM (o link da Meta expira). Usa a do vídeo ou a própria foto. */
-export async function guardarMiniatura(post) {
+async function guardarMiniatura(post) {
   const url = post.thumb_url || (post.tipo !== 'VIDEO' ? post.media_url : null);
   if (!url) return null;
   const r = await baixarArquivo(url, path.join(PASTA(), 'posts', String(post.perfil_id), String(post.id).replace(/\W/g, '')), { maxBytes: 15 * 1024 * 1024 });
@@ -404,7 +383,7 @@ export async function arquivoMiniatura(postId) {
 
 const RECORTES = ['age', 'gender', 'city', 'country'];
 
-export async function coletarPublico(perfilId) {
+async function coletarPublico(perfilId) {
   const perfil = obterPerfil(perfilId);
   const token = tokenDoPerfil(perfil);
   for (const metrica of ['follower_demographics', 'engaged_audience_demographics']) {

@@ -119,7 +119,7 @@ function VisaoGeral({ d, t, onAbrirPost, multiplos }) {
           detalhe={t('instagram.kpi.interacoesDetalhe', { curtidas: compacto(a.curtidas), comentarios: compacto(a.comentarios), salvamentos: compacto(a.salvamentos), compartilhamentos: compacto(a.compartilhamentos) })} />
         <Indicador rotulo={t('instagram.kpi.engajamento')} valor={pctTexto(a.engajamento_alcance)} variacao={v.engajamento_alcance} dica={t('instagram.kpi.engajamentoDica')} />
         <Indicador rotulo={t('instagram.kpi.conversas')} valor={numero(a.direct.conversas_novas)} variacao={v.conversas_novas}
-          detalhe={t('instagram.kpi.conversasDetalhe', { n: numero(a.direct.conversas_de_anuncio) })} />
+          detalhe={t('instagram.kpi.conversasDetalhe', { n: numero(a.direct.mensagens_recebidas) })} />
         <Indicador rotulo={t('instagram.kpi.leads')} valor={numero(leads)} variacao={variacaoLocal(leads, leadsAntes)}
           detalhe={t('instagram.kpi.leadsDetalhe', { direct: numero(a.direct.leads), form: numero(a.leads_formulario) })} />
         <Indicador rotulo={t('instagram.kpi.gasto')} valor={reais(a.anuncios.gasto)} variacao={v.gasto} bomQuandoSobe={null}

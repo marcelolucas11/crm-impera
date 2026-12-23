@@ -28,7 +28,7 @@ function enxugarPost(p) {
 }
 
 /** Pacote de dados que vai para a IA (também fica guardado junto do relatório) */
-export function dadosDoRelatorio({ perfilId = null, de, ate }) {
+function dadosDoRelatorio({ perfilId = null, de, ate }) {
   const p = periodoEmDias({ inicio: new Date(inicioDoDia(de)).toISOString(), fim: new Date(inicioDoDia(somarDias(ate, 1))).toISOString() });
   const antes = periodoAnterior(p);
   const atual = resumoDoPeriodo(perfilId, p);

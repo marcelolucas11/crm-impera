@@ -22,17 +22,12 @@ export function FotoContato({ conversa, tamanho = 49 }) {
 export const nomeDaConversa = (c) => c?.nome || (c?.username ? `@${c.username}` : 'Instagram');
 
 // Casas decimais só quando vier um número (as tabelas chamam formatar(valor, linha))
-const casasValidas = (c, padrao) => (Number.isInteger(c) && c >= 0 && c <= 6 ? c : padrao);
+const casasValidas = (c) => (Number.isInteger(c) && c >= 0 && c <= 6 ? c : 0);
 
 /** 12345 → "12.345" · null → "—" */
 export const numero = (n, casas = 0) => (n === null || n === undefined || n === '' || !Number.isFinite(Number(n))
   ? '—'
-  : Number(n).toLocaleString('pt-BR', { maximumFractionDigits: casasValidas(casas, 0), minimumFractionDigits: 0 }));
-
-/** 0.0534 → "5,3%" */
-export const porcento = (n, casas = 1) => (n === null || n === undefined || n === '' || !Number.isFinite(Number(n))
-  ? '—'
-  : `${(Number(n) * 100).toLocaleString('pt-BR', { maximumFractionDigits: casasValidas(casas, 1), minimumFractionDigits: 0 })}%`);
+  : Number(n).toLocaleString('pt-BR', { maximumFractionDigits: casasValidas(casas), minimumFractionDigits: 0 }));
 
 /** 12345 → "12,3 mil" (números grandes nos cartões) */
 export function compacto(n) {

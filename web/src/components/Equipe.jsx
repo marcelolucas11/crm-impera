@@ -14,7 +14,6 @@ import CampoSenha from './CampoSenha.jsx';
 import AcessoPessoa from './AcessoPessoa.jsx';
 import EmailCrm from './EmailCrm.jsx';
 import Permissoes from './Permissoes.jsx';
-import InstagramConexao from './instagram/InstagramConexao.jsx';
 import { ConfigModoLive } from './ModoLive.jsx';
 import { ConfigAparencia } from './ConfigAparencia.jsx';
 import { useT } from '../i18n/index.jsx';
@@ -181,7 +180,7 @@ export default function Equipe(props) {
 }
 
 // parte "meu": minha conta e a configuração do ambiente aberto (números, Calendly, base do ambiente)
-// parte "admin": Administração (atualização, equipe e cargos, ambientes e acessos, Instagram, Yay! Forms)
+// parte "admin": Administração (atualização, equipe e cargos, ambientes e acessos, Yay! Forms)
 function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte = 'meu' }) {
   const adm = user?.role === 'admin';
   const gestor = adm || user?.cargo === 'gerente';
@@ -315,8 +314,6 @@ function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte 
         {adm && <EmailCrm aoMensagem={setMsg} aoErro={setErro} />}
 
         <Administracao user={user} aoMensagem={setMsg} aoErro={setErro} />
-
-        {adm && <InstagramConexao aoMensagem={setMsg} aoErro={setErro} />}
 
         {adm && <section className="cartao-secao">
           <h2>Yay! Forms</h2>

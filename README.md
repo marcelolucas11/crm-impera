@@ -6,7 +6,7 @@ A mesma pasta funciona depois na VPS da Contabo.
 
 **Versão atual: 0.49.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
 
-**Versão 0.49.0:** **Direct do Instagram com motor novo, grátis e dentro da VPS.** O motor anterior (instagrapi) fingia ser o app do celular usando o cookie do navegador, combinação que o Instagram passou a recusar. O novo fala com o **instagram.com como o próprio Chrome**, com a mesma sessão do cookie: lê a caixa a cada ~45 s e as **solicitações** a cada ~3 min, e responde texto, foto, vídeo e áudio **sem o prazo de 24 h**. Responder uma solicitação pelo CRM aceita a conversa antes. Se só as solicitações falharem, a caixa principal continua e a tela avisa. Tela, Alice, leads e estatísticas não mudam. **Para ligar:** nova aba **Instagram → Conectar**: digite o @ e a senha e o CRM instala o que falta, entra na conta e liga o Direct sozinho. Se o Instagram pedir código ou confirmação, a página dele aparece na própria aba para você completar. A senha não é guardada. Não é oficial: o Instagram pode pedir verificação ou restringir a conta. Veja [Direct pelo login](#direct-pelo-login-não-oficial).
+**Versão 0.49.0:** **Direct do Instagram simples, grátis e dentro da VPS.** Aba **Instagram → Conectar**: digite o @ e a senha e o CRM entra na conta, cria o perfil, liga o Direct e importa as conversas sozinho. Se o Instagram pedir código ou confirmação, a página dele aparece na própria aba. A senha não é guardada. O CRM lê a caixa a cada ~45 s e as **solicitações** a cada ~3 min, e você e a Alice respondem texto, foto, vídeo e áudio **sem prazo de 24 h**. **Limpeza:** saiu toda a conexão antiga (app da Meta, chave secreta, webhook, login do Facebook, links públicos de arquivo, busca pela API oficial, proxy e o motor instagrapi) e o cartão "Instagram" de Configurações → Administração. As **estatísticas** (desempenho, comentários, anúncios e relatórios) continuam opcionais e pedem só um token da Meta, no fim da aba Conectar; o que já estava salvo é aproveitado. Saíram também os números que só o webhook trazia (conversa vinda de anúncio e as colunas "no CRM" dos anúncios). Não é oficial: o Instagram pode pedir verificação ou restringir a conta. Veja [Instagram](#instagram).
 
 **Versão 0.48.0:** **Modelos de IA atualizados em todas as telas.** Todas as listas de modelo do CRM (Alice SDR, playbook, follow-up e "Aprender meu jeito", Organizador e "Criar com IA", assistente pessoal com chat, agendados e leitura do CRM, relatórios do Instagram) passam a oferecer **Claude Opus 5.6**, **Claude Sonnet 5.6** e **Claude Fable 5.2**, no lugar de Opus 5.5, Sonnet 5.5 e Fable 5.1. O **Claude Haiku 5.5** continua: é o mais recente da linha econômica. Opus e Sonnet mantêm o preço; o Fable ficou mais barato (US$ 8 / 40 por milhão de tokens, antes US$ 10 / 50). **Não precisa reconfigurar nada:** quem tinha um modelo antigo escolhido passa sozinho para o novo da mesma linha, inclusive nos agendados e no `.env`; o histórico continua mostrando o modelo que foi usado na época. No chat da assistente, o limite de cada resposta dobrou, porque os modelos novos sempre raciocinam antes de responder e isso conta no limite. Nada muda no banco.
 
@@ -567,94 +567,54 @@ os áudios dos últimos 3 dias (leads, contatos e grupos) são transcritos em se
 
 ## Instagram
 
-Só os perfis **da Impera** (contas profissionais ligadas a uma Página do Facebook do Gerenciador de Negócios da Impera). Tudo é
-configurado em **Equipe e integrações → Instagram** (administrador) e o dia a dia fica na aba **Instagram**.
+Só os perfis **da Impera**, com o ok do dono de cada um. Tudo fica na aba **Instagram**; a conexão é na sub-aba **Conectar** (administrador).
 
-**Atenção ao Direct:** com o acesso padrão (sem Análise do app), a Meta só entrega pelo webhook e pela API as mensagens de contas que
-têm função no app. Desempenho, publicações, comentários e anúncios funcionam normalmente; para receber o Direct de qualquer pessoa,
-use o **Direct pelo login** (abaixo) ou peça o acesso avançado de `instagram_manage_messages` na Análise do app.
+### Conectar
 
-### Ligar (uma vez)
+Digite o **@ e a senha**. Um navegador temporário na VPS (`login/navegador.js`) abre o login verdadeiro do Instagram, preenche e entrega
+a sessão ao motor do Direct; depois fecha e apaga a pasta dele. Código, captcha ou confirmação aparecem na própria aba para completar.
+A senha só passa pela memória. Na primeira vez o CRM instala o motor e o navegador em `dados/instagram-login` (~250 MB, sem root).
 
-1. **App da Meta** — em [developers.facebook.com](https://developers.facebook.com) → Meus apps → Criar app → tipo **Empresa**, ligado ao
-   Gerenciador de Negócios da Impera. Adicione os produtos **Instagram** (API do Instagram com login do Facebook), **Webhooks** e
-   **Login do Facebook para Empresas**. Em **Configurações do app → Básico**: copie o **ID do app** e a **Chave secreta**, preencha a
-   URL da política de privacidade (pode ser uma página simples do site da Impera) e cole o ID e a chave na tela do CRM
-   (**1. App da Meta**). A chave fica só no servidor e aparece coberta (••••).
-2. **Endereço de retorno do login** — em **Login do Facebook para Empresas → Configurações**, cole o endereço que a tela mostra em
-   "URIs de redirecionamento do OAuth válidos" (termina em `/api/instagram/oauth/retorno`). O CRM precisa estar em **https**
-   (`PUBLIC_URL` no `.env`): a Meta não aceita http.
-3. **Webhook** — em **Webhooks**, escolha **Instagram**, cole a **URL de retorno** e o **token de verificação** da tela (passo 2) e
-   assine: `messages`, `messaging_seen`, `message_reactions`, `messaging_referral`, `comments`, `mentions` e `story_insights`.
-   Depois mude o app para o modo **Ao vivo** (a Meta só entrega mensagens de verdade a apps ao vivo).
-4. **Acesso às contas** — o recomendado é um **usuário do sistema**: Gerenciador de Negócios → Configurações → **Usuários do
-   sistema** → Adicionar (função administrador) → **Atribuir ativos** (as Páginas e os perfis do Instagram da Impera e as **contas de
-   anúncio**) → **Gerar token** do app com as permissões `instagram_basic`, `instagram_manage_messages`, `instagram_manage_comments`,
-   `instagram_manage_insights`, `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata`, `business_management` e
-   `ads_read`, validade **Nunca**. Cole em **3. Acesso às contas** e clique em **Conferir e guardar**. (Para testar rápido dá para usar
-   **Entrar com o Facebook**; esse acesso vence em ~60 dias.)
-5. **Perfis** — **Buscar perfis disponíveis** → **Conectar** em cada perfil da Impera. O CRM inscreve a Página no app (para o
-   webhook), busca o histórico do Direct, as publicações, os números da conta (até 2 anos para trás, aos poucos), o público e os
-   anúncios. Em cada perfil dá para ligar a **Alice no Direct** e informar as palavras da UTM que identificam o perfil nos formulários
-   do Yay! Forms (padrão: `instagram, ig`).
+O perfil é criado sozinho. Se ele já existiu no CRM (mesma conta ou mesmo @), volta com as conversas e os números guardados. As
+conversas recentes são importadas (até 60, com as últimas mensagens de cada). No cartão do perfil ficam a situação, a **Alice**, as palavras
+da UTM que identificam o perfil nos formulários do Yay! Forms (padrão: `instagram, ig`), **Atualizar agora** e **Desconectar** (apaga a
+sessão; nada do que foi guardado se perde).
 
-### Direct pelo login (não oficial)
+**Não conseguiu entrar?** No mesmo formulário dá para colar a sessão do seu navegador (o passo a passo está na tela).
 
-Plugin que lê e responde o Direct como o instagram.com aberto no Chrome (`server/src/modules/instagram/privado/motor.py`, com a
-biblioteca [curl_cffi](https://github.com/lexiforest/curl_cffi)). As consultas do site vêm do projeto aberto
-[mautrix/meta](https://github.com/mautrix/meta). Liga por perfil, no cartão do perfil em **Equipe e integrações → Instagram → 4. Perfis**:
-
-**Jeito simples: aba Instagram → Conectar** (administrador). Digite o @ e a senha. Um navegador temporário na VPS
-(`privado/navegador.js`) abre o login verdadeiro do Instagram, preenche, e entrega a sessão ao motor; depois fecha e apaga a pasta dele.
-Código, captcha ou confirmação aparecem na aba para a pessoa completar. A senha só passa pela memória. Na primeira vez ele instala o
-motor e o navegador em `dados/instagram-login` (~250 MB, sem root). O perfil precisa já estar conectado pela Meta (estatísticas).
-
-**Jeito manual** (reserva), no cartão do perfil:
-
-1. **Instalar motor** (uma vez, 1 a 3 min): cria um Python próprio em `dados/instagram-login/venv` com a biblioteca. Usa o `python3`
-   da VPS; se ele não tiver o `venv`, baixa o [uv](https://docs.astral.sh/uv/) e um Python para dentro da pasta (não precisa de root).
-2. **Cookies**: no computador, abra `instagram.com/direct/inbox` no Chrome **com o perfil certo**, F12 → **Network** → recarregue →
-   clique na primeira linha (`inbox`) → **Request Headers** → copie o valor de `cookie` e cole no CRM. Só o `sessionid` também serve.
-   Não clique em "Sair" nesse navegador depois. O CRM confere se é o mesmo @ do perfil.
-3. **Proxy (opcional)**: em branco, sai pelo IP da VPS. IP de servidor aumenta a chance de o Instagram pedir verificação.
-4. **Ligar**: o CRM importa as conversas recentes (até 60, com as 20 mensagens mais recentes de cada) e passa a buscar a cada ~45 s
-   (ajustável de 30 s a 5 min, sempre com variação para parecer gente) e as solicitações de mensagem a cada ~3 min.
+**Riscos (não é oficial):** o Instagram pode pedir verificação, bloquear ações por algumas horas ou, raramente, restringir a conta. O CRM
+para sozinho quando a sessão cai ou vem verificação (o cartão mostra **Direct desconectado** e o botão **Entrar de novo**) e espera
+30 min (limite) ou 1 h (bloqueio) quando o Instagram pede calma.
 
 **Se um dia parar com "o Instagram recusou o pedido" ou "não reconheceu":** o site mudou. Atualize os números em `DOCS`, no começo do
-`motor.py`, com os de `pkg/messagix/graphql/docs.go` do mautrix/meta. Para testar o motor contra um Instagram falso:
-`python3 -m venv /tmp/v && /tmp/v/bin/pip install curl_cffi==0.17.1 && IG_TESTE_VENV=/tmp/v npm test` (em `server/`; com `IG_TESTE_NAVEGADOR=1` testa também a aba Conectar).
+`login/motor.py`, com os de `pkg/messagix/graphql/docs.go` do projeto aberto [mautrix/meta](https://github.com/mautrix/meta), de onde vêm
+as consultas. Para testar contra um Instagram falso (em `server/`; com `IG_TESTE_NAVEGADOR=1` testa também o login):
+`python3 -m venv /tmp/v && /tmp/v/bin/pip install curl_cffi==0.17.1 && IG_TESTE_VENV=/tmp/v npm test`.
 
-Como fica: sem prazo de 24 h para responder (o selo some), conversas em **Solicitações** aparecem com a etiqueta e responder pelo CRM
-aceita a conversa, grupos ficam só no app, fotos/vídeos temporários aparecem como aviso. Arquivos: foto, vídeo e áudio (áudio vira
-`.m4a`; PDF e outros não são aceitos pelo Direct). O cookie e o proxy ficam só no banco (`ig_credenciais`, nunca na tela); a sessão do
-motor fica em `dados/instagram-login/sessoes` (só o usuário do CRM lê).
+### Estatísticas (opcional)
 
-**Riscos (não é oficial):** o Instagram pode pedir verificação, bloquear ações por algumas horas ou, raramente, restringir a conta.
-O CRM para sozinho quando a sessão cai ou vem verificação (aparece **Parado** no cartão: confirme no app e cole um cookie novo) e espera
-30 min (limite) ou 1 h (bloqueio) quando o Instagram pede calma. Use só em perfis da Impera, com o ok do dono. **Desligar** volta o
-Direct para a API oficial e apaga o cookie; as conversas guardadas continuam.
+O Direct e a Alice não precisam disto. Para **Desempenho, Comentários, Anúncios e Relatórios**, cole um token da Meta em
+**Conectar → Estatísticas**: Gerenciador de Negócios → Configurações → **Usuários do sistema** → **Atribuir ativos** (Páginas, perfis do
+Instagram e contas de anúncio da Impera) → **Gerar token**, validade **Nunca**, com `instagram_basic`, `instagram_manage_insights`,
+`instagram_manage_comments`, `pages_show_list`, `pages_read_engagement`, `business_management` e `ads_read`. O CRM acha cada perfil pelo
+@, busca o histórico e renova o acesso uma vez por dia.
 
 ### No dia a dia
 
-- **Direct**: como o WhatsApp. O selo de cada conversa mostra quanto falta do prazo para responder: **24 h** depois da última
-  mensagem da pessoa (**7 dias** se ela veio de um anúncio de mensagem). Fora do prazo a caixa de resposta fecha — é regra do
-  Instagram; quando a pessoa escreve de novo, abre de novo. Textos longos saem em mais de uma mensagem (o limite é 1.000 caracteres).
-  Arquivos até 25 MB (foto, vídeo, áudio, PDF).
-- **Alice**: liga por perfil (**Instagram → Ajustes** ou na conexão). Usa o nome, a apresentação, o playbook, as diretrizes, o horário
-  e o modo (copiloto ou automático) da tela **IA**, e precisa da IA de primeiro contato ligada. Atende só quem escreve pela primeira
-  vez e ninguém da equipe falou; para quando alguém da equipe escreve (pelo CRM ou pelo app) e passa para a equipe quando a pessoa pede
-  um humano, não é lead ou chega no limite de mensagens. Pegou o WhatsApp: o lead entra no kanban como **aguardando** com a entrevista
-  (e liga às conversas do WhatsApp desse número). A entrevista é editável em **Ajustes**.
-- **Comentários**: vêm desligados. Ligados, o CRM busca os comentários das publicações recentes a cada poucos minutos (o webhook de
-  comentários só funciona com acesso avançado da Meta, por isso a busca). **Chamar no Direct** manda uma mensagem privada (uma por
-  comentário, até 7 dias depois).
+- **Direct**: como o WhatsApp, sem prazo para responder. Conversas em **Solicitações** aparecem com a etiqueta, e responder pelo CRM
+  aceita a conversa. Textos longos saem em mais de uma mensagem (o limite é 1.000 caracteres). Arquivos até 25 MB: foto, vídeo e áudio.
+  Grupos ficam só no app.
+- **Alice**: liga por perfil, em **Conectar**. Usa o nome, a apresentação, o playbook, as diretrizes, o horário e o modo (copiloto ou
+  automático) da tela **IA**, e precisa da IA de primeiro contato ligada. Atende só quem escreve pela primeira vez e ninguém da equipe
+  falou; para quando alguém da equipe escreve (pelo CRM ou pelo app) e passa para a equipe quando a pessoa pede um humano, não é lead ou
+  chega no limite de mensagens. Pegou o WhatsApp: o lead entra no kanban como **aguardando** com a entrevista (e liga às conversas do
+  WhatsApp desse número). A entrevista é editável em **Ajustes**.
+- **Comentários**: vêm desligados (ligue em **Ajustes**). O CRM busca os comentários das publicações recentes a cada poucos minutos.
+  **Chamar no Direct** manda uma mensagem para quem comentou, uma por comentário.
 - **Desempenho** e **Relatórios da IA**: período de 7 a 365 dias ou personalizado, por perfil ou somando todos. Os números da conta
   chegam com 1 a 2 dias de atraso; o público e os horários só aparecem em perfis com 100 seguidores ou mais. O relatório semanal sai
-  toda segunda (dia, hora, modelo e teto em **Ajustes**).
-
-**Limites da Meta:** do que aconteceu **antes** de conectar, a API entrega só as **20 mensagens mais recentes** de cada conversa (daí
-para a frente o CRM guarda tudo); métricas diárias da conta até **2 anos** para trás; stories somem em 24 h (o CRM guarda os números a
-cada hora). Mídias do Direct são baixadas na hora, porque os links da Meta expiram.
+  toda segunda (dia, hora, modelo e teto em **Ajustes**). Métricas diárias da conta: até **2 anos** para trás; stories somem em 24 h (o CRM
+  guarda os números a cada hora).
 
 ## Logs do sistema
 
@@ -742,10 +702,8 @@ mostra a data da próxima reunião. Funciona em qualquer plano do Calendly e nã
 | `DISPAROS_FUSO` | Fuso usado no `{{saudacao}}` e na janela de horário dos disparos (padrão `America/Sao_Paulo`) |
 | `WHATSAPP_VERSAO` | Fixa a versão do WhatsApp Web (ex.: `2,3000,1043857760`). Em branco (padrão), o CRM consulta a versão atual sozinho, porque o WhatsApp recusa versões antigas ("Connection Terminated" em todos os números) |
 | `TRANSCRICAO_DIR` | Pasta da transcrição de áudio da assistente (biblioteca e modelos do Whisper). Padrão: `dados/transcricao`, ao lado do banco |
-| `META_APP_ID` / `META_APP_SECRET` | Opcional: ID e chave secreta do app da Meta (Instagram). Prefira colar pela tela (Equipe e integrações → Instagram) |
 | `SESSION_SECRET` | Texto aleatório gerado pelo instalador. Assina os logins e cifra os dois fatores e a senha do e-mail. Não troque: se mudar, todos saem do CRM, a senha do e-mail precisa ser digitada de novo e quem tem dois fatores precisa removê-los (`./scripts/remover-2fa.sh`) e ligar outra vez. Leve o `.env` junto ao mudar de servidor |
 | `EMAIL_HOST`, `EMAIL_PORTA`, `EMAIL_USUARIO`, `EMAIL_SENHA`, `EMAIL_REMETENTE` | Opcional: caixa de e-mail que manda os códigos de senha. Prefira configurar pela tela (Configurações → Administração → E-mail do CRM), que confere antes de salvar |
-| `META_API_VERSAO` | Versão da Graph API usada pelo Instagram (padrão `v25.0`; também dá para trocar pela tela) |
 | `LOG_MAX_MB` | Tamanho máximo do `logs/crm.log` antes de virar `crm.log.1` (padrão 20) |
 
 Depois de mudar o `.env`, rode `./parar.sh && ./iniciar.sh`.
@@ -783,12 +741,13 @@ server/src/modules/agente/      ← Agente Alice (assistente pessoal de cada usu
   transcricao.js  Whisper na VPS (processo separado) · documentos.js  Word/Excel/PowerPoint em texto
 server/src/modules/ia/          ← IA de primeiro contato (Alice SDR)
   motor.js        quando atua, para e passa · prompt.js  regras e pedido ao modelo · midias.js  áudio/imagem/PDF/documento do lead
-server/src/modules/instagram/   ← Instagram (perfis da Impera pela API da Meta)
-  conexao.js      app, login, tokens, perfis · graph.js  chamadas à Meta · webhook.js  eventos · direct.js  Direct (gravar, enviar, leads)
-  sdr.js          Alice no Direct · metricas.js  conta, publicações, stories, público · anuncios.js  anúncios ligados aos perfis
-  comentarios.js · desempenho.js  números para a tela · relatorios.js  relatórios da IA · agente.js  ferramentas da assistente
+server/src/modules/instagram/   ← Instagram
+  login/          sessão do Instagram: navegador.js  entrar com @ e senha · index.js  perfis, busca e envio · motor.py  conversa com o site
+  direct.js       Direct (gravar, enviar, leads) · sdr.js  Alice no Direct · agente.js  ferramentas da assistente
+  meta.js         token e Páginas (estatísticas) · graph.js  chamadas à Meta · metricas.js  conta, publicações, stories, público
+  comentarios.js · anuncios.js · desempenho.js  números para a tela · relatorios.js  relatórios da IA
 server/src/modules/auth/permissoes.js ← permissões por pessoa (telas e funções)
-server/migrations/    ← mudanças no banco, numeradas (001_, 002_...). Só acrescentam, nunca apagam dados.
+server/migrations/    ← mudanças no banco, numeradas (001_, 002_...). Nunca apagam conversas, leads nem números.
 server/testes/        ← testes automáticos (node:test) e ferramentas de teste com dados falsos
 web/src/              ← interface React (WhatsApp em WhatsAppPagina.jsx, Conversa.jsx e web/src/components/chat/; Agente em web/src/components/ia/agente/;
                          Instagram em web/src/components/instagram/; permissões em web/src/permissoes.js e components/Permissoes.jsx)

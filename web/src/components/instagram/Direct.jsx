@@ -1,6 +1,6 @@
 // Direct do Instagram no estilo da tela de WhatsApp: conversas à esquerda, chat no meio, ficha à direita.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Search, X, ArrowLeft, PanelRightOpen, PanelRightClose, MoreVertical, Archive, ArchiveRestore, Pin, PinOff, MailOpen, Mail, Hourglass, Bot, Megaphone, Camera as IconeInstagram, Sun, Moon, ExternalLink } from 'lucide-react';
+import { Search, X, ArrowLeft, PanelRightOpen, PanelRightClose, MoreVertical, Archive, ArchiveRestore, Pin, PinOff, MailOpen, Mail, Hourglass, Bot, Camera as IconeInstagram, Sun, Moon, ExternalLink } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
 import { useEvento, useAtualizacaoPeriodica } from '../../tempoReal.js';
@@ -10,20 +10,9 @@ import PainelIg from './PainelIg.jsx';
 import { FotoContato, nomeDaConversa } from './comum.jsx';
 import logo from '../../assets/logo-impera.png';
 
-const FILTROS = ['todas', 'nao_lidas', 'responder', 'aguardando', 'alice', 'leads', 'nao_leads', 'anuncios'];
+const FILTROS = ['todas', 'nao_lidas', 'responder', 'aguardando', 'alice', 'leads', 'nao_leads'];
 const ler = (k, p) => { try { return localStorage.getItem(k) ?? p; } catch { return p; } };
 const gravar = (k, v) => { try { localStorage.setItem(k, v); } catch { /* sem armazenamento */ } };
-
-
-function Janela({ janela, t }) {
-  if (janela?.sem_limite) return null; // Direct pelo login: sem prazo para responder
-  if (!janela?.aberta) return <span className="ig-janela fechada" title={t('instagram.direct.janelaFechadaDica')}>{t('instagram.direct.janelaFechada')}</span>;
-  const h = janela.horas_restantes;
-  const texto = h < 1 ? t('instagram.direct.janelaMinutos', { n: Math.max(1, Math.round(h * 60)) })
-    : h >= 48 ? t('instagram.direct.janelaDias', { n: Math.floor(h / 24) })
-      : t('instagram.direct.janelaHoras', { n: Math.floor(h) });
-  return <span className={`ig-janela ${h < 3 ? 'acabando' : ''}`} title={t('instagram.direct.janelaDica')}>{texto}</span>;
-}
 
 function MenuConversa({ c, onFechar, onEstado, t }) {
   const ref = useRef(null);
@@ -73,9 +62,7 @@ function Item({ c, aberta, onAbrir, onEstado, varios, t }) {
           {c.ia_status === 'ativa' && <span className="tag tag-ia"><Bot size={10} /> {t('instagram.direct.aliceAtendendo')}</span>}
           {c.sugestoes > 0 && <span className="tag tag-ia"><Bot size={10} /> {t('instagram.direct.sugestao')}</span>}
           {c.aguardando && <span className="tag tag-aguardando"><i className="led led-ambar" /> {t('instagram.direct.aguardando')}</span>}
-          {c.anuncio_id && <span className="tag" title={c.anuncio_titulo || ''}><Megaphone size={10} /> {t('instagram.direct.anuncio')}</span>}
           {c.pendente && <span className="tag" title={t('instagram.direct.solicitacaoDica')}>{t('instagram.direct.solicitacao')}</span>}
-          {!c.ultima_minha && c.janela?.aberta && <Janela janela={c.janela} t={t} />}
         </span>
       </span>
       {menu && <MenuConversa c={c} onFechar={() => setMenu(false)} onEstado={onEstado} t={t} />}
@@ -216,7 +203,6 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
             <img className="chat-vazio-logo" src={logo} alt="" />
             <div className="marca marca-grande">IMPERA <span>CRM</span></div>
             <p className="suave">{t('instagram.direct.escolha')}</p>
-            <p className="suave pequeno">{t('instagram.direct.regra24h')}</p>
           </div>
         ) : (
           <>
@@ -234,7 +220,6 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
                 </span>
               </button>
               <span className="espaco" />
-              <Janela janela={conversa.janela} t={t} />
               <button type="button" className={`botao-icone ${painel ? 'ativo' : ''}`} title={painel ? t('instagram.direct.recolherFicha') : t('instagram.direct.mostrarFicha')} onClick={alternarPainel}>
                 {painel ? <PanelRightClose size={20} /> : <PanelRightOpen size={20} />}
               </button>
