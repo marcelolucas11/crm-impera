@@ -312,3 +312,14 @@
 .ig-login-intervalo select { width: auto; padding: 4px 8px; }
 .ig-login-rodape { margin: 0; font-size: 11px; }
 .ig-login .acoes-linha { flex-wrap: wrap; justify-content: flex-start; }
+
+/* Aba Conectar */
+.ig-entrar { max-width: 520px; width: 100%; margin: 0 auto; }
+.ig-entrar form { display: flex; flex-direction: column; gap: 12px; }
+.ig-entrar-espera { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 28px 0; text-align: center; }
+.ig-entrar-ok { display: flex; align-items: center; gap: 8px; color: #5fdc85; font-weight: 600; }
+.ig-entrar-tela { display: flex; flex-direction: column; gap: 10px; }
+.ig-entrar-tela img { width: 100%; max-width: 420px; align-self: center; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.16); cursor: pointer; }
+.ig-entrar form.ig-entrar-digitar { flex-direction: row; }
+.ig-entrar-digitar input { flex: 1; min-width: 0; }
+.ig-entrar-tela .acoes-linha { flex-wrap: wrap; justify-content: flex-start; }

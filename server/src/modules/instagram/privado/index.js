@@ -72,7 +72,7 @@ function marca() {
 }
 export const instalado = () => Boolean(falso) || Boolean(marca() && fs.existsSync(PYTHON()));
 
-function rodar(cmd, args, { env = {}, tempoMs = 15 * 60000 } = {}) {
+export function rodar(cmd, args, { env = {}, tempoMs = 15 * 60000 } = {}) {
   return new Promise((resolve, reject) => {
     const proc = spawn(cmd, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let saida = '';
@@ -116,6 +116,14 @@ async function instalarAgora() {
   const versao = (await rodar(PYTHON(), ['-c', 'from curl_cffi import requests; import curl_cffi; print(curl_cffi.__version__)'], { tempoMs: 120000 })).trim();
   fs.writeFileSync(MARCA(), JSON.stringify({ biblioteca: BIBLIOTECA, versao, em: agora() }));
   return versao;
+}
+
+/** Instala se faltar e espera terminar (aba Conectar) */
+export async function garantirInstalado() {
+  if (instalado()) return;
+  instalar();
+  while (instalacao.status === 'instalando') await new Promise((r) => { setTimeout(r, 500); });
+  if (instalacao.status === 'erro') throw new Error(instalacao.erro);
 }
 
 export function instalar() {
@@ -217,10 +225,12 @@ function lerAcesso(perfilId) {
   try { return JSON.parse(c.token); } catch { return null; }
 }
 
+export const proxyDoPerfil = (perfilId) => lerAcesso(perfilId)?.proxy || null;
+
 const acessoParaMotor = (perfilId) => {
   const a = lerAcesso(perfilId);
   if (!a?.sessionid) throw new ErroMotor('Perfil sem cookie de login guardado', 'login');
-  return { perfil: perfilId, sessionid: a.sessionid, cookies: a.cookies || null, proxy: a.proxy || null };
+  return { perfil: perfilId, sessionid: a.sessionid, cookies: a.cookies || null, ua: a.ua || null, proxy: a.proxy || null };
 };
 
 export const estadoDoPerfil = (perfilId) => lerEstado(chaveEstado(perfilId)) || {};
@@ -323,7 +333,7 @@ export function limparProxy(valor) {
  * Liga o Direct pelo login num perfil já conectado pela API oficial.
  * dados: { sessionid, proxy } — proxy undefined mantém o atual; '' remove.
  */
-export async function conectar(perfilId, { sessionid, proxy } = {}) {
+export async function conectar(perfilId, { sessionid, proxy, ua } = {}) {
   const perfil = obterPerfil(perfilId);
   if (!perfil.ativo) throw new ErroHttp(409, 'Conecte o perfil pela Meta primeiro (as estatísticas continuam por lá)');
   if (!instalado()) throw new ErroHttp(409, 'Instale o motor primeiro (botão "Instalar motor")');
@@ -331,6 +341,8 @@ export async function conectar(perfilId, { sessionid, proxy } = {}) {
   const acesso = {
     sessionid: sessionid ? limparSessionid(sessionid) : atual.sessionid,
     cookies: sessionid ? outrosCookies(sessionid) : atual.cookies || {},
+    // Navegador em que a sessão foi aberta (aba Conectar): o motor se apresenta igual
+    ua: sessionid ? ua || null : atual.ua || null,
     proxy: proxy === undefined ? atual.proxy || null : limparProxy(proxy),
   };
   if (!acesso.sessionid) throw new ErroHttp(400, 'Cole o sessionid do perfil');

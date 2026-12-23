@@ -6,7 +6,7 @@ A mesma pasta funciona depois na VPS da Contabo.
 
 **Versão atual: 0.49.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
 
-**Versão 0.49.0:** **Direct do Instagram com motor novo, grátis e dentro da VPS.** O motor anterior (instagrapi) fingia ser o app do celular usando o cookie do navegador, combinação que o Instagram passou a recusar. O novo fala com o **instagram.com como o próprio Chrome**, com a mesma sessão do cookie: lê a caixa a cada ~45 s e as **solicitações** a cada ~3 min, e responde texto, foto, vídeo e áudio **sem o prazo de 24 h**. Responder uma solicitação pelo CRM aceita a conversa antes. Se só as solicitações falharem, a caixa principal continua e a tela avisa. Tela, Alice, leads e estatísticas não mudam. **Depois de atualizar:** Equipe e integrações → Instagram → 4. Perfis → **Instalar motor** e cole os cookies de novo (o passo a passo está no cartão). Não é oficial: o Instagram pode pedir verificação ou restringir a conta. Veja [Direct pelo login](#direct-pelo-login-não-oficial).
+**Versão 0.49.0:** **Direct do Instagram com motor novo, grátis e dentro da VPS.** O motor anterior (instagrapi) fingia ser o app do celular usando o cookie do navegador, combinação que o Instagram passou a recusar. O novo fala com o **instagram.com como o próprio Chrome**, com a mesma sessão do cookie: lê a caixa a cada ~45 s e as **solicitações** a cada ~3 min, e responde texto, foto, vídeo e áudio **sem o prazo de 24 h**. Responder uma solicitação pelo CRM aceita a conversa antes. Se só as solicitações falharem, a caixa principal continua e a tela avisa. Tela, Alice, leads e estatísticas não mudam. **Para ligar:** nova aba **Instagram → Conectar**: digite o @ e a senha e o CRM instala o que falta, entra na conta e liga o Direct sozinho. Se o Instagram pedir código ou confirmação, a página dele aparece na própria aba para você completar. A senha não é guardada. Não é oficial: o Instagram pode pedir verificação ou restringir a conta. Veja [Direct pelo login](#direct-pelo-login-não-oficial).
 
 **Versão 0.48.0:** **Modelos de IA atualizados em todas as telas.** Todas as listas de modelo do CRM (Alice SDR, playbook, follow-up e "Aprender meu jeito", Organizador e "Criar com IA", assistente pessoal com chat, agendados e leitura do CRM, relatórios do Instagram) passam a oferecer **Claude Opus 5.6**, **Claude Sonnet 5.6** e **Claude Fable 5.2**, no lugar de Opus 5.5, Sonnet 5.5 e Fable 5.1. O **Claude Haiku 5.5** continua: é o mais recente da linha econômica. Opus e Sonnet mantêm o preço; o Fable ficou mais barato (US$ 8 / 40 por milhão de tokens, antes US$ 10 / 50). **Não precisa reconfigurar nada:** quem tinha um modelo antigo escolhido passa sozinho para o novo da mesma linha, inclusive nos agendados e no `.env`; o histórico continua mostrando o modelo que foi usado na época. No chat da assistente, o limite de cada resposta dobrou, porque os modelos novos sempre raciocinam antes de responder e isso conta no limite. Nada muda no banco.
 
@@ -604,6 +604,13 @@ Plugin que lê e responde o Direct como o instagram.com aberto no Chrome (`serve
 biblioteca [curl_cffi](https://github.com/lexiforest/curl_cffi)). As consultas do site vêm do projeto aberto
 [mautrix/meta](https://github.com/mautrix/meta). Liga por perfil, no cartão do perfil em **Equipe e integrações → Instagram → 4. Perfis**:
 
+**Jeito simples: aba Instagram → Conectar** (administrador). Digite o @ e a senha. Um navegador temporário na VPS
+(`privado/navegador.js`) abre o login verdadeiro do Instagram, preenche, e entrega a sessão ao motor; depois fecha e apaga a pasta dele.
+Código, captcha ou confirmação aparecem na aba para a pessoa completar. A senha só passa pela memória. Na primeira vez ele instala o
+motor e o navegador em `dados/instagram-login` (~250 MB, sem root). O perfil precisa já estar conectado pela Meta (estatísticas).
+
+**Jeito manual** (reserva), no cartão do perfil:
+
 1. **Instalar motor** (uma vez, 1 a 3 min): cria um Python próprio em `dados/instagram-login/venv` com a biblioteca. Usa o `python3`
    da VPS; se ele não tiver o `venv`, baixa o [uv](https://docs.astral.sh/uv/) e um Python para dentro da pasta (não precisa de root).
 2. **Cookies**: no computador, abra `instagram.com/direct/inbox` no Chrome **com o perfil certo**, F12 → **Network** → recarregue →
@@ -615,7 +622,7 @@ biblioteca [curl_cffi](https://github.com/lexiforest/curl_cffi)). As consultas d
 
 **Se um dia parar com "o Instagram recusou o pedido" ou "não reconheceu":** o site mudou. Atualize os números em `DOCS`, no começo do
 `motor.py`, com os de `pkg/messagix/graphql/docs.go` do mautrix/meta. Para testar o motor contra um Instagram falso:
-`python3 -m venv /tmp/v && /tmp/v/bin/pip install curl_cffi==0.17.1 && IG_TESTE_VENV=/tmp/v npm test` (em `server/`).
+`python3 -m venv /tmp/v && /tmp/v/bin/pip install curl_cffi==0.17.1 && IG_TESTE_VENV=/tmp/v npm test` (em `server/`; com `IG_TESTE_NAVEGADOR=1` testa também a aba Conectar).
 
 Como fica: sem prazo de 24 h para responder (o selo some), conversas em **Solicitações** aparecem com a etiqueta e responder pelo CRM
 aceita a conversa, grupos ficam só no app, fotos/vídeos temporários aparecem como aviso. Arquivos: foto, vídeo e áudio (áudio vira

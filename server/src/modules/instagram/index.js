@@ -26,6 +26,7 @@ import {
   perfisAtivos, perfilPublico, obterPerfil, atualizarPerfil, ultimosRegistros, perfilPausado, configDoPerfil, registrar, motorDoPerfil,
 } from './perfis.js';
 import * as privado from './privado/index.js';
+import * as navegador from './privado/navegador.js';
 import * as conexao from './conexao.js';
 import * as direct from './direct.js';
 import * as sdr from './sdr.js';
@@ -288,6 +289,15 @@ export default {
     // ---------------------------------------------------------------- Direct pelo login (plugin privado/, não oficial)
     r.get('/login', exigirAdmin, rota((req, res) => res.json(loginParaTela())));
     r.post('/login/instalar', exigirAdmin, rota((req, res) => { privado.instalar(); res.status(202).json(loginParaTela()); }));
+    // Aba Conectar: login com @ e senha num navegador temporário da VPS (privado/navegador.js)
+    r.get('/entrada', exigirAdmin, rota((req, res) => res.json(navegador.estado(req.user.id))));
+    r.post('/perfis/:id/entrada', exigirAdmin, rota((req, res) => res.status(202).json(navegador.entrar(req.user.id, id(req), { usuario: req.body?.usuario, senha: req.body?.senha }))));
+    r.get('/entrada/tela', exigirAdmin, rota(async (req, res) => {
+      const jpg = await navegador.quadro(req.user.id);
+      res.set('Cache-Control', 'no-store').type('image/jpeg').send(jpg);
+    }));
+    r.post('/entrada/acao', exigirAdmin, rota(async (req, res) => { await navegador.acao(req.user.id, req.body || {}); res.json({ ok: true }); }));
+    r.delete('/entrada', exigirAdmin, rota(async (req, res) => res.json(await navegador.cancelar(req.user.id))));
     r.post('/perfis/:id/login', exigirAdmin, rota(async (req, res) => {
       const b = req.body || {};
       const estado = await privado.conectar(id(req), { sessionid: b.sessionid || null, proxy: b.proxy === undefined ? undefined : String(b.proxy || '') });
@@ -424,6 +434,7 @@ export default {
 
   stop() {
     privado.pararRelogio();
+    navegador.parar().catch(() => {});
     sdr.pararRelogioSdr();
     if (relogio) clearInterval(relogio);
     relogio = null;

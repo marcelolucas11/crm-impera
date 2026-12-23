@@ -116,7 +116,7 @@ def numero_unico():
 
 
 class Cliente:
-    def __init__(self, perfil, sessionid, cookies=None, proxy=None):
+    def __init__(self, perfil, sessionid, cookies=None, proxy=None, ua=None):
         self.perfil = int(perfil)
         self.sessionid = sessionid
         self.proxy = proxy
@@ -124,6 +124,12 @@ class Cliente:
         self.cookies = {k: v for k, v in (cookies or {}).items() if v}
         self.cookies.update({"sessionid": sessionid, "ds_user_id": self.pk})
         self.claim = "0"
+        self.ua = {}
+        versao = re.search(r"Chrome/(\d+)", ua or "")
+        if versao:  # sessão aberta pela aba Conectar: mesmo navegador nas buscas
+            v = versao.group(1)
+            self.ua = {"user-agent": ua, "sec-ch-ua": f'"Chromium";v="{v}", "Not-A.Brand";v="99"', "sec-ch-ua-mobile": "?0",
+                       "sec-ch-ua-platform": '"macOS"' if "Mac OS" in ua else '"Linux"'}
         self.cfg = {}
         self.pagina_em = 0
         self.meu_fbid = None
@@ -159,7 +165,7 @@ class Cliente:
     # ---- pedido cru
     def _http(self, metodo, url, headers, dados=None, prazo=60):
         h = {"accept-language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
-             "cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()), **headers}
+             "cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()), **self.ua, **headers}
         try:
             r = self.http.request(metodo, url, headers=h, data=dados, timeout=prazo)
         except RequestException as e:
@@ -320,7 +326,7 @@ def cliente(p):
         return cl
     if not sessionid:
         raise ErroIG("Perfil sem sessão no motor", "login")
-    cl = clientes[perfil] = Cliente(perfil, sessionid, p.get("cookies"), p.get("proxy") or None)
+    cl = clientes[perfil] = Cliente(perfil, sessionid, p.get("cookies"), p.get("proxy") or None, p.get("ua"))
     return cl
 
 

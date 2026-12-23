@@ -1,7 +1,7 @@
 // Aba Instagram: Direct (como o WhatsApp, com a Alice), Comentários, Desempenho, Relatórios da IA e Ajustes.
 // Cada parte aparece só para quem tem a permissão dela (o servidor confere de novo).
 import { Component, useCallback, useEffect, useState } from 'react';
-import { MessageCircle, MessagesSquare, BarChart3, FileText, Settings, Camera as IconeInstagram } from 'lucide-react';
+import { MessageCircle, MessagesSquare, BarChart3, FileText, Settings, LogIn, Camera as IconeInstagram } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
 import { useEvento } from '../../tempoReal.js';
@@ -12,6 +12,7 @@ import Comentarios from './Comentarios.jsx';
 import Desempenho from './Desempenho.jsx';
 import Relatorios from './Relatorios.jsx';
 import Ajustes from './Ajustes.jsx';
+import Conectar from './Conectar.jsx';
 import '../disparos/disparos.css';
 import '../estatisticas/estatisticas.css';
 import './instagram.css';
@@ -55,6 +56,7 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
     pode(user, 'instagram_comentarios') && estado?.comentarios_ativo && { id: 'comentarios', icone: MessagesSquare },
     pode(user, 'instagram_desempenho') && { id: 'desempenho', icone: BarChart3 },
     pode(user, 'instagram_desempenho') && { id: 'relatorios', icone: FileText },
+    admin && { id: 'conectar', icone: LogIn },
     admin && { id: 'ajustes', icone: Settings },
   ].filter(Boolean);
   const [aba, setAbaEstado] = useState(() => ler('crm.igAba', 'direct'));
@@ -109,6 +111,7 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
           {abaAtual === 'comentarios' && <Comentarios user={user} perfis={estado.perfis} />}
           {abaAtual === 'desempenho' && <Desempenho user={user} perfis={estado.perfis} />}
           {abaAtual === 'relatorios' && <Relatorios user={user} perfis={estado.perfis} modelos={estado.modelos} modeloPadrao={estado.relatorio_modelo} />}
+          {abaAtual === 'conectar' && <Conectar perfis={estado.perfis} irParaDirect={() => setAba('direct')} />}
           {abaAtual === 'ajustes' && <Ajustes perfis={estado.perfis} aoMudar={carregar} />}
         </Protecao>
       )}
