@@ -1,5 +1,5 @@
-// Cartão do perfil → "Direct pelo login do Instagram" (plugin não oficial, motor instagrapi).
-// Instala o motor, liga com o cookie sessionid (e um proxy opcional), mostra a situação e volta para a API oficial.
+// Cartão do perfil → "Direct pelo login do Instagram" (plugin não oficial, motor web).
+// Instala o motor, liga com os cookies do navegador (e um proxy opcional), mostra a situação e volta para a API oficial.
 // Desempenho, publicações, comentários e anúncios continuam pela API oficial da Meta.
 import { useState } from 'react';
 import { Cookie, Download, RefreshCw, Power, AlertTriangle, CheckCircle2, PauseCircle, ShieldAlert } from 'lucide-react';
@@ -86,7 +86,7 @@ export default function DirectLogin({ perfil, login, instalacao, executar, ocupa
             <p className="suave pequeno">{t('instagram.login.dicaSair')}</p>
           </details>
           <label className="ig-utm">{t('instagram.login.sessionid')}
-            <CampoSecreto value={sessionid} onChange={(x) => setSessionid(x.target.value)} placeholder="1234567890%3AAbCd…" />
+            <CampoSecreto value={sessionid} onChange={(x) => setSessionid(x.target.value)} placeholder="mid=…; csrftoken=…; sessionid=…" />
           </label>
           <label className="ig-utm">{t('instagram.login.proxy')}
             <CampoSecreto value={proxy} onChange={(x) => setProxy(x.target.value)} placeholder={e.proxy ? t('instagram.login.proxyAtual', { proxy: e.proxy }) : 'http://usuario:senha@host:porta'} />
@@ -112,6 +112,7 @@ export default function DirectLogin({ perfil, login, instalacao, executar, ocupa
           <button type="button" className="btn btn-pequeno btn-perigo-leve" onClick={desligar}><Power size={13} /> {t('instagram.login.desligar')}</button>
         </div>
       )}
+      {e.ligado && e.solicitacoes_falhando && <p className="ig-login-risco pequeno"><AlertTriangle size={13} /> {t('instagram.login.solicitacoesFalhando')}</p>}
       {instalado && <p className="suave pequeno ig-login-rodape">{t('instagram.login.rodape', { versao: instalacao?.versao || '?' })}</p>}
     </div>
   );

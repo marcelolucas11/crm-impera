@@ -1,29 +1,53 @@
-# Motor do Direct pelo login do Instagram (instagrapi, não oficial).
+# Motor do Direct pelo login do Instagram (não oficial).
 #
-# Processo separado, ligado pelo CRM (privado.js). Conversa por linhas JSON:
+# Fala com o Instagram como o NAVEGADOR (instagram.com), com os cookies de uma sessão já aberta no Chrome:
+# abre /direct/inbox/, lê os códigos da página e usa as mesmas consultas (GraphQL) que o site usa.
+# A biblioteca curl_cffi faz a conexão ter a cara de um Chrome de verdade.
+# Os nomes, números (DOCS) e campos das consultas vêm do projeto aberto mautrix/meta (pacote instameow, AGPL-3.0):
+#   https://github.com/mautrix/meta — se o Instagram mudar o site, os números novos aparecem em pkg/messagix/graphql/docs.go
+#
+# Processo separado, ligado pelo CRM (index.js). Conversa por linhas JSON:
 #   entrada (stdin):  {"id": 1, "cmd": "inbox", "perfil": 3, ...}
 #   saída  (stdout):  {"id": 1, "ok": true, ...}  ou  {"id": 1, "erro": "texto", "tipo": "login|desafio|limite|..."}
 # Um pedido por vez, na ordem em que chegam (assim um envio nunca se cruza com uma busca do mesmo perfil).
-#
-# Leitura: pedidos crus à API privada (direct_v2/inbox, pending_inbox, threads) e conversão própria das mensagens,
-# para uma mudança de formato do Instagram não derrubar a caixa inteira. Envio: funções da biblioteca.
 import json
+import mimetypes
 import os
+import random
+import re
+import string
 import sys
 import time
 import traceback
+import uuid
 from pathlib import Path
+from urllib.parse import quote, unquote, urlencode, urljoin, urlparse
 
 try:
-    from instagrapi import Client
-    from instagrapi import exceptions as ex
+    from curl_cffi import requests as http
+    from curl_cffi.requests.exceptions import RequestException
 except Exception as erro:  # biblioteca não instalada ou quebrada
-    sys.stdout.write(json.dumps({"evento": "falha", "erro": f"instagrapi não carregou: {erro}"}) + "\n")
+    sys.stdout.write(json.dumps({"evento": "falha", "erro": f"curl_cffi não carregou: {erro}"}) + "\n")
     sys.stdout.flush()
     sys.exit(3)
 
+SITE = os.environ.get("IG_WEB_SITE", "https://www.instagram.com").rstrip("/")  # os testes apontam para um site falso
+RUPLOAD = os.environ.get("IG_WEB_RUPLOAD", "https://rupload.instagram.com").rstrip("/")
 PASTA_SESSOES = Path(os.environ.get("IG_PRIVADO_SESSOES", "."))
-clientes = {}  # perfil -> Client
+APP_ID = "936619743392459"  # o próprio site do Instagram
+VALIDADE_PAGINA_S = 6 * 3600  # depois disso abre a página de novo para renovar os códigos
+MIN_RECARGA_S = 10 * 60  # nunca recarrega a página mais que isso por erro
+
+DOCS = {
+    "PolarisDirectInboxQuery": "27262915580045003",
+    "IGDThreadListOffMsysPaginationQuery": "27712934271665380",
+    "IGDThreadDetailQuery": "37117700834487428",
+    "IGDirectTextSendMutation": "26911679871773184",
+    "IGDirectMediaSendMutation": "25766288509716264",
+    "useIGDirectAcceptMessageRequestMutation": "36571001125823973",
+}
+
+clientes = {}  # perfil -> Cliente
 
 
 def responder(dados):
@@ -31,97 +55,368 @@ def responder(dados):
     sys.stdout.flush()
 
 
-# ------------------------------------------------------------------ erros → tipo (o CRM decide o que fazer)
+class ErroIG(Exception):
+    """tipo: login | desafio | suspensa | bloqueio | limite | proxy | rede | formato | recusada | dados | outro"""
 
-def tipo_do_erro(e):
-    nome = type(e).__name__
-    if isinstance(e, (ex.ChallengeError,)) or "Challenge" in nome or "Captcha" in nome:
-        return "desafio"
-    if isinstance(e, ex.AccountSuspended):
-        return "suspensa"
-    if isinstance(e, (ex.LoginRequired, ex.ClientUnauthorizedError, ex.ClientLoginRequired, ex.ReloginAttemptExceeded, ex.BadCredentials)):
-        return "login"
-    if isinstance(e, ex.FeedbackRequired):
-        return "bloqueio"
-    if isinstance(e, (ex.PleaseWaitFewMinutes, ex.RateLimitError, ex.ClientThrottledError, ex.SentryBlock)):
-        return "limite"
-    if isinstance(e, (ex.ProxyAddressIsBlocked,)):
-        return "proxy"
-    if isinstance(e, (ex.ClientConnectionError, ex.ClientRequestTimeout, ex.ClientIncompleteReadError)):
-        return "rede"
-    if isinstance(e, (ex.DirectThreadNotFound, ex.NotFoundError)):
-        return "nao_existe"
-    if isinstance(e, ex.DirectMessageRequestsDisabled):
-        return "bloqueado_pela_pessoa"
-    if isinstance(e, AssertionError):
-        return "login" if "sessionid" in str(e).lower() or "login required" in str(e).lower() else "dados"
-    return "outro"
+    def __init__(self, mensagem, tipo="outro"):
+        super().__init__(mensagem)
+        self.tipo = tipo
 
 
-# ------------------------------------------------------------------ sessão
+# ------------------------------------------------------------------ página do Direct → códigos da sessão
 
-def arquivo_sessao(perfil):
-    return PASTA_SESSOES / f"perfil-{int(perfil)}.json"
+def configs_da_pagina(html):
+    """Junta os blocos ["Nome", [...], {dados}, número] que o site põe nos <script> da página"""
+    achados = {}
 
+    def olhar(v):
+        if isinstance(v, list):
+            if len(v) == 4 and isinstance(v[0], str) and isinstance(v[1], list) and isinstance(v[2], dict) and isinstance(v[3], int):
+                if v[2]:
+                    achados.setdefault(v[0], v[2])
+                return
+            for x in v:
+                olhar(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                olhar(x)
 
-def novo_cliente(proxy):
-    cl = Client()
-    cl.delay_range = [1, 3]  # pausa humana entre ações da própria biblioteca
-    if proxy:
-        cl.set_proxy(proxy)
-    return cl
-
-
-def entrar(p):
-    perfil = p["perfil"]
-    sessionid = str(p.get("sessionid") or "").strip()
-    proxy = str(p.get("proxy") or "").strip() or None
-    cl = novo_cliente(proxy)
-    arq = arquivo_sessao(perfil)
-    if arq.exists():
-        # Mesmo "aparelho" das outras vezes (o Instagram estranha aparelho novo a cada entrada)
+    for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, re.S):
+        atributos, conteudo = m.group(1), m.group(2).strip()
+        if not conteudo.startswith(("{", "[")):
+            continue
         try:
-            cl.load_settings(arq)
-            if proxy:
-                cl.set_proxy(proxy)
+            dados = json.loads(conteudo)
+        except Exception:
+            continue
+        if '"__eqmc"' in atributos and isinstance(dados, dict):
+            achados["__eqmc"] = dados
+        else:
+            olhar(dados)
+    return achados
+
+
+def tipo_do_caminho(url):
+    """Para onde o Instagram mandou a gente: login, verificação, conta suspensa..."""
+    caminho = "/" + urlparse(url).path.strip("/") + "/"
+    if "/challenge/" in caminho or "/auth_platform/" in caminho or "/checkpoint/" in caminho or caminho in (
+            "/accounts/scraping_warning/", "/accounts/update_risky_contactpoint/"):
+        return "desafio"
+    if caminho.startswith("/accounts/suspended/"):
+        return "suspensa"
+    if caminho.startswith("/accounts/login/") or caminho == "/login.php/":
+        return "login"
+    if "/consent/" in caminho:
+        return "desafio"
+    return None
+
+
+def numero_unico():
+    return str((int(time.time() * 1000) << 22) | random.getrandbits(22))
+
+
+class Cliente:
+    def __init__(self, perfil, sessionid, cookies=None, proxy=None):
+        self.perfil = int(perfil)
+        self.sessionid = sessionid
+        self.proxy = proxy
+        self.pk = unquote(sessionid).split(":")[0]
+        self.cookies = {k: v for k, v in (cookies or {}).items() if v}
+        self.cookies.update({"sessionid": sessionid, "ds_user_id": self.pk})
+        self.claim = "0"
+        self.cfg = {}
+        self.pagina_em = 0
+        self.meu_fbid = None
+        self.username = None
+        self.pedidos = 0
+        self.http = http.Session(impersonate="chrome", timeout=60, allow_redirects=False,
+                                 proxies={"http": proxy, "https": proxy} if proxy else None)
+        self.carregar()
+
+    # ---- cookies guardados (o Instagram renova alguns a cada resposta)
+    @property
+    def arquivo(self):
+        return PASTA_SESSOES / f"perfil-{self.perfil}-web.json"
+
+    def carregar(self):
+        try:
+            d = json.loads(self.arquivo.read_text())
+            if d.get("sessionid") == self.sessionid:
+                self.cookies = {**self.cookies, **d.get("cookies", {}), "sessionid": self.sessionid, "ds_user_id": self.pk}
+                self.claim = d.get("claim") or "0"
         except Exception:
             pass
-    if not sessionid:
-        raise AssertionError("Falta o sessionid")
-    cl.login_by_sessionid(sessionid)
-    PASTA_SESSOES.mkdir(parents=True, exist_ok=True)
-    cl.dump_settings(arq)
-    try:
-        os.chmod(arq, 0o600)
-    except Exception:
-        pass
-    clientes[perfil] = cl
-    return {"pk": str(cl.user_id), "username": cl.username}
+
+    def salvar(self):
+        try:
+            PASTA_SESSOES.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.arquivo, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"sessionid": self.sessionid, "cookies": self.cookies, "claim": self.claim}, f)
+        except Exception:
+            pass
+
+    # ---- pedido cru
+    def _http(self, metodo, url, headers, dados=None, prazo=60):
+        h = {"accept-language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+             "cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()), **headers}
+        try:
+            r = self.http.request(metodo, url, headers=h, data=dados, timeout=prazo)
+        except RequestException as e:
+            texto = str(e)
+            raise ErroIG(texto, "proxy" if self.proxy and "proxy" in texto.lower() else "rede")
+        apagou_sessao = False
+        for c in r.cookies.jar:
+            if c.name == "sessionid" and (not c.value or c.value == '""'):
+                apagou_sessao = True
+            elif c.name not in ("sessionid", "ds_user_id") and c.value:
+                self.cookies[c.name] = c.value
+        for linha in r.headers.get_list("set-cookie"):
+            if re.match(r'sessionid=(""|;|$)', linha.strip()):
+                apagou_sessao = True
+        self.http.cookies.clear()
+        self.claim = r.headers.get("x-ig-set-www-claim") or self.claim
+        if apagou_sessao:
+            raise ErroIG("O Instagram apagou o cookie da sessão", "login")
+        if r.status_code == 429:
+            raise ErroIG("O Instagram respondeu 429 (pedidos demais)", "limite")
+        return r
+
+    def _conferir_json(self, d, status):
+        """Avisos de conta que vêm no corpo da resposta"""
+        if not isinstance(d, dict):
+            return
+        msg = str(d.get("message") or "")
+        if msg == "login_required" or d.get("require_login"):
+            raise ErroIG("login_required", "login")
+        if msg in ("challenge_required", "checkpoint_required"):
+            raise ErroIG(msg, "desafio")
+        if msg == "feedback_required":
+            raise ErroIG(str(d.get("feedback_message") or msg), "bloqueio")
+        if d.get("redirectTo"):
+            t = tipo_do_caminho(str(d["redirectTo"]))
+            if t:
+                raise ErroIG(f"O Instagram mandou para {urlparse(str(d['redirectTo'])).path}", t)
+
+    # ---- abre a página do Direct
+    def abrir(self):
+        url = f"{SITE}/direct/inbox/"
+        for _ in range(5):
+            r = self._http("GET", url, {"sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "none",
+                                         "sec-fetch-user": "?1", "upgrade-insecure-requests": "1"})
+            if r.status_code not in (301, 302, 303, 307, 308):
+                break
+            url = urljoin(url, r.headers.get("location") or "")
+            t = tipo_do_caminho(url)
+            if t:
+                raise ErroIG(f"O Instagram mandou para {urlparse(url).path}", t)
+            if urlparse(url).hostname != urlparse(SITE).hostname:
+                raise ErroIG(f"O Instagram mandou para outro site ({urlparse(url).hostname})", "outro")
+        else:
+            raise ErroIG("O Instagram ficou redirecionando a página do Direct", "login")
+        if r.status_code >= 400:
+            raise ErroIG(f"A página do Direct respondeu {r.status_code}", "rede" if r.status_code >= 500 else "outro")
+        cfg = configs_da_pagina(r.text)
+        visitante = cfg.get("PolarisViewer") or {}
+        if not visitante.get("id"):
+            if not (cfg.get("CurrentUserInitialData") or cfg.get("LSD")):
+                raise ErroIG("Não reconheci a página do Direct (o Instagram mudou o site ou mostrou outra página)", "formato")
+            raise ErroIG("A página abriu sem a conta logada", "login")
+        self.cfg = cfg
+        self.username = (visitante.get("data") or {}).get("username")
+        self.meu_fbid = str((cfg.get("CurrentUserInitialData") or {}).get("IG_USER_EIMU") or "") or None
+        csrf = (cfg.get("InstagramSecurityConfig") or {}).get("csrf_token")
+        if csrf and not self.cookies.get("csrftoken"):
+            self.cookies["csrftoken"] = csrf
+        self.pagina_em = time.time()
+        self.salvar()
+
+    def preparar(self):
+        if not self.cfg or time.time() - self.pagina_em > VALIDADE_PAGINA_S:
+            self.abrir()
+
+    # ---- consultas do site
+    def _formulario(self):
+        self.pedidos += 1
+        site = self.cfg.get("SiteData") or {}
+        dtsg = (self.cfg.get("DTSGInitData") or {}).get("token") or (self.cfg.get("DTSGInitialData") or {}).get("token") or ""
+        n, req = self.pedidos, ""
+        while n:
+            n, resto = divmod(n, 36)
+            req = (string.digits + string.ascii_lowercase)[resto] + req
+        f = {
+            "__d": "www", "__user": (self.cfg.get("CurrentUserInitialData") or {}).get("USER_ID") or "0", "__a": "1", "__req": req,
+            "__hs": site.get("haste_session"), "dpr": "1",
+            "__ccg": (self.cfg.get("WebConnectionClassServerGuess") or {}).get("connectionClass"),
+            "__rev": site.get("__spin_r"), "__hsi": site.get("hsi"),
+            "fb_dtsg": dtsg, "jazoest": "2" + str(sum(ord(c) for c in dtsg)) if dtsg else None,
+            "lsd": (self.cfg.get("LSD") or {}).get("token"),
+            "__spin_r": site.get("__spin_r"), "__spin_b": site.get("__spin_b"), "__spin_t": site.get("__spin_t"),
+        }
+        eqmc = re.search(r"__comet_req=(\d+)", str((self.cfg.get("__eqmc") or {}).get("u") or ""))
+        if eqmc:
+            f["__comet_req"] = eqmc.group(1)
+        return {k: str(v) for k, v in f.items() if v not in (None, "")}
+
+    def _headers_xhr(self, **extra):
+        h = {"accept": "*/*", "origin": SITE, "referer": f"{SITE}/direct/inbox/", "sec-fetch-dest": "empty", "sec-fetch-mode": "cors",
+             "sec-fetch-site": "same-origin", "sec-fetch-user": None, "upgrade-insecure-requests": None, "priority": "u=1, i",
+             "x-ig-app-id": str((self.cfg.get("CurrentUserInitialData") or {}).get("APP_ID") or APP_ID), "x-asbd-id": "359341",
+             "x-ig-www-claim": self.claim, "x-csrftoken": self.cookies.get("csrftoken") or "",
+             "x-fb-lsd": (self.cfg.get("LSD") or {}).get("token") or ""}
+        h.update(extra)
+        return h
+
+    def _json(self, r):
+        t = tipo_do_caminho(r.headers.get("location") or "") if 300 <= r.status_code < 400 else None
+        if t:
+            raise ErroIG(f"O Instagram mandou para {urlparse(r.headers.get('location')).path}", t)
+        texto = r.text
+        if texto.startswith("for (;;);"):
+            texto = texto[9:]
+        try:
+            d = json.loads(texto)
+        except Exception:
+            raise ErroIG(f"Resposta inesperada do Instagram (HTTP {r.status_code})", "rede" if r.status_code >= 500 else "formato")
+        self._conferir_json(d, r.status_code)
+        return d
+
+    def graphql(self, nome, variaveis, repetir=True):
+        self.preparar()
+        corpo = {**self._formulario(), "fb_api_caller_class": "RelayModern", "fb_api_req_friendly_name": nome,
+                 "server_timestamps": "true", "variables": json.dumps(variaveis, ensure_ascii=False, separators=(",", ":")), "doc_id": DOCS[nome]}
+        r = self._http("POST", f"{SITE}/api/graphql", self._headers_xhr(**{
+            "content-type": "application/x-www-form-urlencoded", "x-fb-friendly-name": nome}), urlencode(corpo))
+        d = self._json(r)
+        codigos = {d.get("error")} | {e.get("code") for e in d.get("errors") or [] if isinstance(e, dict)}
+        detalhe = str(d.get("errorSummary") or d.get("errorDescription") or next(
+            (e.get("summary") or e.get("message") for e in d.get("errors") or [] if isinstance(e, dict)), "") or "")[:200]
+        if 1675004 in codigos:
+            raise ErroIG(detalhe or "Pedidos demais", "limite")
+        if 1357001 in codigos:
+            raise ErroIG(detalhe or "O Instagram pediu para entrar de novo", "login")
+        if 1357004 in codigos and repetir and time.time() - self.pagina_em > MIN_RECARGA_S:
+            self.abrir()  # "recarregue a página": os códigos venceram
+            return self.graphql(nome, variaveis, repetir=False)
+        dados = d.get("data")
+        if not dados or not any(v is not None for v in dados.values()):
+            raise ErroIG(f"{nome}: {detalhe or 'o Instagram não devolveu dados'} ({', '.join(str(c) for c in codigos if c) or r.status_code})", "recusada")
+        return dados
+
+    def api_v1(self, caminho, params):
+        """Endereço antigo do site (só reserva)"""
+        self.preparar()
+        r = self._http("GET", f"{SITE}/api/v1/{caminho}?{urlencode(params)}", self._headers_xhr(**{"x-requested-with": "XMLHttpRequest"}))
+        d = self._json(r)
+        if r.status_code >= 400:
+            raise ErroIG(f"{caminho}: HTTP {r.status_code}", "recusada")
+        return d
 
 
 def cliente(p):
-    cl = clientes.get(p["perfil"])
-    if cl is None:
-        if p.get("sessionid"):
-            entrar(p)
-            cl = clientes[p["perfil"]]
-        else:
-            raise ex.LoginRequired("Perfil sem sessão no motor")
+    perfil, sessionid = p["perfil"], str(p.get("sessionid") or "").strip()
+    cl = clientes.get(perfil)
+    if cl and (not sessionid or (cl.sessionid == sessionid and cl.proxy == (p.get("proxy") or None))):
+        return cl
+    if not sessionid:
+        raise ErroIG("Perfil sem sessão no motor", "login")
+    cl = clientes[perfil] = Cliente(perfil, sessionid, p.get("cookies"), p.get("proxy") or None)
     return cl
 
 
-def salvar_sessao(perfil):
-    cl = clientes.get(perfil)
-    if cl is None:
-        return
-    try:
-        cl.dump_settings(arquivo_sessao(perfil))
-    except Exception:
-        pass
+# ------------------------------------------------------------------ mensagens do site → formato do CRM
+
+def url_do_anexo(a):
+    return a.get("attachment_cdn_url") or a.get("preview_cdn_url") or None
 
 
-# ------------------------------------------------------------------ mensagens cruas → formato do CRM
+def converter_mensagem(m, meu_pk, meu_fbid):
+    """Mensagem do site (Slide...) → formato do CRM. None = aviso do sistema"""
+    remetente = m.get("sender") or {}
+    pk = str(remetente.get("igid") or (remetente.get("user_dict") or {}).get("pk") or "")
+    fbid = str(m.get("sender_fbid") or "")
+    d = {
+        "mid": str(m.get("id") or m.get("message_id")),
+        "de_mim": bool((pk and pk == str(meu_pk)) or (meu_fbid and fbid == str(meu_fbid))),
+        "timestamp_us": int(m.get("timestamp_ms") or 0) * 1000,
+        "texto": m.get("text_body") or None, "anexos": [], "story": None, "nao_suportada": False, "reacoes": [],
+        "resposta_mid": str(m.get("replied_to_message_id") or "") or None,
+    }
+    for r in m.get("reactions") or []:
+        d["reacoes"].append({"de": str(meu_pk) if meu_fbid and str(r.get("sender_fbid")) == str(meu_fbid) else str(r.get("sender_fbid")),
+                             "emoji": r.get("reaction")})
+    c = m.get("content") or {}
+    tipo = str(c.get("__typename") or "")
+    if tipo == "SlideMessageAdminText":
+        return None
+    if tipo == "SlideMessageText":
+        d["texto"] = c.get("text_body") or d["texto"]
+    elif tipo in ("SlideMessageImageContent", "SlideMessageVideosContent", "SlideMessageMultiMediaContent"):
+        for a in c.get("attachments") or c.get("videos") or c.get("ordered_photo_video_attachments") or []:
+            video = "Video" in str(a.get("__typename") or "") or "Videos" in tipo or bool(a.get("dash_manifest"))
+            if url_do_anexo(a):
+                d["anexos"].append({"tipo": "video" if video else "imagem", "url": url_do_anexo(a)})
+    elif tipo == "SlideMessageAudiosContent":
+        d["anexos"] = [{"tipo": "audio", "url": a["attachment_cdn_url"], "mime": "audio/mp4"} for a in c.get("audio_attachments") or [] if a.get("attachment_cdn_url")]
+    elif tipo == "SlideMessageAnimatedMediaContent":
+        for a in c.get("animated_media") or []:
+            url = a.get("attachment_webp_url") or a.get("preview_cdn_url")
+            if url:
+                d["anexos"].append({"tipo": "imagem", "url": url})
+    elif "Sticker" in tipo and c.get("preview_url"):
+        d["anexos"].append({"tipo": "imagem", "url": c["preview_url"]})
+    elif tipo in ("SlideMessageRavenImageContent", "SlideMessageRavenVideoContent"):
+        d["nao_suportada"] = True
+        d["texto"] = "Foto ou vídeo temporário (só abre no app)"
+    elif tipo == "SlideMessageXMAContent":
+        x = c.get("xma") or {}
+        alvo = x.get("target_url") or ""
+        previa = (x.get("preview_image") or x.get("xmaPreviewImage") or {}).get("url")
+        titulo = x.get("title_text") or x.get("xmaTitle") or x.get("header_title_text") or x.get("caption_body_text")
+        d["texto"] = c.get("xma_text_body") or d["texto"]
+        if "/stories/" in alvo:
+            d["story"] = {"tipo": "resposta", "url": previa}
+        elif alvo:
+            d["anexos"].append({"tipo": "reel" if "/reel/" in alvo else "post" if "/p/" in alvo else "compartilhamento", "url": alvo,
+                                "nome": str(titulo)[:120] if titulo else None})
+        elif previa:
+            d["anexos"].append({"tipo": "imagem", "url": previa})
+    if not d["texto"] and not d["anexos"] and not d["story"]:
+        d["nao_suportada"] = True
+        d["texto"] = m.get("igd_snippet") or None
+    return d
 
+
+def converter_conversa(info, meu_pk, meu_fbid, pendente=False):
+    meu_fbid = meu_fbid or str((info.get("viewer") or {}).get("interop_messaging_user_fbid") or "") or None
+    users = []
+    for u in info.get("users") or []:
+        pk = str((u or {}).get("pk") or (u or {}).get("id") or "")
+        if pk and pk != str(meu_pk):
+            users.append({"pk": pk, "username": u.get("username"), "nome": u.get("full_name"), "foto": u.get("profile_pic_url"),
+                          "verificado": bool(u.get("is_verified"))})
+    itens = []
+    lista = info.get("slide_messages") or {}
+    for e in lista.get("edges") or []:
+        m = (e or {}).get("node") or {}
+        try:
+            d = converter_mensagem(m, meu_pk, meu_fbid)
+        except Exception as err:
+            d = {"mid": str(m.get("id")), "de_mim": bool(meu_fbid) and str(m.get("sender_fbid")) == meu_fbid, "timestamp_us": int(m.get("timestamp_ms") or 0) * 1000,
+                 "texto": m.get("text_body"), "anexos": [], "story": None, "nao_suportada": True, "reacoes": [], "resposta_mid": None, "erro": str(err)[:120]}
+        if d:
+            itens.append(d)
+    pagina = lista.get("page_info") or {}
+    return {
+        "thread_id": str(info.get("id") or info.get("thread_fbid")),
+        "grupo": bool(info.get("is_group")) or len(users) > 1,
+        "pendente": pendente or info.get("system_folder") in ("PENDING", "SPAM") or info.get("folder") == "PENDING",
+        "ultima_us": int(info.get("last_activity_timestamp_ms") or 0) * 1000,
+        "usuarios": users, "itens": itens, "tem_mais": bool(pagina.get("has_next_page") or pagina.get("has_previous_page")), "cursor": None,
+    }
+
+
+# Formato antigo do site (direct_v2): só para o caminho reserva das solicitações
 def primeira_url(lista):
     for c in lista or []:
         if isinstance(c, dict) and c.get("url"):
@@ -156,7 +451,7 @@ def link_do_post(m):
 def converter_item(item, meu_pk):
     tipo_ig = item.get("item_type") or ""
     d = {
-        "mid": str(item.get("item_id")),
+        "mid": str(item.get("message_id") or item.get("item_id")),
         "de_mim": str(item.get("user_id")) == str(meu_pk),
         "timestamp_us": int(item.get("timestamp") or 0),
         "texto": None,
@@ -256,7 +551,7 @@ def converter_thread(t, meu_pk):
                           "timestamp_us": int(it.get("timestamp") or 0), "texto": None, "anexos": [], "story": None,
                           "nao_suportada": True, "reacoes": [], "resposta_mid": None, "erro": str(e)[:120]})
     return {
-        "thread_id": str(t.get("thread_id")),
+        "thread_id": str(t.get("thread_v2_id") or t.get("thread_id")),
         "grupo": bool(t.get("is_group")) or len(users) > 1,
         "pendente": bool(t.get("pending")),
         "ultima_us": int(t.get("last_activity_at") or 0),
@@ -269,123 +564,168 @@ def converter_thread(t, meu_pk):
 
 # ------------------------------------------------------------------ comandos
 
+RELAY_CAIXA = {
+    "__relay_internal__pv__IGDPinnedThreadsRenderEnabledGKrelayprovider": True,
+    "__relay_internal__pv__IGDMaxUnreadMessagesCountrelayprovider": 5,
+    "__relay_internal__pv__PolarisAIGMAccountLabelEnabledrelayprovider": False,
+    "__relay_internal__pv__IGDThreadListActionsEnabledGKrelayprovider": True,
+}
+
+
 def cmd_entrar(p):
-    return entrar(p)
+    clientes.pop(p["perfil"], None)
+    cl = cliente(p)
+    cl.abrir()
+    return {"pk": cl.pk, "username": cl.username}
 
 
 def cmd_sair(p):
     clientes.pop(p["perfil"], None)
     if p.get("apagar_sessao"):
-        try:
-            arquivo_sessao(p["perfil"]).unlink()
-        except FileNotFoundError:
-            pass
+        for nome in (f"perfil-{int(p['perfil'])}-web.json", f"perfil-{int(p['perfil'])}.json"):
+            (PASTA_SESSOES / nome).unlink(missing_ok=True)
     return {}
+
+
+def conversas_da_lista(cl, caixa, pendente=False):
+    lista = (caixa or {}).get("threads_by_folder") or {}
+    infos = [((e or {}).get("node") or {}).get("as_ig_direct_thread") for e in lista.get("edges") or []]
+    if not pendente:
+        infos += [(t or {}).get("as_ig_direct_thread") for t in caixa.get("pinned_threads_v2") or []]
+    pagina = lista.get("page_info") or {}
+    return [converter_conversa(i, cl.pk, cl.meu_fbid, pendente) for i in infos if i], (pagina.get("end_cursor") if pagina.get("has_next_page") else None)
+
+
+def pagina_da_caixa(cl, pasta, cursor):
+    d = cl.graphql("IGDThreadListOffMsysPaginationQuery", {
+        "count": 20, "cursor": cursor, "folder": pasta, "newer_than_timestamp_ms": None, "id": cl.meu_fbid, **RELAY_CAIXA})
+    return conversas_da_lista(cl, d.get("fetch__SlideMailbox") or {}, pasta == "PENDING")
+
+
+def solicitacoes(cl):
+    """Solicitações de mensagem. O caminho do site não é documentado: tenta a pasta PENDING e depois o endereço antigo."""
+    falhas = []
+    for nome, fn in (
+        ("lista", lambda: pagina_da_caixa(cl, "PENDING", None)[0]),
+        ("reserva", lambda: [converter_thread({**t, "pending": True}, cl.pk) for t in
+                             (cl.api_v1("direct_v2/pending_inbox/", {"persistentBadging": "true", "limit": "20", "thread_message_limit": "10"}).get("inbox") or {}).get("threads") or []]),
+    ):
+        try:
+            return fn()
+        except ErroIG as e:
+            if e.tipo in ("login", "desafio", "suspensa", "limite", "bloqueio", "proxy"):
+                raise
+            falhas.append(f"{nome}: {e}")
+    raise ErroIG(" | ".join(falhas)[:380], "recusada")
 
 
 def cmd_inbox(p):
     cl = cliente(p)
     limite = max(1, min(int(p.get("limite") or 20), 100))
-    por_thread = max(1, min(int(p.get("msgs") or 10), 20))
-    pendentes = bool(p.get("pendentes"))
-    caminho = "direct_v2/pending_inbox/" if pendentes else "direct_v2/inbox/"
-    threads = []
-    cursor = None
-    while len(threads) < limite:
-        params = {
-            "visual_message_return_type": "unseen",
-            "persistentBadging": "true",
-            "is_prefetching": "false",
-            "limit": str(min(20, limite)),
-            "thread_message_limit": str(por_thread),
-        }
-        if not pendentes:
-            params.update({"eb_device_id": "0", "igd_request_log_tracking_id": cl.generate_uuid(), "fetch_reason": "initial_snapshot" if not cursor else "page_scroll", "no_pending_badge": "true"})
-        if cursor:
-            params.update({"cursor": cursor, "direction": "older"})
-        r = cl.private_request(caminho, params=params)
-        inbox = r.get("inbox") or {}
-        for t in inbox.get("threads") or []:
-            threads.append(converter_thread(t, cl.user_id))
-        cursor = inbox.get("oldest_cursor")
-        if not cursor or not inbox.get("has_older"):
-            break
-        time.sleep(1.5)
-    salvar_sessao(p["perfil"])
-    return {"threads": threads[:limite], "meu_pk": str(cl.user_id)}
+    if p.get("pendentes"):
+        return {"threads": solicitacoes(cl)[:limite], "meu_pk": cl.pk}
+    cl.preparar()
+    aparelho = (cl.cfg.get("IGDMqttWebDeviceID") or {}).get("clientId") or str(uuid.uuid4())
+    d = cl.graphql("PolarisDirectInboxQuery", {
+        "device_id_for_iris_subscription": aparelho, "__relay_internal__pv__IGDIsProfessionalAccountGKrelayprovider": False, **RELAY_CAIXA})
+    caixa = d.get("get_slide_mailbox_for_iris_subscription")
+    if not isinstance(caixa, dict):
+        raise ErroIG("A caixa do Direct veio vazia", "formato")
+    threads, cursor = conversas_da_lista(cl, caixa)
+    if not cl.meu_fbid:
+        lista = (caixa.get("threads_by_folder") or {}).get("edges") or []
+        cl.meu_fbid = next((str(v) for e in lista for v in [(((e or {}).get("node") or {}).get("as_ig_direct_thread") or {}).get("viewer", {}).get("interop_messaging_user_fbid")] if v), None)
+    while cursor and len(threads) < limite and limite > 20 and cl.meu_fbid:
+        time.sleep(random.uniform(1.5, 3))
+        try:
+            mais, cursor = pagina_da_caixa(cl, "INBOX", cursor)
+        except ErroIG as e:
+            if e.tipo in ("login", "desafio", "suspensa", "limite", "bloqueio"):
+                raise
+            break  # sem as conversas mais antigas, mas com as recentes
+        threads += mais
+    vistos, unicas = set(), []
+    for t in threads:
+        if t["thread_id"] not in vistos:
+            vistos.add(t["thread_id"])
+            unicas.append(t)
+    cl.salvar()
+    return {"threads": unicas[:limite], "meu_pk": cl.pk}
 
 
 def cmd_thread(p):
     cl = cliente(p)
-    quantos = max(1, min(int(p.get("quantos") or 40), 200))
-    itens = []
-    cursor = None
-    t = None
-    while len(itens) < quantos:
-        params = {"visual_message_return_type": "unseen", "direction": "older", "limit": "20"}
-        if cursor:
-            params["cursor"] = cursor
-        r = cl.private_request(f"direct_v2/threads/{p['thread_id']}/", params=params)
-        t = r.get("thread") or {}
-        itens.extend(t.get("items") or [])
-        cursor = t.get("oldest_cursor")
-        if not cursor or not t.get("has_older"):
-            break
-        time.sleep(1.5)
-    t = dict(t or {})
-    t["items"] = itens[:quantos]
-    return {"thread": converter_thread(t, cl.user_id)}
+    d = cl.graphql("IGDThreadDetailQuery", {
+        "min_uq_seq_id": None, "thread_fbid": str(p["thread_id"]), "__relay_internal__pv__IGDEnableOffMsysChatThemesQErelayprovider": False,
+        "__relay_internal__pv__IGDInitialMessagePageCountrelayprovider": 20, "__relay_internal__pv__PolarisAIGMAccountLabelEnabledrelayprovider": False})
+    info = (d.get("get_slide_thread_nullable") or {}).get("as_ig_direct_thread")
+    if not info:
+        raise ErroIG("Conversa não encontrada", "nao_existe")
+    return {"thread": converter_conversa(info, cl.pk, cl.meu_fbid)}
 
 
-def alvo(p):
-    if p.get("thread_id"):
-        return {"thread_ids": [int(p["thread_id"])]}
-    return {"user_ids": [int(p["user_pk"])]}
+def aceitar(cl, p):
+    """Conversa em solicitações: o site só deixa responder depois de aceitar"""
+    if p.get("pendente") and p.get("thread_id"):
+        cl.graphql("useIGDirectAcceptMessageRequestMutation", {
+            "thread_fbid": str(p["thread_id"]), "ig_inbox_folder": None, "offline_threading_id": numero_unico()})
+
+
+def enviada(d, campo):
+    m = d.get(campo) or {}
+    if not (m.get("id") or m.get("message_id")):
+        raise ErroIG("O Instagram não confirmou o envio", "recusada")
+    return str(m.get("id") or m.get("message_id"))
 
 
 def cmd_enviar_texto(p):
     cl = cliente(p)
-    m = cl.direct_send(str(p["texto"]), **alvo(p))
-    salvar_sessao(p["perfil"])
-    return {"mid": str(m.id), "thread_id": str(m.thread_id) if m.thread_id else None}
+    aceitar(cl, p)
+    d = cl.graphql("IGDirectTextSendMutation", {
+        "ig_thread_igid": str(p["thread_id"]) if p.get("thread_id") else None, "offline_threading_id": numero_unico(),
+        "recipient_igids": None if p.get("thread_id") else [str(p["user_pk"])], "replied_to_client_context": None, "replied_to_item_id": None,
+        "reply_to_message_id": None, "sampled": None, "text": {"sensitive_string_value": str(p["texto"])}, "mentions": None,
+        "mentioned_user_ids": None, "commands": None, "forwarded_from_thread_id": None, "is_forwarded_from_own_message": None,
+        "send_attribution": "igd_web_chat_tab:in_thread"})
+    cl.salvar()
+    return {"mid": enviada(d, "xig_direct_text_send_with_slide_messaging_response"), "thread_id": str(p["thread_id"]) if p.get("thread_id") else None}
 
 
 def cmd_enviar_arquivo(p):
     cl = cliente(p)
+    cl.preparar()
+    aceitar(cl, p)
     caminho = Path(p["caminho"])
     tipo = p.get("tipo")
-    if tipo == "imagem":
-        m = cl.direct_send_photo(caminho, **alvo(p))
-    elif tipo == "video":
-        m = cl.direct_send_video(caminho, **alvo(p))
-    elif tipo == "audio":
-        m = cl.direct_send_voice(caminho, **alvo(p))
-    else:
-        raise AssertionError("O Instagram só aceita foto, vídeo ou áudio no Direct")
-    salvar_sessao(p["perfil"])
-    return {"mid": str(m.id), "thread_id": str(m.thread_id) if m.thread_id else None}
-
-
-def cmd_visto(p):
-    cl = cliente(p)
-    cl.direct_send_seen(int(p["thread_id"]))
-    return {}
-
-
-def cmd_aprovar(p):
-    cl = cliente(p)
-    cl.direct_pending_approve(int(p["thread_id"]))
-    return {}
+    if tipo not in ("imagem", "video", "audio"):
+        raise ErroIG("O Instagram só aceita foto, vídeo ou áudio no Direct", "dados")
+    dados = caminho.read_bytes()
+    mime = {"video": "video/mp4", "audio": "audio/mp4"}.get(tipo) or mimetypes.guess_type(caminho.name)[0] or "image/jpeg"
+    pasta, cabecalho = {"imagem": ("messenger_image", {"image_type": "FILE_ATTACHMENT"}), "video": ("messenger_video", {"video_type": "FILE_ATTACHMENT"}),
+                        "audio": ("messenger_audio", {"audio_type": "fb_voice_message"})}[tipo]
+    h = cl._headers_xhr(**{"referer": f"{SITE}/", "sec-fetch-site": "same-site", "x-ig-d": "www", "ig-u-ds-user-id": cl.pk, "offset": "0",
+                           "x-entity-length": str(len(dados)), "x-entity-name": quote(caminho.name), "x-entity-type": mime,
+                           "content-type": "application/octet-stream", **cabecalho})
+    for k in ("x-csrftoken", "x-ig-www-claim", "x-ig-app-id", "x-fb-lsd", "x-asbd-id"):
+        h[k] = None
+    r = cl._http("POST", f"{RUPLOAD}/{pasta}/{uuid.uuid4()}?{urlencode(cl._formulario())}", h, dados, prazo=240)
+    d = cl._json(r)
+    if not d.get("media_id"):
+        raise ErroIG(f"O Instagram recusou o arquivo: {str((d.get('debug_info') or {}).get('message') or r.status_code)[:200]}", "recusada")
+    d = cl.graphql("IGDirectMediaSendMutation", {
+        "attachment_fbid": str(d["media_id"]), "thread_id": str(p["thread_id"]), "offline_threading_id": numero_unico(),
+        "reply_to_message_id": None, "forwarded_from_thread_id": None, "is_forwarded_from_own_message": None})
+    cl.salvar()
+    return {"mid": enviada(d, "xig_direct_media_send_with_slide_messaging_response"), "thread_id": str(p["thread_id"])}
 
 
 def cmd_ping(p):
-    return {"versao": getattr(sys.modules.get("instagrapi"), "__version__", None), "perfis": list(clientes.keys())}
+    return {"versao": getattr(sys.modules.get("curl_cffi"), "__version__", None), "perfis": list(clientes.keys())}
 
 
 COMANDOS = {
     "entrar": cmd_entrar, "sair": cmd_sair, "inbox": cmd_inbox, "thread": cmd_thread,
-    "enviar_texto": cmd_enviar_texto, "enviar_arquivo": cmd_enviar_arquivo, "visto": cmd_visto,
-    "aprovar": cmd_aprovar, "ping": cmd_ping,
+    "enviar_texto": cmd_enviar_texto, "enviar_arquivo": cmd_enviar_arquivo, "ping": cmd_ping,
 }
 
 
@@ -409,11 +749,10 @@ def main():
             r.update({"id": pid, "ok": True})
             responder(r)
         except Exception as e:
-            tipo = tipo_do_erro(e)
+            tipo = e.tipo if isinstance(e, ErroIG) else "outro"
             if tipo in ("login", "desafio", "suspensa"):
                 clientes.pop(p.get("perfil"), None)
-            msg = str(e) or type(e).__name__
-            responder({"id": pid, "erro": msg[:400], "tipo": tipo, "classe": type(e).__name__,
+            responder({"id": pid, "erro": (str(e) or type(e).__name__)[:400], "tipo": tipo,
                        "detalhe": traceback.format_exc(limit=3)[-600:] if tipo == "outro" else None})
 
 

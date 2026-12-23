@@ -1,6 +1,6 @@
-// Plugin "Direct pelo login do Instagram" (não oficial): o CRM entra no perfil como o app do celular, usando o cookie
-// sessionid, e lê/responde o Direct sem a Análise do app da Meta e sem a janela de 24 h.
-//  - Motor em Python (biblioteca instagrapi), num processo separado (motor.py). Instalado sob demanda pelo botão
+// Plugin "Direct pelo login do Instagram" (não oficial): o CRM entra no perfil como o navegador, usando os cookies
+// de uma sessão aberta no Chrome, e lê/responde o Direct sem a Análise do app da Meta e sem a janela de 24 h.
+//  - Motor em Python (biblioteca curl_cffi, que conversa com o site como o Chrome), num processo separado (motor.py). Instalado sob demanda pelo botão
 //    "Instalar motor", numa pasta própria (dados/instagram-login) que as atualizações do CRM não apagam.
 //  - Liga por perfil (ig_perfis.config.direct_motor = 'login'). Desempenho, publicações, comentários e anúncios
 //    continuam pela API oficial; só o Direct muda de caminho. Desligar volta tudo para a API oficial.
@@ -28,7 +28,8 @@ import {
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const MOTOR_PY = path.join(AQUI, 'motor.py');
-export const VERSAO_BIBLIOTECA = '3.2.8';
+const BIBLIOTECA = 'curl_cffi';
+export const VERSAO_BIBLIOTECA = '0.17.1';
 export const PASTA = () => process.env.IG_LOGIN_DIR || path.join(path.dirname(config.dbFile), 'instagram-login');
 const VENV = () => path.join(PASTA(), 'venv');
 const PYTHON = () => path.join(VENV(), process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
@@ -58,11 +59,18 @@ let falso = null;
 /** Testes: troca o motor Python por fn(cmd, dados) => resposta (ou lança ErroMotor) */
 export function definirMotorFalso(fn) { falso = fn; }
 
-// ------------------------------------------------------------------ instalação (Python + instagrapi numa pasta própria)
+// ------------------------------------------------------------------ instalação (Python + curl_cffi numa pasta própria)
 
 let instalacao = { status: 'parada' }; // parada | instalando | ok | erro
 
-export const instalado = () => Boolean(falso) || (fs.existsSync(MARCA()) && fs.existsSync(PYTHON()));
+/** O que está instalado. O motor antigo (instagrapi) não serve mais: a tela volta a mostrar "Instalar motor" */
+function marca() {
+  try {
+    const m = JSON.parse(fs.readFileSync(MARCA(), 'utf8'));
+    return m.biblioteca === BIBLIOTECA && m.versao === VERSAO_BIBLIOTECA ? m : null;
+  } catch { return null; }
+}
+export const instalado = () => Boolean(falso) || Boolean(marca() && fs.existsSync(PYTHON()));
 
 function rodar(cmd, args, { env = {}, tempoMs = 15 * 60000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -83,7 +91,7 @@ function rodar(cmd, args, { env = {}, tempoMs = 15 * 60000 } = {}) {
 
 async function instalarAgora() {
   fs.mkdirSync(PASTA(), { recursive: true });
-  const pacote = `instagrapi==${VERSAO_BIBLIOTECA}`;
+  const pacote = `${BIBLIOTECA}==${VERSAO_BIBLIOTECA}`;
   const tentativas = [];
   // 1) Python da própria VPS (python3 -m venv)
   try {
@@ -105,8 +113,8 @@ async function instalarAgora() {
       throw new Error(`Não consegui instalar o motor. ${tentativas.join(' | ')}`.slice(0, 900));
     }
   }
-  const versao = (await rodar(PYTHON(), ['-c', 'import instagrapi, importlib.metadata as m; print(m.version("instagrapi"))'], { tempoMs: 120000 })).trim();
-  fs.writeFileSync(MARCA(), JSON.stringify({ versao, em: agora() }));
+  const versao = (await rodar(PYTHON(), ['-c', 'from curl_cffi import requests; import curl_cffi; print(curl_cffi.__version__)'], { tempoMs: 120000 })).trim();
+  fs.writeFileSync(MARCA(), JSON.stringify({ biblioteca: BIBLIOTECA, versao, em: agora() }));
   return versao;
 }
 
@@ -117,7 +125,7 @@ export function instalar() {
   instalarAgora()
     .then((versao) => {
       instalacao = { status: 'ok', versao, fim: agora() };
-      registrar(null, 'conexao', `Motor do Direct pelo login instalado (instagrapi ${versao})`);
+      registrar(null, 'conexao', `Motor do Direct pelo login instalado (${BIBLIOTECA} ${versao})`);
     })
     .catch((err) => {
       instalacao = { status: 'erro', erro: err.message, fim: agora() };
@@ -128,8 +136,7 @@ export function instalar() {
 }
 
 export function estadoInstalacao() {
-  let versao = null;
-  try { versao = JSON.parse(fs.readFileSync(MARCA(), 'utf8')).versao; } catch { /* não instalado */ }
+  const versao = marca()?.versao || null;
   return { instalado: instalado(), versao, ...instalacao, ...(instalacao.status === 'parada' && instalado() ? { status: 'ok' } : {}) };
 }
 
@@ -213,7 +220,7 @@ function lerAcesso(perfilId) {
 const acessoParaMotor = (perfilId) => {
   const a = lerAcesso(perfilId);
   if (!a?.sessionid) throw new ErroMotor('Perfil sem cookie de login guardado', 'login');
-  return { perfil: perfilId, sessionid: a.sessionid, proxy: a.proxy || null };
+  return { perfil: perfilId, sessionid: a.sessionid, cookies: a.cookies || null, proxy: a.proxy || null };
 };
 
 export const estadoDoPerfil = (perfilId) => lerEstado(chaveEstado(perfilId)) || {};
@@ -240,6 +247,7 @@ export function estadoParaTela(perfilId) {
     parado: Boolean(e.parado), erro: e.erro || null, erro_tipo: e.erro_tipo || null, erro_em: e.erro_em || null,
     pausado_ate: e.pausado_ate && e.pausado_ate > agora() ? e.pausado_ate : null,
     intervalo_seg: intervaloDoPerfil(p), historico_em: e.historico_em || null,
+    solicitacoes_falhando: Boolean(e.pendentes_erro),
   };
 }
 
@@ -253,6 +261,8 @@ function explicar(err) {
     bloqueio: 'O Instagram bloqueou ações por um tempo ("tente mais tarde"). O CRM espera 1 hora antes de tentar de novo.',
     limite: 'O Instagram pediu para ir mais devagar. O CRM espera 30 minutos antes de tentar de novo.',
     proxy: 'O proxy foi recusado pelo Instagram. Troque o proxy ou deixe em branco.',
+    formato: 'O Instagram respondeu de um jeito que o CRM não reconheceu (o site pode ter mudado). O CRM tenta de novo na próxima busca.',
+    recusada: `O Instagram recusou o pedido. ${base}`.trim(),
     rede: 'Sem resposta do Instagram agora (rede). Tenta de novo na próxima busca.',
     instalacao: base || 'O motor não está instalado.',
     bloqueado_pela_pessoa: 'Essa pessoa não aceita mensagens deste perfil.',
@@ -288,6 +298,18 @@ export function limparSessionid(valor) {
   return s;
 }
 
+// Cookies do site que acompanham o sessionid (o resto do que for colado é ignorado)
+const COOKIES_UTEIS = ['csrftoken', 'mid', 'ig_did', 'datr', 'rur', 'ig_nrcb'];
+/** Se a pessoa colou a linha "cookie:" inteira, aproveita os outros cookies do mesmo navegador. Só o sessionid também serve. */
+export function outrosCookies(valor) {
+  const r = {};
+  for (const nome of COOKIES_UTEIS) {
+    const m = String(valor || '').match(new RegExp(`(?:^|[;\\s'"])${nome}=("[^"]*"|[^;\\s'"]+)`));
+    if (m) r[nome] = m[1];
+  }
+  return r;
+}
+
 export function limparProxy(valor) {
   const s = String(valor || '').trim();
   if (!s) return null;
@@ -308,6 +330,7 @@ export async function conectar(perfilId, { sessionid, proxy } = {}) {
   const atual = lerAcesso(perfilId) || {};
   const acesso = {
     sessionid: sessionid ? limparSessionid(sessionid) : atual.sessionid,
+    cookies: sessionid ? outrosCookies(sessionid) : atual.cookies || {},
     proxy: proxy === undefined ? atual.proxy || null : limparProxy(proxy),
   };
   if (!acesso.sessionid) throw new ErroHttp(400, 'Cole o sessionid do perfil');
@@ -445,8 +468,15 @@ export async function sincronizar(perfilId, { historico = false } = {}) {
   try {
     caixa = await pedir('inbox', { ...acesso, limite: historico ? 60 : 20, msgs: historico ? 20 : 10 });
     if (historico || !est.pendentes_em || Date.now() - new Date(est.pendentes_em).getTime() >= PENDENTES_MS) {
-      pend = await pedir('inbox', { ...acesso, pendentes: true, limite: 20, msgs: historico ? 20 : 10 });
-      salvarEstadoPerfil(perfil.id, { pendentes_em: agora() });
+      try {
+        pend = await pedir('inbox', { ...acesso, pendentes: true, limite: 20, msgs: historico ? 20 : 10 });
+        salvarEstadoPerfil(perfil.id, { pendentes_em: agora(), pendentes_erro: null });
+      } catch (err) {
+        // Sem as solicitações a caixa principal continua funcionando; a tela avisa
+        if (!(err instanceof ErroMotor) || !['recusada', 'formato', 'rede', 'outro'].includes(err.tipo)) throw err;
+        if (!est.pendentes_erro) registrar(perfil.id, 'erro', `Direct pelo login (solicitações): ${String(err.message).slice(0, 300)}`);
+        salvarEstadoPerfil(perfil.id, { pendentes_em: agora(), pendentes_erro: String(err.message).slice(0, 300) });
+      }
     }
   } catch (err) {
     if (err instanceof ErroMotor) { tratarErro(perfil.id, err, 'busca'); return { conversas: 0, mensagens: 0, erro: err.tipo }; }
@@ -535,7 +565,7 @@ export async function enviar(perfil, conversa, mensagem) {
   const acesso = acessoParaMotor(perfil.id);
   const pk = get('SELECT pk FROM ig_contatos WHERE perfil_id = ? AND igsid = ?', [perfil.id, conversa.igsid])?.pk || null;
   if (!conversa.thread_id && !pk) throw new ErroHttp(409, 'Essa conversa ainda não apareceu no Direct pelo login. Espere a próxima busca (menos de 1 minuto) e tente de novo.');
-  const alvo = conversa.thread_id ? { thread_id: conversa.thread_id } : { user_pk: pk };
+  const alvo = conversa.thread_id ? { thread_id: conversa.thread_id, pendente: Boolean(conversa.pendente) } : { user_pk: pk };
   let r;
   try {
     if (mensagem.arquivo) {

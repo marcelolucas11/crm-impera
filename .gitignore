@@ -13,3 +13,5 @@ server/public.novo/
 server/.instalando/
 server/node_modules.antigo/
 scripts/perf/prints/
+
+__pycache__/

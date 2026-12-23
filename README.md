@@ -4,7 +4,9 @@ CRM da agência: leads do Yay! Forms caindo direto num kanban, alerta de follow-
 Roda direto no Mac, a partir do SSD externo, sem Docker e sem instalar nada no sistema.
 A mesma pasta funciona depois na VPS da Contabo.
 
-**Versão atual: 0.48.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+**Versão atual: 0.49.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+
+**Versão 0.49.0:** **Direct do Instagram com motor novo, grátis e dentro da VPS.** O motor anterior (instagrapi) fingia ser o app do celular usando o cookie do navegador, combinação que o Instagram passou a recusar. O novo fala com o **instagram.com como o próprio Chrome**, com a mesma sessão do cookie: lê a caixa a cada ~45 s e as **solicitações** a cada ~3 min, e responde texto, foto, vídeo e áudio **sem o prazo de 24 h**. Responder uma solicitação pelo CRM aceita a conversa antes. Se só as solicitações falharem, a caixa principal continua e a tela avisa. Tela, Alice, leads e estatísticas não mudam. **Depois de atualizar:** Equipe e integrações → Instagram → 4. Perfis → **Instalar motor** e cole os cookies de novo (o passo a passo está no cartão). Não é oficial: o Instagram pode pedir verificação ou restringir a conta. Veja [Direct pelo login](#direct-pelo-login-não-oficial).
 
 **Versão 0.48.0:** **Modelos de IA atualizados em todas as telas.** Todas as listas de modelo do CRM (Alice SDR, playbook, follow-up e "Aprender meu jeito", Organizador e "Criar com IA", assistente pessoal com chat, agendados e leitura do CRM, relatórios do Instagram) passam a oferecer **Claude Opus 5.6**, **Claude Sonnet 5.6** e **Claude Fable 5.2**, no lugar de Opus 5.5, Sonnet 5.5 e Fable 5.1. O **Claude Haiku 5.5** continua: é o mais recente da linha econômica. Opus e Sonnet mantêm o preço; o Fable ficou mais barato (US$ 8 / 40 por milhão de tokens, antes US$ 10 / 50). **Não precisa reconfigurar nada:** quem tinha um modelo antigo escolhido passa sozinho para o novo da mesma linha, inclusive nos agendados e no `.env`; o histórico continua mostrando o modelo que foi usado na época. No chat da assistente, o limite de cada resposta dobrou, porque os modelos novos sempre raciocinam antes de responder e isso conta no limite. Nada muda no banco.
 
@@ -598,19 +600,22 @@ use o **Direct pelo login** (abaixo) ou peça o acesso avançado de `instagram_m
 
 ### Direct pelo login (não oficial)
 
-Plugin que lê e responde o Direct entrando no perfil como o app do Instagram (biblioteca open source
-[instagrapi](https://github.com/subzeroid/instagrapi), versão fixada em `server/src/modules/instagram/privado/index.js`). Liga por
-perfil, no cartão do perfil em **Equipe e integrações → Instagram → 4. Perfis**:
+Plugin que lê e responde o Direct como o instagram.com aberto no Chrome (`server/src/modules/instagram/privado/motor.py`, com a
+biblioteca [curl_cffi](https://github.com/lexiforest/curl_cffi)). As consultas do site vêm do projeto aberto
+[mautrix/meta](https://github.com/mautrix/meta). Liga por perfil, no cartão do perfil em **Equipe e integrações → Instagram → 4. Perfis**:
 
 1. **Instalar motor** (uma vez, 1 a 3 min): cria um Python próprio em `dados/instagram-login/venv` com a biblioteca. Usa o `python3`
    da VPS; se ele não tiver o `venv`, baixa o [uv](https://docs.astral.sh/uv/) e um Python para dentro da pasta (não precisa de root).
-2. **Cookie `sessionid`**: no computador, abra instagram.com no Chrome **com o perfil certo**, F12 → Application → Cookies →
-   `https://www.instagram.com` → copie o valor de `sessionid` e cole no CRM. Não clique em "Sair" nesse navegador depois (derruba o
-   cookie). O CRM confere se o cookie é do mesmo @ do perfil.
-3. **Proxy (opcional, recomendado)**: um proxy residencial do Brasil (`http://usuario:senha@host:porta`). Sem proxy, o Instagram vê o
-   IP da Contabo (datacenter), o que aumenta a chance de pedido de verificação.
+2. **Cookies**: no computador, abra `instagram.com/direct/inbox` no Chrome **com o perfil certo**, F12 → **Network** → recarregue →
+   clique na primeira linha (`inbox`) → **Request Headers** → copie o valor de `cookie` e cole no CRM. Só o `sessionid` também serve.
+   Não clique em "Sair" nesse navegador depois. O CRM confere se é o mesmo @ do perfil.
+3. **Proxy (opcional)**: em branco, sai pelo IP da VPS. IP de servidor aumenta a chance de o Instagram pedir verificação.
 4. **Ligar**: o CRM importa as conversas recentes (até 60, com as 20 mensagens mais recentes de cada) e passa a buscar a cada ~45 s
    (ajustável de 30 s a 5 min, sempre com variação para parecer gente) e as solicitações de mensagem a cada ~3 min.
+
+**Se um dia parar com "o Instagram recusou o pedido" ou "não reconheceu":** o site mudou. Atualize os números em `DOCS`, no começo do
+`motor.py`, com os de `pkg/messagix/graphql/docs.go` do mautrix/meta. Para testar o motor contra um Instagram falso:
+`python3 -m venv /tmp/v && /tmp/v/bin/pip install curl_cffi==0.17.1 && IG_TESTE_VENV=/tmp/v npm test` (em `server/`).
 
 Como fica: sem prazo de 24 h para responder (o selo some), conversas em **Solicitações** aparecem com a etiqueta e responder pelo CRM
 aceita a conversa, grupos ficam só no app, fotos/vídeos temporários aparecem como aviso. Arquivos: foto, vídeo e áudio (áudio vira

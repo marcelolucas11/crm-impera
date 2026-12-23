@@ -1,6 +1,6 @@
-// Direct pelo login do Instagram (plugin privado/, motor instagrapi): conectar com o cookie, busca da caixa e das
+// Direct pelo login do Instagram (plugin privado/, motor web): conectar com o cookie, busca da caixa e das
 // solicitações, conversa antiga reaproveitada pelo @, envio sem janela de 24 h, webhook ignorado, erros que param ou
-// pausam. O motor Python é falso: nada sai da máquina.
+// pausam. O motor Python é falso aqui (o de verdade está em instagram-motor-web.test.js): nada sai da máquina.
 import { prepararBanco, limparBanco } from './ajuda.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
