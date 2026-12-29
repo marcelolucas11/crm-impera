@@ -8,7 +8,7 @@ import { lerJson } from './events.js';
 import { ambienteAtual, ambientePrincipal } from './ambiente.js';
 
 export const ESTADOS_POR_AMBIENTE = new Set([
-  'ia', 'ia_protecao', 'ia_followup', 'ia_followup_ritmo', 'ia_lembretes', 'organizador', 'calendly',
+  'ia', 'ia_protecao', 'ia_followup', 'ia_followup_ritmo', 'ia_lembretes', 'organizador', 'calendly', 'agenda_google',
   'notificacoes_lembretes', 'disparos_yayforms',
 ]);
 

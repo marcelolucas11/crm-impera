@@ -7,7 +7,7 @@ import { avisarConflito } from '../ambientes/avisos.js';
 import { registrarEvento } from '../../events.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
 import { normalizarTelefone, normalizarEmail, texto } from '../../util.js';
-import { criarLead, atualizarEntrada, encontrarExistente, encontrarPorRespostaYay, avancarEtapa, vincularConversasExistentes, sairDoNoShow } from '../leads/service.js';
+import { criarLead, atualizarEntrada, encontrarExistente, encontrarPorRespostaYay, avancarEtapa, etapaReuniao, vincularConversasExistentes, sairDoNoShow } from '../leads/service.js';
 import { chamar, listarTudo } from './cliente.js';
 import { tokenCalendly } from './token.js';
 import { avisarGancho } from '../../ganchos.js';
@@ -20,11 +20,6 @@ const DIAS_MAXIMO = 365;
 const RE_TELEFONE = /telefone|whats|celular|fone|phone|contato/i;
 // O botão da tela final do Yay! Forms manda o ID da resposta no link do Calendly como utm_term
 const RE_ID_RESPOSTA = /^[A-Za-z0-9_-]{8,64}$/;
-
-// Etapa marcada como "reuniões do Calendly" no editor de etapas
-function etapaReuniao() {
-  return get("SELECT id FROM stages WHERE role = 'reuniao' AND kind = 'open' AND amb_ok(ambiente_id) LIMIT 1")?.id || null;
-}
 
 // O contato existe como lead em OUTRO ambiente? (para avisar: "agendou com X, mas está no ambiente de Y")
 function emOutrosAmbientes(convidado) {

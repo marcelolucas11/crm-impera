@@ -15,6 +15,7 @@ import { numerosDaIa } from '../whatsapp/autorizacao.js';
 import { get, all, run, agora } from '../../db.js';
 import { registrarEvento } from '../../events.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
+import { reservaSemHorario } from '../reunioes/horario.js';
 import { emitir } from '../../tempoReal.js';
 import { variantesTelefone, ErroHttp } from '../../util.js';
 import { lerConfig as lerConfigIa, chaveApi, MODELOS, falas, nomeDoModelo, modeloAtual, MODELO_PLAYBOOK_PADRAO } from './config.js';
@@ -462,7 +463,8 @@ function situacaoDaReuniao(leadId, fuso) {
   try {
     const futura = get("SELECT start_time, event_name FROM calendly_events WHERE lead_id = ? AND status = 'active' AND start_time > ? ORDER BY start_time LIMIT 1", [leadId, agora()]);
     if (futura) return `Tem reunião marcada para ${dataNoFuso(futura.start_time, fuso)} ("${futura.event_name || 'reunião'}").`;
-    const passada = get("SELECT start_time, no_show FROM calendly_events WHERE lead_id = ? AND status = 'active' ORDER BY start_time DESC LIMIT 1", [leadId]);
+    if (reservaSemHorario(leadId)) return 'Tem reunião marcada pelo formulário; o dia e a hora ainda não chegaram ao CRM (não invente o horário).';
+    const passada = get("SELECT start_time, no_show FROM calendly_events WHERE lead_id = ? AND status = 'active' AND start_time <> '' ORDER BY start_time DESC LIMIT 1", [leadId]);
     if (passada) return passada.no_show ? `Agendou reunião para ${dataNoFuso(passada.start_time, fuso)} e NÃO compareceu (no-show).` : `Já teve reunião marcada em ${dataNoFuso(passada.start_time, fuso)}.`;
     if (get("SELECT 1 AS ok FROM calendly_events WHERE lead_id = ? AND status = 'canceled' LIMIT 1", [leadId])) return 'Agendou e cancelou a reunião.';
   } catch { /* sem Calendly */ }

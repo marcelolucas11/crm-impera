@@ -28,7 +28,8 @@ const DESCRICAO = {
   contact: (d) => `Contato registrado (${d.canal})${d.nota ? `: ${d.nota}` : ''}`,
   note: (d) => d.texto,
   updated: (d) => `Editou ${d.campos?.join(', ')}`,
-  meeting_scheduled: (d) => `Agendou “${d.evento}” para ${dataHora(d.inicio)}`,
+  meeting_scheduled: (d, t) => (d.origem === 'yayforms' ? t('kanban.ficha.evento.agendouFormulario') : `Agendou “${d.evento}” para ${dataHora(d.inicio)}`),
+  meeting_time_set: (d, t) => t('kanban.ficha.evento.horarioDaReuniao', { evento: d.evento, quando: dataHora(d.inicio) }),
   meeting_rescheduled: (d) => `Reagendou “${d.evento}” para ${dataHora(d.inicio)}`,
   meeting_canceled: (d) => `Cancelou “${d.evento}”${d.motivo ? ` (${d.motivo})` : ''}`,
   waiting_on: (d) => `Marcado como aguardando resposta${d.nota ? `: ${d.nota}` : ''}`,
@@ -245,9 +246,11 @@ export default function LeadFicha({
   const agoraMs = Date.now();
   const ativas = reunioes.filter((r) => r.status === 'active');
   const futuras = ativas.filter((r) => new Date(r.start_time).getTime() > agoraMs).sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
-  const reuniao = futuras[0] || ativas[0] || null; // a próxima; senão a mais recente que já passou
+  // A próxima; senão a que o lead marcou no formulário e ainda está sem horário; senão a mais recente que já passou
+  const semHorario = futuras[0] ? null : ativas.find((r) => !r.start_time && !r.no_show) || null;
+  const reuniao = futuras[0] || (semHorario ? null : ativas.find((r) => r.start_time)) || null;
   const reuniaoFutura = Boolean(futuras[0]);
-  const reuniaoCancelada = !reuniao ? reunioes.find((r) => r.status === 'canceled') : null;
+  const reuniaoCancelada = !reuniao && !semHorario ? reunioes.find((r) => r.status === 'canceled') : null;
   const registrarContato = () => aplicar(`/leads/${leadId}/contato`, { method: 'POST', body: { canal: 'outro' } });
   const adicionarNota = async (e) => {
     e.preventDefault();
@@ -424,6 +427,13 @@ export default function LeadFicha({
             <div className="aviso-followup"><TriangleAlert size={15} /> Sem contato {tempoDesde(lead.last_activity_at)} — limite é {horas} h.</div>
           )}
 
+          {semHorario && (
+            <div className="aviso-reuniao">
+              <CalendarDays size={15} /> <b>{t('kanban.ficha.agendouFormulario')}</b>
+              <div>{t('kanban.ficha.agendouSemHorario')}</div>
+              {semHorario.booked_at && <small className="suave">Agendou em {dataHoraLonga(semHorario.booked_at)}</small>}
+            </div>
+          )}
           {reuniao && (
             <div className="aviso-reuniao">
               <CalendarDays size={15} /> <b>{reuniaoFutura ? 'Reunião agendada' : reuniao.no_show ? t('kanban.ficha.noShow.reuniaoPerdida') : 'Reunião que já passou'}</b> — {reuniao.event_name}
@@ -446,7 +456,7 @@ export default function LeadFicha({
           )}
           {reuniaoCancelada && (
             <div className="aviso-reuniao">
-              <CalendarDays size={15} /> <b>Reunião cancelada</b> — {reuniaoCancelada.event_name} ({dataHoraLonga(reuniaoCancelada.start_time)})
+              <CalendarDays size={15} /> <b>Reunião cancelada</b> — {reuniaoCancelada.event_name}{reuniaoCancelada.start_time ? ` (${dataHoraLonga(reuniaoCancelada.start_time)})` : ''}
             </div>
           )}
 

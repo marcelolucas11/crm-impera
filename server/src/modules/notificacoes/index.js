@@ -1,4 +1,4 @@
-// Notificações no celular (CRM instalado como app). Sempre que alguém agenda uma reunião no Calendly, todos os aparelhos
+// Notificações no celular (CRM instalado como app). Sempre que alguém agenda uma reunião, todos os aparelhos
 // inscritos recebem: "Nova reunião agendada — Nome do lead — dia e hora — Nicho".
 // Em Equipe e integrações → Notificações do app: ligar neste aparelho, ver os aparelhos e disparar um teste com um lead
 // que já agendou. Lembretes antes da reunião (7 dias, 24 h, 30 min... com janelas de horário): ver lembretes.js.
@@ -21,7 +21,7 @@ const AGENDADA_HA_NO_MAXIMO = 48 * HORA;
 
 const textoCurto = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) || null;
 
-/** Reunião nova chegou do Calendly: avisa os aparelhos uma única vez por reunião */
+/** Reunião nova (Calendly ou formulário): avisa os aparelhos uma única vez por reunião */
 export async function avisarReuniaoAgendada({ leadId, uri }) {
   if (!uri || !configNotificacoes().ligado) return { ignorado: 'desligado' };
   const ev = get('SELECT uri, lead_id, start_time, status, booked_at, created_at, notificado_em, ambiente_id FROM calendly_events WHERE uri = ?', [uri]);
@@ -118,7 +118,7 @@ export default {
       const linhas = all(
         `SELECT c.lead_id, c.uri, c.start_time, l.name, l.extra
            FROM calendly_events c JOIN leads l ON l.id = c.lead_id
-          WHERE c.status = 'active' AND amb_ok(c.ambiente_id)
+          WHERE c.status = 'active' AND c.start_time <> '' AND amb_ok(c.ambiente_id)
           ORDER BY (c.start_time >= ?) DESC, abs(julianday(c.start_time) - julianday('now')) ASC
           LIMIT 300`,
         [agora()]

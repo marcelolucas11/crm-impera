@@ -121,7 +121,7 @@ export default function PainelFiltros({ filtros, setFiltros, leads, users, total
         <Marcar marcado={filtros.semResposta} aoMudar={(v) => setFiltros({ ...filtros, semResposta: v, aguardandoLead: v ? false : filtros.aguardandoLead })}><BellRing size={14} /> Mensagem sem resposta</Marcar>
         <Marcar marcado={filtros.aguardandoLead} aoMudar={(v) => setFiltros({ ...filtros, aguardandoLead: v, semResposta: v ? false : filtros.semResposta })}><Send size={13} /> {t('kanban.filtro.aguardandoLead')}</Marcar>
         <Marcar marcado={filtros.comReuniao} aoMudar={muda('comReuniao')}><CalendarDays size={14} /> Reunião marcada</Marcar>
-        <Marcar marcado={filtros.agendou} aoMudar={(v) => setFiltros({ ...filtros, agendou: v, semAgendamento: v ? false : filtros.semAgendamento })}><CalendarDays size={14} /> Agendou reunião (Calendly)</Marcar>
+        <Marcar marcado={filtros.agendou} aoMudar={(v) => setFiltros({ ...filtros, agendou: v, semAgendamento: v ? false : filtros.semAgendamento })}><CalendarDays size={14} /> Agendou reunião</Marcar>
         <Marcar marcado={filtros.semAgendamento} aoMudar={(v) => setFiltros({ ...filtros, semAgendamento: v, agendou: v ? false : filtros.agendou })}><CircleDashed size={14} /> Completou o form e não agendou</Marcar>
         <Marcar marcado={filtros.formIncompleto} aoMudar={(v) => setFiltros({ ...filtros, formIncompleto: v, formCompleto: v ? false : filtros.formCompleto })}><CircleDashed size={14} /> Formulário incompleto</Marcar>
         <Marcar marcado={filtros.formCompleto} aoMudar={(v) => setFiltros({ ...filtros, formCompleto: v, formIncompleto: v ? false : filtros.formIncompleto })}>Formulário completo</Marcar>

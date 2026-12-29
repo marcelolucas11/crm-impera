@@ -7,6 +7,7 @@ import { CalendarDays, RefreshCw, Video, ChevronDown, ChevronUp, BellRing, UserR
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
 import { useFecharComVoltar } from '../../voltar.js';
+import { tempoDesde } from '../../utils.js';
 import { useNotificacoesAparelho, ligarNotificacoes, ehIOS, instaladoComoApp } from '../../pwa.js';
 
 const DIAS_ANTES = 30;
@@ -55,7 +56,7 @@ function LinhaReuniao({ r, agora, onAbrir, t, empilhada = false }) {
         <span className="reuniao-linha1">
           {acontecendo && <span className="reuniao-selo-agora">{t('kanban.reunioes.agora')}</span>}
           {emBreve && <span className="reuniao-selo-breve">{t('kanban.reunioes.emMin', { min: Math.max(1, Math.round((ini - agora) / 60000)) })}</span>}
-          <span className="reuniao-hora">{hora(r.inicio)}{r.fim ? ` – ${hora(r.fim)}` : ''}</span>
+          <span className="reuniao-hora">{r.inicio ? `${hora(r.inicio)}${r.fim ? ` – ${hora(r.fim)}` : ''}` : t('kanban.reunioes.agendouEm', { quando: tempoDesde(r.agendada_em) })}</span>
           {r.no_show && <span className="reuniao-selo-noshow">{t('kanban.reunioes.noShow')}</span>}
         </span>
         <span className="reuniao-nome">{r.nome || t('kanban.reunioes.semLead')}</span>
@@ -102,6 +103,7 @@ function FaixaNotificacoes({ t }) {
 export default function ListaReunioes({ onFechar, onAbrirLead, fichaAberta = false }) {
   const t = useT();
   const [dados, setDados] = useState(null);
+  const [semHorario, setSemHorario] = useState([]);
   const [erro, setErro] = useState('');
   const [carregando, setCarregando] = useState(false);
   const [maisAnteriores, setMaisAnteriores] = useState(false);
@@ -115,6 +117,7 @@ export default function ListaReunioes({ onFechar, onAbrirLead, fichaAberta = fal
     try {
       const d = await api(`/reunioes?antes=${DIAS_ANTES}`);
       setDados(d.reunioes);
+      setSemHorario(d.sem_horario || []);
       setErro('');
     } catch (e) {
       setErro(e.message);
@@ -195,6 +198,13 @@ export default function ListaReunioes({ onFechar, onAbrirLead, fichaAberta = fal
                   </button>
                 )}
               </section>
+
+              {semHorario.length > 0 && (
+                <section className="reunioes-secao">
+                  <h3 title={t('kanban.reunioes.semHorarioDica')}>{t('kanban.reunioes.semHorario')}</h3>
+                  {semHorario.map((r) => <LinhaReuniao key={r.uri} r={r} agora={agora} onAbrir={onAbrirLead} t={t} />)}
+                </section>
+              )}
 
               <section className="reunioes-secao">
                 <h3>{t('kanban.reunioes.programadas')}</h3>

@@ -1,10 +1,14 @@
-// O que a IA sabe do formulário do lead: se preencheu parcial ou completo, se tem reunião marcada no Calendly
+// O que a IA sabe do formulário do lead: se preencheu parcial ou completo, se tem reunião marcada
 // e as respostas (pergunta: resposta). Telefone e e-mail ficam de fora: a IA não precisa deles.
 import { get } from '../../db.js';
 import { lerJson } from '../../events.js';
+import { reservaSemHorario } from '../reunioes/horario.js';
 
 const PARECE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PARECE_TELEFONE = /^[+()\-.\s\d]{8,22}$/;
+
+// Agendou pelo próprio formulário e o dia e a hora ainda não chegaram ao CRM
+const AGENDOU_SEM_HORARIO = 'SIM, já agendou pelo formulário, mas o dia e a hora ainda não chegaram ao CRM. Não diga que falta agendar e não invente o horário; se ele perguntar, a confirmação foi para o e-mail dele';
 
 function dataDaReuniao(iso, fuso) {
   try {
@@ -42,6 +46,7 @@ export function dadosDoFormulario(leadId, cfg) {
       [leadId, new Date(Date.now() - 2 * 3600000).toISOString()]
     );
     if (ev) reuniao = dataDaReuniao(ev.start_time, cfg?.fuso || 'America/Sao_Paulo');
+    else if (reservaSemHorario(leadId)) reuniao = AGENDOU_SEM_HORARIO;
   } catch { /* sem Calendly */ }
 
   // Respostas da entrevista da Alice no Instagram (não é formulário)

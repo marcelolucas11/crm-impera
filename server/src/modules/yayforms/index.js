@@ -8,6 +8,7 @@ import { registrarEvento, lerJson } from '../../events.js';
 import { exigirLogin, exigirAdmin } from '../auth/middleware.js';
 import { criarLead, atualizarEntrada, encontrarExistente, vincularConversasExistentes } from '../leads/service.js';
 import { leadSoDoCalendly, passarReunioes } from '../calendly/duplicados.js';
+import { registrarReserva, recuperarReservasAntigas } from '../reunioes/reservas.js';
 import { interpretarPayload, extrairInicio, extrairSituacao, extrairLocalizacao } from './parser.js';
 import { idValido, iguaisSeguro } from '../../util.js';
 import { lerEstado, salvarEstado } from '../../estado.js';
@@ -242,7 +243,9 @@ function receber(eventoId, body) {
 async function receberDistribuido(eventoId, body, { esperouMs = 0 } = {}) {
   if (!ambientePrincipal()) {
     const r = receber(eventoId, body);
+    const reserva = registrarReserva(r.leadId, lerDados(body));
     if (!r.duplicado) { conhecerFormulario(body); saudar(r); }
+    if (reserva) avisarGancho('yayforms:reservou', { leadId: r.leadId, uri: reserva });
     return r;
   }
   const respostaId = body.response?.id ? String(body.response.id) : null;
@@ -274,10 +277,13 @@ async function receberDistribuido(eventoId, body, { esperouMs = 0 } = {}) {
       // O 1º contato sai pelo número que a distribuição escolheu (se a Alice atende nele)
       if (destino.numeroId) run("UPDATE leads SET extra = json_set(extra, '$.distribuicao', json(?)) WHERE id = ?", [JSON.stringify({ numero_id: destino.numeroId, modo: destino.modo }), r.leadId]);
     }
+    // A reserva entra antes da saudação: a Alice já nasce sabendo que o lead agendou
+    const reserva = registrarReserva(r.leadId, lerDados(body));
     if (!r.duplicado) {
       conhecerFormulario(body);
       saudar(r);
     }
+    if (reserva) avisarGancho('yayforms:reservou', { leadId: r.leadId, uri: reserva });
     return { ...r, ambienteId: destino.ambienteId };
   });
 }
@@ -414,6 +420,11 @@ export default {
     preencherInicioDosAntigos();
     preencherLocalizacaoDosAntigos();
     corrigirParciaisAntigos();
+    try {
+      recuperarReservasAntigas();
+    } catch (err) {
+      console.error('[yayforms] não consegui recuperar as reuniões das respostas antigas:', err.message);
+    }
     esquecerCache();
     const r = Router();
 

@@ -37,7 +37,8 @@ export const BASE_LEADS = `
     (SELECT count(*) FROM wa_messages m WHERE m.lead_id = l.id AND m.from_me = 0 AND m.read_at IS NULL) AS unread_count,
     (SELECT min(c.start_time) FROM calendly_events c
       WHERE c.lead_id = l.id AND c.status = 'active' AND c.start_time > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) AS next_meeting_at,
-    (SELECT max(c.start_time) FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'active') AS last_meeting_at,
+    (SELECT max(NULLIF(c.start_time, '')) FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'active') AS last_meeting_at,
+    (SELECT count(*) FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'active' AND c.no_show = 0 AND c.start_time = '') AS meetings_sem_horario,
     (SELECT count(*) FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'active') AS meetings_active,
     (SELECT count(*) FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'canceled') AS meetings_canceled
   FROM leads l
@@ -193,6 +194,11 @@ export function avancarEtapa(leadId, etapaId, userId = null) {
 // e marca as reuniões do Calendly que já passaram como perdidas, para o organizador não achar que a reunião foi feita.
 // Chame dentro de uma transação.
 
+/** Coluna das reuniões do ambiente atual (papel "reuniao" no editor de etapas), ou null */
+export function etapaReuniao() {
+  return get("SELECT id FROM stages WHERE role = 'reuniao' AND kind = 'open' AND amb_ok(ambiente_id) LIMIT 1")?.id || null;
+}
+
 // Coluna de no-show do ambiente do lead
 function etapaNoShow(leadId) {
   return get("SELECT id, name FROM stages WHERE role = 'no_show' AND kind = 'open' AND ambiente_id IS (SELECT ambiente_id FROM leads WHERE id = ?) LIMIT 1", [leadId]);
@@ -218,11 +224,13 @@ export function marcarNoShow(leadId, userId = null, { auto = false, deEtapaId = 
     "SELECT event_name, start_time FROM calendly_events WHERE lead_id = ? AND status = 'active' AND start_time <= ? ORDER BY start_time DESC LIMIT 1",
     [leadId, momento]
   );
-  run("UPDATE calendly_events SET no_show = 1 WHERE lead_id = ? AND status = 'active' AND start_time <= ?", [leadId, momento]);
+  const comHorario = run("UPDATE calendly_events SET no_show = 1 WHERE lead_id = ? AND status = 'active' AND start_time <> '' AND start_time <= ?", [leadId, momento]).changes;
+  // Só tem reserva do formulário sem horário: é a ela que o lead faltou
+  if (!comHorario) run("UPDATE calendly_events SET no_show = 1 WHERE lead_id = ? AND status = 'active' AND start_time = ''", [leadId]);
   run('UPDATE leads SET noshow_since = ?, noshow_by = ?, noshow_from_stage_id = ?, updated_at = ? WHERE id = ?', [
     momento, userId, deEtapaId || (lead.kind === 'open' ? lead.stage_id : null), momento, leadId,
   ]);
-  const dados = perdida ? { evento: perdida.event_name, inicio: perdida.start_time } : {};
+  const dados = perdida?.start_time ? { evento: perdida.event_name, inicio: perdida.start_time } : {};
   if (auto) dados.auto = true;
   registrarEvento({ leadId, userId, type: 'no_show_on', data: dados });
   const alvo = etapaNoShow(leadId);

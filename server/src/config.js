@@ -57,6 +57,12 @@ export const config = {
     intervaloMin: Math.max(1, numero(process.env.CALENDLY_INTERVALO_MIN, 5)),
     apiUrl: (process.env.CALENDLY_API_URL || 'https://api.calendly.com').replace(/\/+$/, ''),
   },
+  // Google Agenda (só leitura): dá dia e hora às reuniões marcadas pelo Yay! Forms. A chave é colada na tela.
+  agenda: {
+    intervaloMin: Math.max(1, numero(process.env.AGENDA_INTERVALO_MIN, 5)),
+    apiUrl: (process.env.AGENDA_API_URL || 'https://www.googleapis.com/calendar/v3').replace(/\/+$/, ''),
+    tokenUrl: process.env.AGENDA_TOKEN_URL || 'https://oauth2.googleapis.com/token',
+  },
   whatsapp: {
     ativo: process.env.WHATSAPP_ATIVO !== '0',
     pastaSessoes: caminho(process.env.WHATSAPP_SESSOES, '../dados/whatsapp'),

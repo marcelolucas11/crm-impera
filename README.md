@@ -4,7 +4,9 @@ CRM da agência: leads do Yay! Forms caindo direto num kanban, alerta de follow-
 Roda direto no Mac, a partir do SSD externo, sem Docker e sem instalar nada no sistema.
 A mesma pasta funciona depois na VPS da Contabo.
 
-**Versão atual: 0.49.1** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+**Versão atual: 0.50.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+
+**Versão 0.50.0:** **O CRM entende a reunião marcada pelo próprio Yay! Forms.** O formulário agora agenda direto no Google Agenda, mas o webhook manda só um código no lugar do horário. **Pelo webhook:** formulário enviado com o horário escolhido vira reunião no CRM na hora — o lead vai para **Reunião agendada**, o cartão mostra **Agendou**, a Alice sabe que ele agendou (e não inventa o horário), a notificação sai e as estatísticas contam. O código não aparece mais nas respostas. **Pelo Google Agenda** (opcional, em **Configurações → Meu ambiente → Google Agenda**): o CRM lê a agenda a cada 5 min (e segundos depois de cada agendamento) e traz dia, hora, link do Meet, remarcações e cancelamentos; daí em diante lembretes, no-show e a lista de **Reuniões** funcionam como no Calendly. Só leitura; eventos que não são de leads do formulário são ignorados; a chave fica cifrada no servidor. A lista de **Reuniões** ganhou a seção **Agendou, falta o horário**. Quem já tinha agendado por formulário nos últimos 60 dias é recuperado ao atualizar, sem mandar mensagem a ninguém. O Calendly continua funcionando igual. Veja [Google Agenda](#google-agenda). Banco: migração 037 (só acrescenta). Prompt do pedido em `docs/prompts/0.50.0-agendamento-yayforms.md`.
 
 **Versão 0.49.1:** **Cada um vê só os grupos e contatos do próprio WhatsApp.** O kanban de grupos ainda mostrava os grupos de todos os números para todo mundo (sobra de antes dos ambientes, 0.43.0). Agora aparecem só os grupos dos números do ambiente aberto: os que o celular participa e os que têm conversa guardada por aquele número. A lista vem do próprio WhatsApp cerca de 20 segundos depois que o número conecta (no máximo uma vez a cada 6 horas), então saem também os grupos antigos em que o celular não está mais e que não têm conversa no CRM. Grupo com dois números da empresa aparece para os dois, cada um com a sua prévia e as suas não lidas, e os comentários da equipe continuam visíveis para quem tem o grupo. O servidor recusa grupo, comentário e arquivo de outro ambiente mesmo chamando a API direto. **Selene e Disparos:** a lista e a busca de grupos, a busca de contatos, a consulta livre ao banco e o nome sugerido para um telefone digitado também ficam presos ao ambiente. Banco: migração 036 (só acrescenta; nenhuma conversa, coluna, tag ou comentário é apagado).
 
@@ -181,7 +183,7 @@ figurinhas, localização, foto de perfil dos contatos (também no kanban), ✓�
 importação das conversas antigas e atualização em tempo real · três telas — **Kanban**, **WhatsApp** e **Estatísticas** · filtros no kanban ·
 etapas editáveis · botão "aguardando minha resposta" · alerta de follow-up · Yay! Forms · Calendly · login da equipe · backup automático antes de cada atualização.
 
-**Próximos módulos:** Google Agenda · notificações de follow-up.
+**Próximos módulos:** notificações de follow-up.
 
 ---
 
@@ -682,6 +684,19 @@ servidor confere cada pedido (não adianta só esconder o botão).
 O CRM consulta o Calendly a cada 5 minutos (`CALENDLY_INTERVALO_MIN`). Cada reunião é ligada ao lead pelo e-mail ou telefone
 (ou cria o lead), e o lead avança para **Reunião agendada**. Se a reunião chegar antes do formulário, o formulário completa esse mesmo cartão. Cancelamentos e reagendamentos entram no histórico, e o cartão
 mostra a data da próxima reunião. Funciona em qualquer plano do Calendly e não precisa de endereço público.
+
+## Google Agenda
+
+Para as reuniões marcadas pelo campo de agendamento do **Yay! Forms**. Sem isto o CRM sabe que o lead agendou, mas não o dia nem a hora.
+Em **Configurações → Meu ambiente → Google Agenda**, uma vez só:
+
+1. Em **console.cloud.google.com**, crie um projeto (grátis), ative a **Google Calendar API** e crie uma **conta de serviço** com uma
+   chave **JSON**. Escolha esse arquivo na tela do CRM.
+2. No Google Agenda, em **Configurações da agenda → Compartilhar com pessoas específicas**, adicione o e-mail que o CRM mostra, com
+   **Ver todos os detalhes dos eventos**.
+3. Cole o **ID da agenda** (o da principal é o próprio Gmail) e clique em **Conferir e ligar**.
+
+O CRM liga cada evento ao lead pelo e-mail que ele escreveu no formulário, então o formulário precisa perguntar o e-mail.
 
 ## Configurações (`.env`)
 
