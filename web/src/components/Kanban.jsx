@@ -191,7 +191,13 @@ const Cartao = memo(function Cartao({ lead, onAbrir, onLimparNotificacao, oculto
           {selecionado && <Check size={12} strokeWidth={3} />}
         </span>
       )}
-      {lead.meetings_active > 0 && (
+      {lead.meetings_active > 0 && !lead.next_meeting_at && lead.meetings_sem_horario > 0 && (
+        <div className="cartao-agenda" title={tr('kanban.cartao.agendouDica')}>
+          <span className="cartao-agenda-icone"><CalendarDays size={12} strokeWidth={2.2} /></span>
+          <span className="cartao-agenda-texto">{tr('kanban.cartao.agendou')}</span>
+        </div>
+      )}
+      {(lead.next_meeting_at || (lead.last_meeting_at && !lead.meetings_sem_horario)) && (
         <div
           className={`cartao-agenda ${lead.next_meeting_at ? '' : 'passada'}`}
           title={lead.next_meeting_at ? `Reunião marcada para ${dataHora(lead.next_meeting_at)}` : `Agendou reunião (última: ${dataHora(lead.last_meeting_at)})`}
@@ -272,7 +278,7 @@ const Cartao = memo(function Cartao({ lead, onAbrir, onLimparNotificacao, oculto
         )}
         {lead.form_partial && <span className="tag tag-parcial" title="Começou o formulário e não terminou (resposta parcial do Yay! Forms)"><CircleDashed size={11} strokeWidth={2} /> Form. incompleto</span>}
         {lead.source === 'yayforms' && !lead.form_partial && !(lead.meetings_active > 0) && (
-          <span className="tag tag-sem-agenda" title="Completou o formulário e ainda não agendou reunião no Calendly">Não agendou</span>
+          <span className="tag tag-sem-agenda" title="Completou o formulário e ainda não agendou reunião">Não agendou</span>
         )}
         {lead.ia_temperatura != null && <SeloIa lead={lead} />}
         {lead.unread_count > 0 && <span className="tag tag-mensagens"><MessageCircle size={11} strokeWidth={2} /> {lead.unread_count} {lead.unread_count === 1 ? 'nova' : 'novas'}</span>}

@@ -4,6 +4,10 @@ import { normalizarTelefone, normalizarEmail, texto } from '../../util.js';
 
 const RE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const RE_TELEFONE = /^[+()\-.\s\d]{8,22}$/;
+// Campo "Agendamento" (Yay! Calendar): no lugar do horário escolhido, o webhook manda só o código da reserva, sem dia nem hora.
+// Ninguém digita 24 caracteres hexadecimais numa resposta, então o formato basta para reconhecer (o título muda por formulário).
+export const RE_CODIGO_RESERVA = /^[0-9a-f]{24}$/;
+export const HORARIO_ESCOLHIDO = 'Horário escolhido'; // o que aparece nas respostas, no lugar do código
 
 // Converte o conteúdo de uma resposta (texto, lista, objeto) em texto legível
 function paraTexto(valor) {
@@ -62,7 +66,9 @@ function listaDeRespostas(body, titulosConhecidos = {}) {
         id;
       const tipo = String(obj.type || obj.fieldType || obj.field?.type || obj.question?.type || def.tipo || '').toLowerCase();
       const valorBruto = obj.content ?? obj.value ?? obj.answer ?? obj.text;
-      return { id: String(id), titulo, tipo, valor: paraTexto(valorBruto).trim(), valorBruto };
+      const valor = paraTexto(valorBruto).trim();
+      const reserva = RE_CODIGO_RESERVA.test(valor) ? valor : null;
+      return { id: String(id), titulo, tipo, valor: reserva ? HORARIO_ESCOLHIDO : valor, reserva };
     })
     // Telas de boas-vindas e textos informativos não têm resposta
     .filter((r) => r.valor && !TEXTOS_SEM_RESPOSTA.has(r.valor));
@@ -235,6 +241,8 @@ export function interpretarPayload(body, opcoes = {}) {
   const r = body.response || {};
   const inicio = extrairInicio(body);
   const situacao = extrairSituacao(body);
+  // Só vale com o formulário enviado: antes disso o Yay! Forms apenas segura o horário por alguns minutos
+  const reserva = situacao.completo ? respostas.find((x) => x.reserva)?.reserva : null;
   // O webhook V2 não traz o nome do formulário, só o formId; o nome vem do cadastro em "Equipe e integrações"
   const formId = String(r.formId || body.formId || body.form?.id || '') || null;
   const formulario =
@@ -259,6 +267,7 @@ export function interpretarPayload(body, opcoes = {}) {
     respostas: respostas.map(({ id, titulo, valor }) => ({ id, pergunta: titulo, resposta: valor })),
     utm: extrairUtm(body),
     localizacao: extrairLocalizacao(body),
+    agendamento: reserva ? { codigo: reserva, em: primeiraData([r], CAMPOS_ENVIO)?.data.toISOString() || null } : null,
     iniciadoEm: inicio.iniciadoEm,
     campoInicio: inicio.campo,
     completo: situacao.completo,

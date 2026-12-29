@@ -154,7 +154,7 @@ function blocoDaConversa(l, n, fuso, maxMensagens) {
   return [
     `### Lead ${n} — resultado: ${resultadoDoLead(l)}`,
     `Formulário: ${form}`,
-    `Reuniões no Calendly: ${cal}`,
+    `Reuniões no Calendly ou no formulário: ${cal}`,
     `Engajamento: lead mandou ${e.msgs_lead} msg em ${e.dias_lead} dia(s); equipe/Alice mandou ${e.msgs_equipe}; ${e.respondeu_ultima ? 'a última mensagem é do lead' : 'o lead não respondeu a última mensagem da equipe'}`,
     linhas.join('\n'),
   ].join('\n');
@@ -197,7 +197,7 @@ function textoDoCatalogo(catalogo) {
 const COMO_O_ORGANIZADOR_LE = `Quando o prompt estiver em uso, a IA do organizador lê UM lead por vez e recebe:
 - <lead>: nome, empresa, etapa atual no kanban, quando entrou.
 - <formulario>: a linha "Situação:" (PARCIAL — começou e não terminou | COMPLETO SEM REUNIÃO | COMPLETO COM REUNIÃO), "Reunião marcada:" quando houver, e cada resposta no formato "Pergunta: resposta" com os títulos exatos do catálogo abaixo. Lead parcial tem só parte das respostas.
-- "Reuniões no Calendly:" data/hora e se está ativa ou cancelada.
+- "Reuniões no Calendly ou no formulário:" data/hora e se está ativa ou cancelada.
 - "Engajamento no WhatsApp:" quantas mensagens o lead mandou, em quantos dias diferentes, quantas a equipe/Alice mandou, se a última mensagem é do lead e há quanto tempo o lead respondeu pela última vez.
 - <conversa>: mensagens com data e hora, marcadas LEAD, EQUIPE ou ALICE (assistente virtual).
 Ela devolve, para o critério, "atende" (sim/não) com o trecho que prova, e uma "temperatura" de 0 a 100 (o quanto o lead está perto de fechar).`;

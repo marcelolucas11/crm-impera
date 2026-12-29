@@ -116,7 +116,7 @@ export default function EditorEtapas({ stages, aoMudar, onFechar }) {
                 <option value="entrada">Leads novos entram aqui</option>
                 <option value="contato">IA: lead já contactado</option>
                 <option value="qualificado">IA: lead qualificado</option>
-                <option value="reuniao">Reunião agendada (Calendly e IA)</option>
+                <option value="reuniao">Reunião agendada (Calendly, formulário e IA)</option>
                 <option value="no_show">{t('kanban.etapas.papel.noShow')}</option>
                 <option value="aguardando_proposta">IA: reunião feita, aguardando proposta</option>
                 <option value="proposta">IA: proposta enviada</option>

@@ -358,19 +358,19 @@ export function aoReceberLeadFormulario({ leadId, novo } = {}, { saudacaoDisparo
   return criarConversaDoFormulario(leadId, cfg);
 }
 
-/** O Calendly ligou uma reunião a este lead: se a IA estava esperando para a 1ª mensagem, chama em 1 a 2 min. */
+/** O lead agendou (Calendly ou o próprio formulário): se a IA estava esperando para a 1ª mensagem, chama em 1 a 2 min. */
 export function aoAgendarReuniao({ leadId } = {}) {
   const cfg = lerConfig();
   if (!cfg.ativo || !leadId) return null;
   const conversa = acharConversa({ leadId });
   if (!conversa || conversa.status !== 'ativa' || !esperandoFormulario(conversa) || iaJaFalou(conversa)) return null;
   if (!cfg.atender_ao_agendar) {
-    registrar(conversa.id, 'espera_formulario', 'Lead agendou no Calendly; a IA continua esperando o tempo configurado');
+    registrar(conversa.id, 'espera_formulario', 'Lead agendou a reunião; a IA continua esperando o tempo configurado');
     return null;
   }
   const quando = Date.now() + MINUTO + sorteioAte(MINUTO);
   atualizar(conversa.id, { espera_formulario_ate: agora(), proxima_em: new Date(quando).toISOString() });
-  registrar(conversa.id, 'espera_formulario', 'Lead agendou no Calendly: a IA chama em 1 a 2 min já sabendo da reunião');
+  registrar(conversa.id, 'espera_formulario', 'Lead agendou a reunião: a IA chama em 1 a 2 min já sabendo da reunião');
   avisarTela(conversa);
   return conversa;
 }

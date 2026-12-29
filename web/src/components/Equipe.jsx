@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { dataHora, tempoDesde } from '../utils.js';
 import WhatsAppNumeros from './WhatsAppNumeros.jsx';
 import CalendlyStatus from './CalendlyStatus.jsx';
+import AgendaGoogle from './AgendaGoogle.jsx';
 import FormulariosYay from './FormulariosYay.jsx';
 import SegredosYay from './SegredosYay.jsx';
 import Atualizacao from './Atualizacao.jsx';
@@ -252,6 +253,7 @@ function EquipeGeral({ user, ambiente, aoMudarUsuarios, aoMudarMinhaFoto, parte 
             {ambiente?.ativo && <p className="suave pequeno">{t('ambientes.meu.explica', { nome: ambiente.ativo.nome })}</p>}
             <WhatsAppNumeros aoMensagem={setMsg} aoErro={setErro} />
             <CalendlyStatus aoMensagem={setMsg} aoErro={setErro} />
+            <AgendaGoogle aoMensagem={setMsg} aoErro={setErro} />
             <BaseDoAmbiente ambiente={ambiente} aoMensagem={setMsg} aoErro={setErro} />
           </>}
         </>}

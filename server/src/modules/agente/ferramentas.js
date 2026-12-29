@@ -96,7 +96,7 @@ export const DEFINICOES = [
         pergunta_contem: { type: 'string', description: 'Parte do texto da pergunta do formulário' },
         resposta_contem: { type: 'string', description: 'Parte da resposta (com pergunta_contem, só naquela pergunta). Ex.: pergunta "investimento" resposta "sim"' },
         criado_desde: { type: 'string' }, criado_ate: { type: 'string' },
-        com_reuniao: { type: 'boolean', description: 'Tem reunião ativa no Calendly' },
+        com_reuniao: { type: 'boolean', description: 'Tem reunião ativa (Calendly ou formulário)' },
         reuniao_desde: { type: 'string' }, reuniao_ate: { type: 'string' },
         reuniao_ja_aconteceu: { type: 'boolean' },
         proposta_enviada: { type: 'boolean', description: 'Enviamos PDF cujo nome começa com "Proposta comercial"' },
@@ -121,7 +121,7 @@ export const DEFINICOES = [
   },
   {
     name: 'reunioes',
-    description: 'Reuniões do Calendly no período (agendadas, canceladas), com o lead, a etapa atual e se a proposta já foi enviada depois.',
+    description: 'Reuniões do Calendly e do formulário com dia e hora no período (agendadas, canceladas), com o lead, a etapa atual e se a proposta já foi enviada depois.',
     input_schema: { type: 'object', properties: { ...PERIODO, status: { type: 'string', enum: ['ativas', 'canceladas', 'todas'] } } },
   },
   {
@@ -291,7 +291,7 @@ export function descreverChamada(nome, e = {}) {
     case 'buscar_leads': return 'Buscando leads no kanban';
     case 'ficha_lead': return `Abrindo a ficha do lead ${e.lead_id}`;
     case 'formularios': return 'Lendo os formulários do Yay! Forms';
-    case 'reunioes': return 'Vendo as reuniões do Calendly';
+    case 'reunioes': return 'Vendo as reuniões';
     case 'estatisticas': return 'Calculando as estatísticas';
     case 'consultar_banco': return 'Consultando o banco';
     case 'ver_midia': return `Abrindo a mídia da mensagem ${e.mensagem_id}`;
@@ -498,6 +498,8 @@ const IMPL = {
     const rAte = interpretarData(e.reuniao_ate, ctx.fuso, { fimDoDia: true });
     if (e.com_reuniao !== undefined || rDesde || rAte || e.reuniao_ja_aconteceu !== undefined) {
       const cond = ["c.lead_id = l.id", "c.status = 'active'"];
+      // Reserva do formulário ainda sem dia e hora: só entra quando a busca não depende do horário
+      if (rDesde || rAte || e.reuniao_ja_aconteceu !== undefined) cond.push("c.start_time <> ''");
       if (rDesde) { cond.push('c.start_time >= ?'); v.push(rDesde); }
       if (rAte) { cond.push('c.start_time <= ?'); v.push(rAte); }
       if (e.reuniao_ja_aconteceu === true) { cond.push('c.start_time < ?'); v.push(new Date().toISOString()); }
@@ -523,7 +525,7 @@ const IMPL = {
               s.name AS etapa, s.kind, u.name AS responsavel, ${proposta} AS proposta,
               (SELECT max(m.timestamp) FROM wa_messages m WHERE m.lead_id = l.id AND m.from_me = 0) AS ultima_dele,
               (SELECT max(m.timestamp) FROM wa_messages m WHERE m.lead_id = l.id AND m.from_me = 1 AND m.type <> 'chamada') AS ultima_nossa,
-              (SELECT group_concat(c.start_time, ',') FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'active') AS reunioes
+              (SELECT group_concat(COALESCE(NULLIF(c.start_time, ''), '?'), ',') FROM calendly_events c WHERE c.lead_id = l.id AND c.status = 'active') AS reunioes
          FROM leads l JOIN stages s ON s.id = l.stage_id LEFT JOIN users u ON u.id = l.owner_id ${where}
         ORDER BY ${ordem} LIMIT ?`,
       [...v, limite]
@@ -537,7 +539,7 @@ const IMPL = {
         formulario: extra.form_id || extra.formulario ? `${rotuloFormulario(extra.form_id, extra.formulario)}${extra.parcial ? ' (parcial)' : ''}` : undefined,
         temperatura: l.ia_temperatura ?? undefined, resumo_ia: l.ia_resumo ? cortar(l.ia_resumo, 200) : undefined,
         ultima_msg_dele: l.ultima_dele ? dataHora(l.ultima_dele, ctx.fuso) : null, ultima_msg_nossa: l.ultima_nossa ? dataHora(l.ultima_nossa, ctx.fuso) : null,
-        reunioes: l.reunioes ? l.reunioes.split(',').map((r) => dataHora(r, ctx.fuso)) : [], proposta_enviada: Boolean(l.proposta), conversa: `l:${l.id}`,
+        reunioes: l.reunioes ? l.reunioes.split(',').map((r) => (r === '?' ? 'dia e hora ainda não informados' : dataHora(r, ctx.fuso))) : [], proposta_enviada: Boolean(l.proposta), conversa: `l:${l.id}`,
       };
     });
     return json({ total_que_atendem: total, mostrando: leads.length, leads });
@@ -558,7 +560,7 @@ const IMPL = {
     const eventos = all('SELECT e.type, e.data, e.created_at, u.name AS usuario FROM lead_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.lead_id = ? ORDER BY e.id DESC LIMIT 40', [id])
       .map((ev) => ({ quando: dataHora(ev.created_at, ctx.fuso), tipo: ev.type, por: ev.usuario || undefined, dados: cortar(ev.data, 300) }));
     const reunioes = all('SELECT event_name, start_time, status, booked_at FROM calendly_events WHERE lead_id = ? ORDER BY start_time DESC', [id])
-      .map((r) => ({ evento: r.event_name, quando: dataHora(r.start_time, ctx.fuso), status: r.status, agendada_em: dataHora(r.booked_at, ctx.fuso) }));
+      .map((r) => ({ evento: r.event_name, quando: dataHora(r.start_time, ctx.fuso) || 'dia e hora ainda não informados', status: r.status, agendada_em: dataHora(r.booked_at, ctx.fuso) }));
     const { mensagens } = mensagensDaConversa({ tipo: 'lead', leadId: id }, { limite: limiteEntre(e.mensagens, 0, 200, 40) });
     return [
       json({

@@ -169,7 +169,7 @@ export default function Estatisticas({ setErro }) {
 
       {funil && (
         <section>
-          <h2 className="titulo-secao">Formulário → reunião (Calendly)</h2>
+          <h2 className="titulo-secao">Formulário → reunião</h2>
           <div className="indicadores">
             <Indicador rotulo="Iniciaram o formulário" valor={num(funil.iniciaram)} detalhe="leads do Yay! Forms no período" />
             <Indicador rotulo="Completaram o formulário" valor={num(funil.completaram)} detalhe={funil.taxa_conclusao !== null ? `${pct(funil.taxa_conclusao)} de quem iniciou` : ''} />

@@ -112,7 +112,7 @@ export function montarAvisoReuniao({ leadId, uri = null, teste = false }) {
   const lead = idLead ? get('SELECT id, name, extra FROM leads WHERE id = ?', [idLead]) : null;
   const nome = lead?.name || ev.invitee_name || ev.invitee_email || 'Lead sem nome';
   const nicho = lead ? nichoDoLead(lead.extra) : null;
-  const quando = formatarQuando(ev.start_time);
+  const quando = formatarQuando(ev.start_time) || 'dia e hora ainda não chegaram ao CRM';
   const titulo = teste ? 'Teste · Nova reunião agendada' : 'Nova reunião agendada';
   return {
     tipo: 'reuniao',

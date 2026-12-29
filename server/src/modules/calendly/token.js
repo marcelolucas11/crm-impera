@@ -70,7 +70,7 @@ export function montarStatus() {
   const estado = lerEstado('calendly');
   const token = tokenCalendly();
   const futuras = get(
-    "SELECT count(*) AS n FROM calendly_events WHERE status = 'active' AND start_time > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND amb_ok(ambiente_id)"
+    "SELECT count(*) AS n FROM calendly_events WHERE origem = 'calendly' AND status = 'active' AND start_time > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND amb_ok(ambiente_id)"
   ).n;
   return {
     configurado: Boolean(token),

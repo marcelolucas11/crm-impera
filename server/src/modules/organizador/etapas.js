@@ -44,6 +44,7 @@ export function ehPdfDeProposta({ type, media_name, media_mime, body }) {
 // Prova de que a reunião aconteceu de verdade: link do Google Meet na conversa do lead ou ligação ATENDIDA no WhatsApp
 // (chamada perdida, recusada ou não atendida não conta). Sem prova, o horário da reunião passar = no-show.
 const LINK_MEET = '%meet.google.com/%';
+const NUNCA = '9999-12-31T00:00:00.000Z';
 const CHAMADA_ATENDIDA = new Set(['atendida', 'atendida_em_outro_aparelho']);
 // A prova vale a partir de 2 h antes do início da reunião (link mandado um pouco antes, ligação adiantada)
 export const ANTES_DA_REUNIAO_MS = 2 * 60 * MIN;
@@ -81,7 +82,8 @@ export function provaDeReuniao(leadId, desde = null) {
  *  - em no-show marcado à mão: só o que veio depois de marcar (o link mandado antes da reunião perdida não tira do no-show);
  *  - no-show automático: desde 2 h antes da reunião perdida (ligação longa que só é registrada quando termina);
  *  - lead arrastado para a coluna No-show: desde que entrou nela;
- *  - reunião do Calendly marcada: desde 2 h antes da reunião (ligação ou link de antes do agendamento não contam).
+ *  - reunião marcada: desde 2 h antes da reunião (ligação ou link de antes do agendamento não contam);
+ *  - só reserva do formulário sem horário: nada prova ainda, porque não dá para saber se a reunião já passou.
  */
 export function corteDaProva(leadId, lead = null) {
   lead = lead || get('SELECT l.noshow_since, l.stage_changed_at, s.role FROM leads l LEFT JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [leadId]);
@@ -95,7 +97,8 @@ export function corteDaProva(leadId, lead = null) {
   if (lead.role === 'no_show') return lead.stage_changed_at || new Date().toISOString();
   let r = null;
   try {
-    r = get("SELECT min(start_time) AS t FROM calendly_events WHERE lead_id = ? AND status = 'active' AND no_show = 0", [leadId]);
+    r = get("SELECT min(NULLIF(start_time, '')) AS t, count(*) AS n FROM calendly_events WHERE lead_id = ? AND status = 'active' AND no_show = 0", [leadId]);
+    if (r.n && !r.t) return NUNCA;
   } catch { /* sem Calendly */ }
   return r?.t && Number.isFinite(Date.parse(r.t)) ? new Date(Date.parse(r.t) - ANTES_DA_REUNIAO_MS).toISOString() : null;
 }
@@ -130,7 +133,7 @@ export function sinaisFixos(leadId) {
   try {
     eventos = all("SELECT start_time, end_time, no_show FROM calendly_events WHERE lead_id = ? AND status = 'active' ORDER BY start_time", [leadId]);
   } catch { /* sem Calendly */ }
-  if (eventos.length) s.reuniao = { motivo: 'Reunião agendada pelo Calendly' };
+  if (eventos.length) s.reuniao = { motivo: 'Reunião agendada' };
 
   // Reunião feita = prova de verdade (Meet ou ligação atendida). O horário do Calendly passar sozinho não conta mais.
   const prova = lead ? provaDeReuniao(leadId, corteDaProva(leadId, lead)) : null;
