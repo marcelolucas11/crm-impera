@@ -1,5 +1,5 @@
-// Reserva sem horário: a pessoa agendou pelo Yay! Forms, mas o webhook não traz o dia nem a hora. Até o Google Agenda
-// informar, a reunião fica com o início vazio (ver a migração 037 e modules/agenda).
+// Reserva sem horário: a pessoa agendou pelo Yay! Forms, mas o webhook não traz o dia nem a hora. Até o Yay! Forms
+// informar pela API, a reunião fica com o início vazio (ver a migração 037 e yayforms/agendamentos.js).
 import { get } from '../../db.js';
 
 export const SEM_HORARIO = '';

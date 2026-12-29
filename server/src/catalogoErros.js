@@ -19,7 +19,6 @@ export const ORIGENS = {
   ia: 'IA (Alice / Claude)',
   instagram: 'Instagram',
   calendly: 'Calendly',
-  agenda: 'Google Agenda',
   yayforms: 'Yay! Forms',
   notificacoes: 'Notificações do app',
   disparos: 'Disparos',
@@ -34,7 +33,6 @@ const GRUPOS = {
   ia: 'IA (Alice / Claude)',
   instagram: 'Instagram',
   calendly: 'Calendly',
-  agenda: 'Google Agenda',
   yayforms: 'Yay! Forms',
   notificacoes: 'Notificações do app',
   email: 'E-mail do CRM',
@@ -405,11 +403,11 @@ export const CATALOGO = [
     fazer: 'Gere um token novo no Calendly (Integrações → API e webhooks) e configure de novo (scripts/configurar-calendly.sh).',
   },
   {
-    codigo: 'AGENDA_ACESSO', nome: 'Google Agenda sem acesso', grupo: 'agenda', nivel: 'erro',
-    padroes: [/recusou a chave|Não achei essa agenda|Sem permissão para ler essa agenda|Google Calendar API está desligada/i],
-    origens: ['agenda'],
-    significa: 'O CRM não consegue ler a agenda: as reuniões marcadas pelo formulário entram sem dia e hora.',
-    fazer: 'Veja a mensagem em Configurações → Meu ambiente → Google Agenda: ela diz o que corrigir (chave, compartilhamento ou API desligada).',
+    codigo: 'YAY_AGENDAMENTOS', nome: 'Horário das reuniões do Yay! Forms', grupo: 'yayforms', nivel: 'aviso',
+    padroes: [/ler os agendamentos/i],
+    origens: ['yayforms'],
+    significa: 'O CRM não conseguiu perguntar ao Yay! Forms o dia e a hora das reuniões marcadas pelo formulário. Elas aparecem como "Agendou", sem horário.',
+    fazer: 'Nada, se for raro (tenta de novo em 5 min). Se repetir, veja a mensagem em Configurações → Administração → Yay! Forms.',
   },
   {
     codigo: 'YAY_ASSINATURA', nome: 'Webhook do Yay! Forms recusado', grupo: 'yayforms', nivel: 'aviso',
@@ -502,13 +500,6 @@ export const CATALOGO = [
     origens: ['calendly'],
     significa: 'O CRM não conseguiu buscar as reuniões no Calendly desta vez.',
     fazer: 'Nada, se for raro (tenta de novo em 5 min). Se repetir, veja o status em Equipe e integrações → Calendly.',
-  },
-  {
-    codigo: 'AGENDA_FALHA', nome: 'Falha ao ler o Google Agenda', grupo: 'agenda', nivel: 'aviso',
-    padroes: [/erro na sincronização/i, /agenda|google/i],
-    origens: ['agenda'],
-    significa: 'O CRM não conseguiu ler a agenda desta vez. O dia e a hora das reuniões do formulário podem demorar a aparecer.',
-    fazer: 'Nada, se for raro (tenta de novo em 5 min). Se repetir, veja o status em Configurações → Meu ambiente → Google Agenda.',
   },
   {
     codigo: 'YAY_FALHA', nome: 'Falha ao receber resposta do Yay! Forms', grupo: 'yayforms', nivel: 'erro',
@@ -604,7 +595,6 @@ const TAGS = [
   [/^\s*\[(ia|agente|organizador|follow-up|lembretes|alice)\b/i, 'ia'],
   [/^\s*\[instagram/i, 'instagram'],
   [/^\s*\[calendly/i, 'calendly'],
-  [/^\s*\[agenda\b/i, 'agenda'],
   [/^\s*\[yayforms/i, 'yayforms'],
   [/^\s*\[notifica/i, 'notificacoes'],
   [/^\s*\[disparos/i, 'disparos'],
@@ -625,7 +615,6 @@ export function origemDaRota(caminho = '') {
   if (['ia', 'agente', 'organizador'].includes(parte)) return 'ia';
   if (parte === 'instagram') return 'instagram';
   if (parte === 'calendly') return 'calendly';
-  if (parte === 'agenda') return 'agenda';
   if (parte === 'yayforms') return 'yayforms';
   if (parte === 'notificacoes') return 'notificacoes';
   if (parte === 'disparos') return 'disparos';
