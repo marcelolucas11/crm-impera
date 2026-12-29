@@ -4,9 +4,11 @@ CRM da agência: leads do Yay! Forms caindo direto num kanban, alerta de follow-
 Roda direto no Mac, a partir do SSD externo, sem Docker e sem instalar nada no sistema.
 A mesma pasta funciona depois na VPS da Contabo.
 
-**Versão atual: 0.50.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+**Versão atual: 0.51.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
 
-**Versão 0.50.0:** **O CRM entende a reunião marcada pelo próprio Yay! Forms.** O formulário agora agenda direto no Google Agenda, mas o webhook manda só um código no lugar do horário. **Pelo webhook:** formulário enviado com o horário escolhido vira reunião no CRM na hora — o lead vai para **Reunião agendada**, o cartão mostra **Agendou**, a Alice sabe que ele agendou (e não inventa o horário), a notificação sai e as estatísticas contam. O código não aparece mais nas respostas. **Pelo Google Agenda** (opcional, em **Configurações → Meu ambiente → Google Agenda**): o CRM lê a agenda a cada 5 min (e segundos depois de cada agendamento) e traz dia, hora, link do Meet, remarcações e cancelamentos; daí em diante lembretes, no-show e a lista de **Reuniões** funcionam como no Calendly. Só leitura; eventos que não são de leads do formulário são ignorados; a chave fica cifrada no servidor. A lista de **Reuniões** ganhou a seção **Agendou, falta o horário**. Quem já tinha agendado por formulário nos últimos 60 dias é recuperado ao atualizar, sem mandar mensagem a ninguém. O Calendly continua funcionando igual. Veja [Google Agenda](#google-agenda). Banco: migração 037 (só acrescenta). Prompt do pedido em `docs/prompts/0.50.0-agendamento-yayforms.md`.
+**Versão 0.51.0:** **Dia, hora e link das reuniões do formulário vêm direto do Yay! Forms, sem Google Agenda.** O código que o webhook manda no lugar do horário é a chave da reserva no Yay! Forms. Com o **token da API** (o mesmo que busca os nomes dos formulários, em **Configurações → Administração → Yay! Forms**), o CRM pergunta o que é esse código segundos depois do agendamento e a cada 5 minutos, e traz dia, hora, link do Meet, remarcações e cancelamentos (com o motivo). A ligação é pelo código exato: não depende de nome nem de e-mail. Reuniões que já estavam sem horário são completadas ao colar o token ou ao atualizar. O card mostra quantas estão sem horário, a última conferência e o erro, se houver. **Saiu** a tela do Google Agenda da 0.50.0 (ninguém precisa mais criar projeto no Google Cloud). Só leitura: o CRM não muda nada no Yay! Forms. A consulta não está na documentação pública da API; se o Yay! Forms mudar, a reunião continua aparecendo como **Agendou**, sem horário, e o erro vai para os Logs. Banco: migração 038 (apaga a chave do Google, se alguém guardou). Prompt do pedido em `docs/prompts/0.51.0-horario-pelo-yayforms.md`.
+
+**Versão 0.50.0:** **O CRM entende a reunião marcada pelo próprio Yay! Forms.** O formulário agora agenda direto no Google Agenda, mas o webhook manda só um código no lugar do horário. **Pelo webhook:** formulário enviado com o horário escolhido vira reunião no CRM na hora — o lead vai para **Reunião agendada**, o cartão mostra **Agendou**, a Alice sabe que ele agendou (e não inventa o horário), a notificação sai e as estatísticas contam. O código não aparece mais nas respostas. **Pelo Google Agenda** (opcional, em **Configurações → Meu ambiente → Google Agenda**): o CRM lê a agenda a cada 5 min (e segundos depois de cada agendamento) e traz dia, hora, link do Meet, remarcações e cancelamentos; daí em diante lembretes, no-show e a lista de **Reuniões** funcionam como no Calendly. Só leitura; eventos que não são de leads do formulário são ignorados; a chave fica cifrada no servidor. A lista de **Reuniões** ganhou a seção **Agendou, falta o horário**. Quem já tinha agendado por formulário nos últimos 60 dias é recuperado ao atualizar, sem mandar mensagem a ninguém. O Calendly continua funcionando igual. *(Na 0.51.0 o horário passou a vir direto do Yay! Forms.)* Banco: migração 037 (só acrescenta). Prompt do pedido em `docs/prompts/0.50.0-agendamento-yayforms.md`.
 
 **Versão 0.49.1:** **Cada um vê só os grupos e contatos do próprio WhatsApp.** O kanban de grupos ainda mostrava os grupos de todos os números para todo mundo (sobra de antes dos ambientes, 0.43.0). Agora aparecem só os grupos dos números do ambiente aberto: os que o celular participa e os que têm conversa guardada por aquele número. A lista vem do próprio WhatsApp cerca de 20 segundos depois que o número conecta (no máximo uma vez a cada 6 horas), então saem também os grupos antigos em que o celular não está mais e que não têm conversa no CRM. Grupo com dois números da empresa aparece para os dois, cada um com a sua prévia e as suas não lidas, e os comentários da equipe continuam visíveis para quem tem o grupo. O servidor recusa grupo, comentário e arquivo de outro ambiente mesmo chamando a API direto. **Selene e Disparos:** a lista e a busca de grupos, a busca de contatos, a consulta livre ao banco e o nome sugerido para um telefone digitado também ficam presos ao ambiente. Banco: migração 036 (só acrescenta; nenhuma conversa, coluna, tag ou comentário é apagado).
 
@@ -271,6 +273,10 @@ Nomes dos formulários e das perguntas**, cole o token da API do Yay! Forms (no 
 aplica em todos os leads e no histórico, inclusive os antigos. A cada vez que o CRM liga (por exemplo, depois de uma atualização)
 ele refaz essa correção sozinho. Para usar outro nome no CRM, escreva na coluna **Nome no CRM** (vazio = nome do Yay! Forms).
 Também dá para pôr o token no `.env` como `YAYFORMS_API_TOKEN`.
+
+**Reuniões marcadas pelo próprio formulário** (campo de agendamento do Yay! Forms): o webhook manda só o código da reserva. Com o mesmo
+token, o CRM busca o dia, a hora e o link do Meet, e acompanha remarcações e cancelamentos. Sem o token, a reunião aparece como
+**Agendou**, sem horário.
 
 O CRM detecta nome, telefone e e-mail sozinho. Se errar em algum formulário, preencha no `.env` os IDs das perguntas
 (`YAYFORMS_CAMPO_NOME`, `YAYFORMS_CAMPO_TELEFONE`, `YAYFORMS_CAMPO_EMAIL`) e rode `./parar.sh && ./iniciar.sh`.
@@ -685,19 +691,6 @@ O CRM consulta o Calendly a cada 5 minutos (`CALENDLY_INTERVALO_MIN`). Cada reun
 (ou cria o lead), e o lead avança para **Reunião agendada**. Se a reunião chegar antes do formulário, o formulário completa esse mesmo cartão. Cancelamentos e reagendamentos entram no histórico, e o cartão
 mostra a data da próxima reunião. Funciona em qualquer plano do Calendly e não precisa de endereço público.
 
-## Google Agenda
-
-Para as reuniões marcadas pelo campo de agendamento do **Yay! Forms**. Sem isto o CRM sabe que o lead agendou, mas não o dia nem a hora.
-Em **Configurações → Meu ambiente → Google Agenda**, uma vez só:
-
-1. Em **console.cloud.google.com**, crie um projeto (grátis), ative a **Google Calendar API** e crie uma **conta de serviço** com uma
-   chave **JSON**. Escolha esse arquivo na tela do CRM.
-2. No Google Agenda, em **Configurações da agenda → Compartilhar com pessoas específicas**, adicione o e-mail que o CRM mostra, com
-   **Ver todos os detalhes dos eventos**.
-3. Cole o **ID da agenda** (o da principal é o próprio Gmail) e clique em **Conferir e ligar**.
-
-O CRM liga cada evento ao lead pelo e-mail que ele escreveu no formulário, então o formulário precisa perguntar o e-mail.
-
 ## Configurações (`.env`)
 
 | Variável | Para quê |
@@ -707,7 +700,7 @@ O CRM liga cada evento ao lead pelo e-mail que ele escreveu no formulário, ent�
 | `HOST` | `127.0.0.1` = só este Mac acessa; `0.0.0.0` = libera para a rede do escritório |
 | `PUBLIC_URL` | Endereço público do CRM, com o caminho se houver (ex.: `https://crm-impera.imperaservices.com/interno`) |
 | `BASE_PATH` | Caminho do CRM no domínio (ex.: `/interno`). Vazio = usa o caminho do `PUBLIC_URL`. A raiz continua funcionando. |
-| `YAYFORMS_API_TOKEN` | Opcional: token da API do Yay! Forms, só para buscar nomes de formulários e perguntas. Prefira colar pela tela |
+| `YAYFORMS_API_TOKEN` | Opcional: token da API do Yay! Forms, para buscar os nomes de formulários e perguntas e o horário das reuniões. Prefira colar pela tela |
 | `YAYFORMS_WEBHOOK_SECRET` | Opcional: um "Secret" fixo do Yay! Forms. Prefira cadastrar os segredos pela tela (aceita vários) |
 | `WHATSAPP_HISTORICO_DIAS` | Quantos dias de conversas antigas importar ao conectar um número (padrão 90; 0 = nenhum). Quem tinha o valor antigo gerado pelo instalador (30) passa para 90 sozinho na atualização (cópia do `.env` anterior em `.env.antes-0.6`) |
 | `WHATSAPP_GRUPOS` | `1` = conversas de grupo aparecem na tela de WhatsApp (padrão; grupos nunca viram lead); `0` = ignora grupos |

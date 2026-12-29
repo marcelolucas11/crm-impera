@@ -55,7 +55,7 @@ export class ErroYay extends Error {
   }
 }
 
-async function chamarYay(caminho, token = tokenYay(), tentativa = 1) {
+export async function chamarYay(caminho, token = tokenYay(), tentativa = 1) {
   let resposta;
   try {
     resposta = await fetch(`${config.yayforms.apiUrl}${caminho}`, {

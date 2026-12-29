@@ -1,35 +1,27 @@
-// Reunião marcada pelo próprio Yay! Forms: o webhook só traz o código da reserva; o dia e a hora vêm do Google Agenda.
-// Webhook e agenda no formato real, com dados inventados.
+// Reunião marcada pelo próprio Yay! Forms: o webhook só traz o código da reserva; o dia e a hora vêm da API do Yay! Forms.
+// Webhook no formato real e API com os campos que o painel do Yay! Forms usa, com dados inventados.
 import { prepararBanco, limparBanco } from './ajuda.js';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import http from 'node:http';
 
 process.env.YAYFORMS_WEBHOOK_TOKEN = 'token-do-teste-123456';
-// Google de mentira: entrega um token e a lista de eventos do teste
-const google = { eventos: [], pedidos: [], status: 200, corpo: null };
-const servidorGoogle = http.createServer((req, res) => {
-  let corpo = '';
-  req.on('data', (b) => { corpo += b; }).on('end', () => {
-    google.pedidos.push({ url: req.url, corpo, auth: req.headers.authorization });
-    const token = req.url.startsWith('/token');
-    res.writeHead(token ? 200 : google.status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(token ? { access_token: 'acesso-teste', expires_in: 3600 } : google.corpo || { items: google.eventos }));
-  });
+// Yay! Forms de mentira: responde a consulta das reservas pelo código
+const api = { reservas: [], pedidos: [], status: 200, corpo: null };
+const servidorApi = http.createServer((req, res) => {
+  api.pedidos.push({ metodo: req.method, url: decodeURIComponent(req.url), auth: req.headers.authorization });
+  const ids = (new URL(req.url, 'http://x').searchParams.get('ids') || '').split(',');
+  res.writeHead(api.status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(api.corpo || { data: api.reservas.filter((r) => ids.includes(r.id)) }));
 }).listen(0, '127.0.0.1');
-await new Promise((ok) => servidorGoogle.once('listening', ok));
-const enderecoGoogle = `http://127.0.0.1:${servidorGoogle.address().port}`;
-process.env.AGENDA_API_URL = `${enderecoGoogle}/calendar/v3`;
-process.env.AGENDA_TOKEN_URL = `${enderecoGoogle}/token`;
+await new Promise((ok) => servidorApi.once('listening', ok));
+process.env.YAYFORMS_API_URL = `http://127.0.0.1:${servidorApi.address().port}`;
 
 const db = await prepararBanco();
 const express = (await import('express')).default;
 const yay = await import('../src/modules/yayforms/index.js');
-const agenda = await import('../src/modules/agenda/index.js');
-const conta = await import('../src/modules/agenda/conta.js');
-const { esquecerTokens } = await import('../src/modules/agenda/google.js');
-const { sincronizarAgenda, casar } = await import('../src/modules/agenda/sincronizar.js');
+const { config } = await import('../src/config.js');
+const { conferirReservas, avisarAtrasadas, statusDasReunioes } = await import('../src/modules/yayforms/agendamentos.js');
 const { recuperarReservasAntigas } = await import('../src/modules/reunioes/reservas.js');
 const { listarReunioes, listarSemHorario } = await import('../src/modules/reunioes/index.js');
 const { montarAvisoReuniao } = await import('../src/modules/notificacoes/envio.js');
@@ -49,7 +41,7 @@ console.log = () => {};
 yay.default.register(app);
 const servidor = app.listen(0, '127.0.0.1');
 await new Promise((ok) => servidor.once('listening', ok));
-test.after(() => { servidor.close(); servidorGoogle.close(); console.log = calado; console.error = erros; });
+test.after(() => { servidor.close(); servidorApi.close(); console.log = calado; console.error = erros; });
 
 const etapas = db.all("SELECT id FROM stages WHERE kind = 'open' ORDER BY position, id");
 db.run('UPDATE stages SET role = NULL');
@@ -59,10 +51,6 @@ db.run("UPDATE stages SET role = 'reuniao' WHERE id = ?", [etapas[1].id]);
 const HORA = 3600000;
 const iso = (ms) => new Date(ms).toISOString();
 const hex = (n) => `80d0bdbe3cc98462${String(n).padStart(8, '0')}`;
-const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-const CHAVE = JSON.stringify({ type: 'service_account', client_email: 'robo@projeto.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
-const DONO = 'agenda@empresa.com';
-
 let seq = 0;
 let agendou = [];
 function resposta({ email = null, codigo, completo = true, enviado = Date.now(), id = null } = {}) {
@@ -88,28 +76,27 @@ async function enviar(body) {
   });
   return (await r.json()).lead_id;
 }
-const evento = (n, { email, inicio = Date.now() + 48 * HORA, criado = Date.now(), ...extra } = {}) => ({
-  id: `evt${n}`, status: 'confirmed', created: iso(criado), updated: iso(criado), summary: 'Diagnóstico Impera', hangoutLink: 'https://meet.google.com/abc-defg-hij',
-  organizer: { email: DONO, self: true }, creator: { email: DONO, self: true },
-  start: { dateTime: iso(inicio).replace('.000Z', 'Z') }, end: { dateTime: iso(inicio + HORA / 2) },
-  attendees: [{ email: DONO, self: true, organizer: true }, ...(email ? [{ email }] : [])], ...extra,
+// A reserva como o Yay! Forms devolve
+const reserva = (codigo, { inicio = Date.now() + 48 * HORA, ...extra } = {}) => ({
+  id: codigo, workspaceId: 'w1', formId: 'f1', status: 'confirmed', rescheduled: false, startAt: iso(inicio).replace('.000Z', '+00:00'), endAt: iso(inicio + HORA / 2),
+  eventTypeTitle: 'Diagnóstico Impera', meetUrl: 'https://meet.google.com/abc-defg-hij', participants: [{ role: 'respondent', name: 'Pessoa' }], ...extra,
 });
+const codigoDe = (body) => body.response.answers.a5.content;
 const reuniaoDe = (leadId) => db.get('SELECT * FROM calendly_events WHERE lead_id = ?', [leadId]);
-const ligar = () => { conta.guardarChave(CHAVE); conta.anotar({ agenda_id: DONO }); };
+const comToken = () => { config.yayforms.apiToken = 'token-da-api-de-teste'; };
 
 beforeEach(async () => {
   await limparBanco();
   db.run('DELETE FROM webhook_events');
   db.run('DELETE FROM calendly_events');
-  Object.assign(google, { eventos: [], pedidos: [], status: 200, corpo: null });
-  esquecerTokens();
+  Object.assign(api, { reservas: [], pedidos: [], status: 200, corpo: null });
+  config.yayforms.apiToken = '';
   limparGanchos();
   agendou = [];
   aoAcontecer('calendly:agendou', (d) => { agendou.push(d); });
-  aoAcontecer('yayforms:reservou', agenda.aoReservar);
 });
 
-test('horário escolhido no formulário vira reunião no CRM, mesmo sem o Google Agenda', async () => {
+test('horário escolhido no formulário vira reunião no CRM, mesmo sem o token da API', async () => {
   const id = await enviar(resposta());
   const lead = buscarLead(id);
   assert.equal(lead.meetings_active, 1);
@@ -168,13 +155,14 @@ test('quem já era lead e agenda por uma resposta nova também ganha a reunião'
   assert.equal(buscarLead(id).meetings_sem_horario, 1);
 });
 
-test('Google Agenda: traz dia, hora e link pelo e-mail e só então avisa', async () => {
-  ligar();
-  const id = await enviar(resposta({ email: 'joao@teste.com' }));
-  assert.equal(agendou.length, 0, 'com a agenda ligada, espera o horário');
-  const inicio = Math.ceil((Date.now() + 48 * HORA) / 60000) * 60000;
-  google.eventos = [evento('outro', { email: 'cliente@outro.com' }), evento(1, { email: 'Joao@Teste.com', inicio }), { id: 'feriado', status: 'confirmed', start: { date: '2027-01-01' }, created: iso(Date.now()) }];
-  assert.equal((await sincronizarAgenda()).horarios, 1);
+test('com o token: pergunta ao Yay! Forms pelo código e só então avisa, já com dia, hora e link', async () => {
+  comToken();
+  const body = resposta();
+  const id = await enviar(body);
+  assert.equal(agendou.length, 0, 'espera o horário');
+  const inicio = Math.ceil((Date.now() + 48 * HORA) / 1000) * 1000;
+  api.reservas = [reserva(codigoDe(body), { inicio })];
+  assert.equal((await conferirReservas()).horarios, 1);
   const r = reuniaoDe(id);
   assert.equal(r.start_time, iso(inicio), 'no mesmo formato das reuniões do Calendly');
   assert.equal(r.join_url, 'https://meet.google.com/abc-defg-hij');
@@ -183,59 +171,67 @@ test('Google Agenda: traz dia, hora e link pelo e-mail e só então avisa', asyn
   assert.equal(buscarLead(id).meetings_sem_horario, 0);
   assert.deepEqual(agendou.map((d) => d.inicio), [iso(inicio)]);
   assert.equal(listarReunioes()[0].lead_id, id);
-  assert.equal(db.get('SELECT count(*) n FROM leads').n, 1, 'eventos pessoais não viram lead');
-  assert.equal(db.get('SELECT count(*) n FROM calendly_events').n, 1);
-  // Só leitura, e a chave não vai na URL
-  const pedido = google.pedidos.find((p) => p.url.includes('/calendars/'));
-  assert.equal(pedido.auth, 'Bearer acesso-teste');
-  const jwt = new URLSearchParams(google.pedidos[0].corpo).get('assertion').split('.')[1];
-  assert.match(Buffer.from(jwt, 'base64url').toString(), /calendar\.events\.readonly/);
-  // De novo, sem mudança: nada acontece
-  assert.equal((await sincronizarAgenda()).horarios, 0);
+  assert.match(textoDoFormulario(dadosDoFormulario(id, {})), /Reunião marcada: .*às \d{2}:\d{2}/);
+  assert.deepEqual(api.pedidos.at(-1), { metodo: 'GET', url: `/calendar-bookings?ids=${codigoDe(body)}`, auth: 'Bearer token-da-api-de-teste' });
+  const antes = reuniaoDe(id).updated_at;
+  assert.equal((await conferirReservas()).horarios, 0);
   assert.equal(agendou.length, 1);
+  assert.equal(reuniaoDe(id).updated_at, antes, 'sem mudança não grava');
+  assert.equal(statusDasReunioes().futuras, 1);
+});
+
+test('duas pessoas ao mesmo tempo: cada uma com o seu horário, numa consulta só', async () => {
+  comToken();
+  const [b1, b2] = [resposta(), resposta()];
+  const [l1, l2] = [await enviar(b1), await enviar(b2)];
+  api.reservas = [reserva(codigoDe(b2), { inicio: Date.now() + 30 * HORA }), reserva(codigoDe(b1), { inicio: Date.now() + 60 * HORA })];
+  api.pedidos = [];
+  assert.equal((await conferirReservas()).horarios, 2);
+  assert.equal(api.pedidos.length, 1);
+  assert.ok(reuniaoDe(l1).start_time > reuniaoDe(l2).start_time);
 });
 
 test('remarcou e cancelou no Yay! Forms: o CRM acompanha', async () => {
-  ligar();
-  const id = await enviar(resposta({ email: 'bia@teste.com' }));
-  google.eventos = [evento(2, { email: 'bia@teste.com' })];
-  await sincronizarAgenda();
+  comToken();
+  const body = resposta();
+  const id = await enviar(body);
+  api.reservas = [reserva(codigoDe(body))];
+  await conferirReservas();
   const novo = Date.now() + 72 * HORA;
-  google.eventos = [evento(2, { email: 'bia@teste.com', inicio: novo, updated: iso(Date.now() + 1000) })];
-  assert.equal((await sincronizarAgenda()).remarcadas, 1);
-  assert.equal(buscarLead(id).next_meeting_at, iso(novo));
-  google.eventos = [{ id: 'evt2', status: 'cancelled', updated: iso(Date.now() + 2000) }];
-  assert.equal((await sincronizarAgenda()).canceladas, 1);
+  api.reservas = [reserva(codigoDe(body), { inicio: novo, rescheduled: true })];
+  assert.equal((await conferirReservas()).remarcadas, 1);
+  assert.ok(Math.abs(Date.parse(buscarLead(id).next_meeting_at) - novo) < 1000);
+  api.reservas = [reserva(codigoDe(body), { inicio: novo, status: 'cancelled', cancelReason: 'Imprevisto' })];
+  assert.equal((await conferirReservas()).canceladas, 1);
   assert.equal(buscarLead(id).meetings_active, 0);
   assert.equal(buscarLead(id).meetings_canceled, 1);
-  assert.deepEqual(db.all("SELECT type FROM lead_events WHERE lead_id = ? AND type LIKE 'meeting%' ORDER BY id", [id]).map((e) => e.type),
-    ['meeting_scheduled', 'meeting_time_set', 'meeting_rescheduled', 'meeting_canceled']);
+  const eventos = db.all("SELECT type, data FROM lead_events WHERE lead_id = ? AND type LIKE 'meeting%' ORDER BY id", [id]);
+  assert.deepEqual(eventos.map((e) => e.type), ['meeting_scheduled', 'meeting_time_set', 'meeting_rescheduled', 'meeting_canceled']);
+  assert.equal(JSON.parse(eventos.at(-1).data).motivo, 'Imprevisto');
 });
 
-test('casar: código no evento vale mais; com o mesmo e-mail, fica o criado mais perto', () => {
-  const agora = Date.now();
-  const reserva = (n, email, em) => ({ uri: `r${n}`, invitee_email: email, booked_at: iso(em), yay_response_id: hex(900 + n), codigo_reserva: hex(n) });
-  const ids = (evs, rs) => casar(evs, rs).map((p) => `${p.reserva.uri}=${p.evento.id}`).sort();
-  // Mesma pessoa agendou duas vezes
-  assert.deepEqual(ids(
-    [evento('b', { email: 'x@t.com', criado: agora + 1000 }), evento('a', { email: 'x@t.com', criado: agora - 6 * HORA })],
-    [reserva(1, 'x@t.com', agora - 6 * HORA), reserva(2, 'x@t.com', agora)],
-  ), ['r1=evta', 'r2=evtb']);
-  // Código da reserva na descrição, com outro e-mail
-  assert.deepEqual(ids([evento('c', { email: 'outro@t.com', description: `Reserva ${hex(3)}` })], [reserva(3, 'x@t.com', agora)]), ['r3=evtc']);
-  // Evento antigo com o mesmo contato, ou que começa antes do agendamento, não é a reserva
-  assert.deepEqual(ids([evento('d', { email: 'x@t.com', criado: agora - 10 * 24 * HORA })], [reserva(4, 'x@t.com', agora)]), []);
-  assert.deepEqual(ids([evento('e', { email: 'x@t.com', inicio: agora - HORA })], [reserva(5, 'x@t.com', agora)]), []);
-  // Teste interno com o e-mail do dono da agenda: só o evento criado na mesma hora
-  assert.deepEqual(ids([evento('f', { criado: agora - 3 * HORA }), evento('g', { criado: agora + 5000 })], [reserva(6, DONO, agora)]), ['r6=evtg']);
+test('Yay! Forms recusou ou mudou a resposta: a reserva continua valendo e o motivo aparece na tela', async () => {
+  console.error = () => {};
+  comToken();
+  const id = await enviar(resposta());
+  for (const [status, corpo, esperado] of [[403, {}, /Gere um token novo/], [404, {}, /Gere um token novo/], [200, { data: { outro: 1 } }, /formato que o CRM não conhece/]]) {
+    Object.assign(api, { status, corpo });
+    await assert.rejects(conferirReservas(), esperado);
+    assert.match(statusDasReunioes().erro, esperado);
+  }
+  assert.equal(buscarLead(id).meetings_sem_horario, 1);
+  Object.assign(api, { status: 200, corpo: null });
+  assert.equal((await conferirReservas()).nao_encontradas, 1);
+  assert.equal(statusDasReunioes().erro, null);
+  assert.equal(statusDasReunioes().sem_horario, 1);
 });
 
 test('horário não chegou em 5 minutos: a Alice e os celulares são avisados assim mesmo, uma vez', async () => {
-  ligar();
+  comToken();
   const id = await enviar(resposta());
-  assert.equal(agenda.avisarAtrasadas(), 0);
-  assert.equal(agenda.avisarAtrasadas(Date.now() + 6 * 60000), 1);
-  assert.equal(agenda.avisarAtrasadas(Date.now() + 6 * 60000), 0);
+  assert.equal(avisarAtrasadas(), 0);
+  assert.equal(avisarAtrasadas(Date.now() + 6 * 60000), 1);
+  assert.equal(avisarAtrasadas(Date.now() + 6 * 60000), 0);
   assert.equal(agendou[0].leadId, id);
 });
 
@@ -252,7 +248,7 @@ test('respostas recebidas antes desta versão são recuperadas em silêncio', as
   assert.equal(buscarLead(id).stage_id, etapas[1].id);
   assert.doesNotMatch(db.get('SELECT extra FROM leads WHERE id = ?', [id]).extra, /80d0bdbe/);
   assert.equal(agendou.length, 0);
-  assert.equal(agenda.avisarAtrasadas(Date.now() + 6 * 60000), 0);
+  assert.equal(avisarAtrasadas(Date.now() + 6 * 60000), 0);
 });
 
 test('organizador: a reserva vale como reunião agendada, mas link do Meet não prova reunião feita sem saber o horário', async () => {
@@ -270,27 +266,4 @@ test('"Não compareceu" em quem só tem reserva sem horário', async () => {
   const email = buscarLead(id).email;
   assert.equal(await enviar(resposta({ email, enviado: Date.now() + 1000 })), id);
   assert.equal(buscarLead(id).noshow_since, null);
-});
-
-test('ligar a agenda: chave cifrada, erros em português e nada secreto na tela', async () => {
-  console.error = () => {};
-  assert.throws(() => conta.guardarChave('{"type":"outra"}'), /conta de serviço/);
-  assert.throws(() => conta.guardarChave('isto não é json'), /conta de serviço/);
-  await assert.rejects(conta.ligarAgenda(DONO), /Cole primeiro a chave/);
-  assert.equal(conta.guardarChave(CHAVE), 'robo@projeto.iam.gserviceaccount.com');
-  assert.equal(conta.montarStatus().ligada, false, 'só liga depois de conferir a agenda');
-  Object.assign(google, { status: 404, corpo: { error: { code: 404 } } });
-  await assert.rejects(conta.ligarAgenda(DONO), /compartilhada com robo@projeto/);
-  Object.assign(google, { status: 403, corpo: { error: { errors: [{ reason: 'accessNotConfigured' }] } } });
-  await assert.rejects(conta.ligarAgenda(DONO), /Google Calendar API está desligada/);
-  Object.assign(google, { status: 200, corpo: null });
-  await conta.ligarAgenda(` ${DONO} `);
-  const st = conta.montarStatus();
-  assert.equal(st.ligada, true);
-  assert.equal(st.agenda_id, DONO);
-  const guardado = db.all("SELECT data FROM integration_state WHERE name LIKE 'agenda_google%'").map((l) => l.data).join('');
-  assert.doesNotMatch(guardado + JSON.stringify(st), /PRIVATE KEY/);
-  conta.desligarAgenda();
-  assert.equal(conta.montarStatus().tem_chave, false);
-  assert.deepEqual(await sincronizarAgenda(), { desligada: true });
 });

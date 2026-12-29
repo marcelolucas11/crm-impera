@@ -6,6 +6,7 @@ import { TextoSecreto, CampoSecreto } from './Segredo.jsx';
 
 // O webhook do Yay! Forms manda só códigos. Com o token da API, o CRM busca sozinho o nome de cada formulário
 // e o texto de cada pergunta e corrige também os leads e o histórico antigos. Dá para trocar o nome à mão.
+// O mesmo token traz o dia, a hora e o link das reuniões marcadas pelo próprio formulário.
 export default function FormulariosYay({ aoMensagem, aoErro }) {
   const t = useT();
   const [formularios, setFormularios] = useState([]);
@@ -50,6 +51,14 @@ export default function FormulariosYay({ aoMensagem, aoErro }) {
     } catch (err) { aoErro(err.message); } finally { setOcupado(false); carregar(); }
   };
 
+  const buscarHorarios = async () => {
+    setOcupado(true);
+    try {
+      const { resumo } = await api('/yayforms/reunioes', { method: 'POST' });
+      aoMensagem(t('equipe.yay.reunioesResumo', { horarios: resumo.horarios, remarcadas: resumo.remarcadas, canceladas: resumo.canceladas }));
+    } catch (err) { aoErro(err.message); } finally { setOcupado(false); carregar(); }
+  };
+
   const desconectar = async () => {
     if (!confirm(t('equipe.yay.confirmarDesconectar'))) return;
     try {
@@ -87,6 +96,7 @@ export default function FormulariosYay({ aoMensagem, aoErro }) {
       {st && !st.configurado && (
         <>
           <p className="suave pequeno">{t('equipe.yay.semToken')}</p>
+          {st.reunioes?.sem_horario > 0 && <div className="aviso-reuniao">{t('equipe.yay.reunioesSemToken', { n: st.reunioes.sem_horario })}</div>}
           {formularioToken}
         </>
       )}
@@ -96,10 +106,14 @@ export default function FormulariosYay({ aoMensagem, aoErro }) {
             <div><dt>{t('equipe.yay.token')}</dt><dd><TextoSecreto valor={st.token_final} />{st.origem_token === 'env' ? t('equipe.yay.tokenEnv') : t('equipe.yay.tokenPainel')}</dd></div>
             <div><dt>{t('equipe.yay.comNome')}</dt><dd>{t('equipe.yay.comNomeValor', { n: st.formularios_com_nome, total: st.formularios_total })}</dd></div>
             <div><dt>{t('equipe.yay.ultimaBusca')}</dt><dd>{st.ultima_sincronizacao ? `${tempoDesde(st.ultima_sincronizacao)} (${dataHora(st.ultima_sincronizacao)})` : t('equipe.yay.nuncaBuscou')}</dd></div>
+            <div><dt>{t('equipe.yay.reunioes')}</dt><dd>{t('equipe.yay.reunioesValor', { futuras: st.reunioes.futuras, semHorario: st.reunioes.sem_horario })}</dd></div>
+            <div><dt>{t('equipe.yay.reunioesUltima')}</dt><dd>{st.reunioes.ultima ? tempoDesde(st.reunioes.ultima) : t('equipe.yay.nuncaBuscou')}</dd></div>
           </dl>
           {st.ultimo_erro && <div className="erro">{t('equipe.yay.ultimoErro', { erro: st.ultimo_erro })}</div>}
+          {st.reunioes.erro && <div className="erro">{t('equipe.yay.reunioesErro', { erro: st.reunioes.erro })}</div>}
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button className="btn btn-ouro btn-pequeno" onClick={buscarAgora} disabled={ocupado}>{ocupado ? t('equipe.yay.buscando') : t('equipe.yay.buscarAgora')}</button>
+            <button className="btn btn-pequeno" onClick={buscarHorarios} disabled={ocupado}>{t('equipe.yay.reunioesAgora')}</button>
             <button className="btn btn-pequeno" onClick={() => setTrocando((v) => !v)} disabled={ocupado}>{t('equipe.yay.trocarToken')}</button>
             {st.origem_token === 'painel' && <button className="btn btn-pequeno btn-perigo" onClick={desconectar}>{t('equipe.yay.desconectar')}</button>}
           </div>

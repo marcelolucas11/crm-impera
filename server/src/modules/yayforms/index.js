@@ -16,6 +16,7 @@ import { aoReceberLeadYay } from '../disparos/servico.js';
 import { avisarGancho } from '../../ganchos.js';
 import { noAmbiente, semAmbiente, ambientePrincipal, nomeDoAmbiente } from '../../ambiente.js';
 import { decidirDestino } from '../ambientes/distribuicao.js';
+import { aoReservar, conferirReservas, statusDasReunioes, voltaDoRelogio } from './agendamentos.js';
 import {
   opcoesDoParser, prepararCatalogo, conhecerFormulario, aplicarNomes, sincronizar, conectarComToken, removerToken,
   montarStatus, infoFormulario, tokenYay, esquecerCache,
@@ -245,7 +246,7 @@ async function receberDistribuido(eventoId, body, { esperouMs = 0 } = {}) {
     const r = receber(eventoId, body);
     const reserva = registrarReserva(r.leadId, lerDados(body));
     if (!r.duplicado) { conhecerFormulario(body); saudar(r); }
-    if (reserva) avisarGancho('yayforms:reservou', { leadId: r.leadId, uri: reserva });
+    if (reserva) aoReservar(reserva);
     return r;
   }
   const respostaId = body.response?.id ? String(body.response.id) : null;
@@ -283,7 +284,7 @@ async function receberDistribuido(eventoId, body, { esperouMs = 0 } = {}) {
       conhecerFormulario(body);
       saudar(r);
     }
-    if (reserva) avisarGancho('yayforms:reservou', { leadId: r.leadId, uri: reserva });
+    if (reserva) aoReservar(reserva);
     return { ...r, ambienteId: destino.ambienteId };
   });
 }
@@ -397,6 +398,7 @@ export function corrigirParciaisAntigos() {
 
 let relogio = null;
 let relogioDistribuicao = null;
+let relogioReunioes = null;
 
 export default {
   name: 'yayforms',
@@ -411,10 +413,16 @@ export default {
     relogio.unref();
     relogioDistribuicao = setInterval(() => { processarAguardando().catch(() => {}); }, 30000);
     relogioDistribuicao.unref();
+    // Dia e hora das reuniões marcadas pelo formulário
+    const volta = () => { voltaDoRelogio().catch((err) => console.error('[yayforms] reuniões do formulário:', err.message)); };
+    setTimeout(volta, 6000).unref();
+    relogioReunioes = setInterval(volta, 60000);
+    relogioReunioes.unref();
   },
   stop() {
     if (relogio) clearInterval(relogio);
     if (relogioDistribuicao) clearInterval(relogioDistribuicao);
+    if (relogioReunioes) clearInterval(relogioReunioes);
   },
   register(app) {
     preencherInicioDosAntigos();
@@ -568,14 +576,24 @@ export default {
       res.json({ ok: true });
     });
 
-    // Token da API do Yay! Forms: só para buscar nomes de formulários e textos das perguntas
-    adm.get('/catalogo', (req, res) => res.json(montarStatus()));
+    // Token da API do Yay! Forms: nomes dos formulários, textos das perguntas e horário das reuniões
+    adm.get('/catalogo', (req, res) => res.json({ ...montarStatus(), reunioes: statusDasReunioes() }));
+
+    adm.post('/reunioes', async (req, res) => {
+      if (!tokenYay()) return res.status(400).json({ erro: 'Cole o token da API do Yay! Forms primeiro.' });
+      try {
+        res.json({ ok: true, resumo: await conferirReservas() });
+      } catch (err) {
+        res.status(err.status || 500).json({ erro: err.message });
+      }
+    });
 
     adm.post('/token', async (req, res) => {
       try {
         await conectarComToken(req.body?.token);
         const resumo = await sincronizar({ forcar: true });
         const aplicados = aplicarNomes();
+        conferirReservas().catch(() => {}); // já traz os horários que faltavam
         res.json({ ok: true, resumo, aplicados });
       } catch (err) {
         res.status(err.status === 400 || err.status === 502 ? err.status : 500).json({ erro: err.message });

@@ -1,5 +1,5 @@
 // Reunião marcada pelo próprio Yay! Forms. O webhook do formulário diz que a pessoa reservou (o campo de horário vem com o
-// código da reserva); o dia e a hora chegam depois, pelo Google Agenda (modules/agenda).
+// código da reserva); o dia e a hora vêm em seguida, pela API do Yay! Forms (yayforms/agendamentos.js).
 import { get, all, run, tx, agora } from '../../db.js';
 import { registrarEvento, lerJson } from '../../events.js';
 import { ambienteParaGravar, noAmbiente } from '../../ambiente.js';
@@ -8,7 +8,7 @@ import { avancarEtapa, etapaReuniao, sairDoNoShow } from '../leads/service.js';
 import { interpretarPayload, RE_CODIGO_RESERVA, HORARIO_ESCOLHIDO } from '../yayforms/parser.js';
 import { SEM_HORARIO } from './horario.js';
 
-const NOME_PROVISORIO = 'Reunião marcada no formulário'; // até o Google Agenda trazer o título do evento
+const NOME_PROVISORIO = 'Reunião marcada no formulário'; // até o Yay! Forms informar o título da agenda
 const DIAS_PARA_RECUPERAR = 60;
 
 /**
