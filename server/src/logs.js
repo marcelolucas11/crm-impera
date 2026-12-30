@@ -12,10 +12,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import v8 from 'node:v8';
 import path from 'node:path';
-import { run, get, tx } from './db.js';
+import { run, get, all, tx } from './db.js';
 import { config, RAIZ_APP } from './config.js';
 import { lerEstado, salvarEstado } from './estado.js';
 import { emitir } from './tempoReal.js';
+import { trechoDaQueda, causaProvavel, vigilancia } from './caixaPreta.js';
 import { classificar, entradaDoCodigo, origemDoTexto, origemDaRota, textoParaTela } from './catalogoErros.js';
 
 // Console de verdade (antes da captura): para escrever sem gerar outro log
@@ -284,9 +285,13 @@ export function logarErroDaRota(err, req, res, { status = 500, modulo = null } =
 
 const ESTADO = 'crm_execucao';
 const INICIO_PROCESSO = Date.now();
+// Parado há mais tempo que isto quando a máquina ligou: não foi o reinício dela que derrubou o CRM
+const PAROU_ANTES_MS = 5 * 60000;
 let relogioSinal = null;
 let relogioLimpeza = null;
 let ultimoAvisoMemoria = 0;
+let semProtecaoDesde = 0;
+let ultimoAvisoVigia = 0;
 
 export function versaoInstalada() {
   try { return fs.readFileSync(path.join(RAIZ_APP, 'VERSAO'), 'utf8').trim().split('\n')[0].replace(/^v/i, '') || config.version; } catch { return config.version; }
@@ -323,6 +328,22 @@ function sinal() {
   const mem = memoriaAgora();
   try { salvarEstado(ESTADO, { ultimo_sinal: iso(), ...mem }); } catch { /* tenta no próximo minuto */ }
   conferirMemoria(mem);
+  conferirVigia();
+}
+
+// O vigia ou a checagem por minuto sumiu há mais de 5 min: avisa antes da próxima queda (no máximo a cada 12 h)
+function conferirVigia() {
+  const v = vigilancia();
+  if (v.vigia !== false && v.checagem !== false) { semProtecaoDesde = 0; return; }
+  const agora = Date.now();
+  semProtecaoDesde ||= agora;
+  if (agora - semProtecaoDesde < 5 * 60000 || agora - ultimoAvisoVigia < 12 * 3600000) return;
+  ultimoAvisoVigia = agora;
+  registrarLog({
+    nivel: 'aviso', origem: 'servidor', codigo: 'VIGIA_DESLIGADO',
+    mensagem: v.vigia === false ? 'O vigia, que religa o CRM em segundos, não está rodando.' : 'A checagem por minuto (cron), que religa o CRM se o vigia sumir, não está rodando.',
+    contexto: { vigia: v.vigia ? 'rodando' : 'parado', checagem: v.checagem ? 'rodando' : 'parada' },
+  });
 }
 
 /**
@@ -344,9 +365,13 @@ export function iniciarMonitor() {
       // A máquina ligou depois do último sinal do CRM: foi ela que reiniciou (VPS ou Mac)
       const maquina = maquinaLigouEm > ultimo;
       const mem = anterior.rss_mb ? ` Memória do CRM no último sinal: ${anterior.rss_mb} MB.` : '';
+      const antesS = Math.round((maquinaLigouEm - ultimo) / 1000);
+      const jaParado = maquina && antesS * 1000 > PAROU_ANTES_MS;
       registrarLog({
-        nivel: 'queda', origem: 'servidor', codigo: maquina ? 'VPS_REINICIOU' : 'CRM_PAROU_SEM_AVISO',
-        mensagem: maquina
+        nivel: 'queda', origem: 'servidor', codigo: jaParado ? 'CRM_JA_ESTAVA_FORA' : maquina ? 'VPS_REINICIOU' : 'CRM_PAROU_SEM_AVISO',
+        mensagem: jaParado
+          ? `O CRM já estava parado havia ${duracao(antesS)} quando a máquina foi religada. Ficou fora do ar por cerca de ${duracao(foraS)}.${mem}`
+          : maquina
           ? `A máquina foi religada e o CRM voltou sozinho. Ficou fora do ar por cerca de ${duracao(foraS)}.${mem}`
           : `O CRM parou sem registrar o motivo e ficou fora do ar por cerca de ${duracao(foraS)} (pode ter parado até 1 min depois do último sinal).${mem}`,
         contexto: {
@@ -373,6 +398,7 @@ export function iniciarMonitor() {
     });
   } catch (err) { consoleOriginal.error('[logs] não consegui gravar o início:', err.message); }
   gravarPendentes();
+  completarQuedas();
 
   clearInterval(relogioSinal);
   relogioSinal = setInterval(sinal, 60000);
@@ -381,6 +407,36 @@ export function iniciarMonitor() {
   clearInterval(relogioLimpeza);
   relogioLimpeza = setInterval(limparAntigos, 6 * 3600000);
   relogioLimpeza.unref?.();
+}
+
+/**
+ * Põe nas quedas o que o vigia anotou no crm.log e a causa provável. Vale também para as que foram registradas antes de
+ * existir a caixa-preta, enquanto o crm.log ainda alcançar aquele dia. pasta: só para os testes.
+ */
+export function completarQuedas({ pasta } = {}) {
+  try {
+    const quedas = all(
+      `SELECT id, criado_em, codigo, contexto FROM logs_sistema
+        WHERE codigo IN ('VPS_REINICIOU', 'CRM_PAROU_SEM_AVISO', 'CRM_JA_ESTAVA_FORA') AND detalhe IS NULL ORDER BY id DESC LIMIT 20`
+    );
+    for (const q of quedas) {
+      let ctx;
+      try { ctx = JSON.parse(q.contexto); } catch { continue; }
+      const de = Date.parse(ctx?.ultimo_sinal);
+      if (!de) continue;
+      // A máquina ligou bem depois da última vida do CRM: o nome antigo ("Servidor foi reiniciado") escondia a queda
+      const jaParado = q.codigo === 'VPS_REINICIOU' && Date.parse(ctx.maquina_ligou_em) - de > PAROU_ANTES_MS;
+      const trecho = trechoDaQueda({ de, ate: Date.parse(q.criado_em), ...(pasta ? { pasta } : {}) });
+      // Depois de um reinício da máquina, o vigia novo também anota ("ligado"): só conta o que veio antes dela ligar
+      const anotacoes = (trecho?.anotacoes || []).filter((l) => !/\] [\d-]+ [\d:]+ ligado$|^-----/.test(l));
+      if (trecho) ctx.causa = causaProvavel({ texto: trecho.texto, anotacoes });
+      if (!trecho && !jaParado) continue;
+      run('UPDATE logs_sistema SET codigo = ?, contexto = ?, detalhe = ? WHERE id = ?', [
+        jaParado ? 'CRM_JA_ESTAVA_FORA' : q.codigo, JSON.stringify(ctx),
+        trecho ? semSegredos(`O que ficou no log do servidor (crm.log) em volta da queda:\n${trecho.texto || '(nada anotado)'}`).slice(0, 6000) : null, q.id,
+      ]);
+    }
+  } catch (err) { consoleOriginal.error('[logs] causa das quedas:', err?.message || err); }
 }
 
 export function pararMonitor() {
@@ -454,5 +510,6 @@ export function saudeDoCrm() {
     memoria_maquina: { total_mb: Math.round(os.totalmem() / 1048576), livre_mb: Math.round(os.freemem() / 1048576) },
     disco,
     banco_mb: bancoMb,
+    vigilancia: vigilancia(),
   };
 }

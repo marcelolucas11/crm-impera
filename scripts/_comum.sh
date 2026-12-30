@@ -26,7 +26,12 @@ PID_FILE="$LOG_DIR/crm.pid"
 LOG_FILE="$LOG_DIR/crm.log"
 VIGIA_PID_FILE="$LOG_DIR/vigia.pid"
 # Existe quando o CRM foi desligado de propósito (./parar.sh): a checagem automática não religa
+# Conteúdo "temporario <pid>" = desligado por um script que liga de novo em seguida (atualização): se ele morrer, religa
 PARADO_FILE="$LOG_DIR/desligado-de-proposito"
+# A checagem por minuto toca este arquivo sempre que roda: a tela de Logs usa para saber se ela está ativa
+CHECAGEM_FILE="$LOG_DIR/checagem.sinal"
+# Existe enquanto um ./iniciar.sh está ligando o CRM (para dois não ligarem ao mesmo tempo)
+TRAVA_LIGAR="$LOG_DIR/ligando.trava"
 cd "$APP_DIR"
 
 # Lê uma variável do .env sem executar o arquivo
@@ -128,6 +133,30 @@ vigia_rodando() {
   pid=$(cat "$VIGIA_PID_FILE" 2>/dev/null)
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o command= 2>/dev/null | grep -q "vigia.sh"
 }
+
+# Escreve no crm.log como o vigia (é de lá que a tela de Logs tira a causa de uma queda)
+anotar() { echo "[vigia] $(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE"; }
+
+# O CRM está desligado por um script que ia ligar de novo (atualização, volta de versão), mas esse script já morreu?
+parada_abandonada() {
+  local tipo="" pid=""
+  read -r tipo pid < "$PARADO_FILE" 2>/dev/null || true
+  [ "$tipo" = "temporario" ] || return 1
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null \
+    && ps -p "$pid" -o command= 2>/dev/null | grep -qE 'atualizar\.sh|voltar-versao\.sh'; then return 1; fi
+  return 0
+}
+
+# Só um ./iniciar.sh liga o CRM por vez. Trava com mais de 5 min é de alguém que morreu no meio: descarta.
+travar_ligar() {
+  mkdir "$TRAVA_LIGAR" 2>/dev/null && return 0
+  if [ -n "$(find "$TRAVA_LIGAR" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then
+    rmdir "$TRAVA_LIGAR" 2>/dev/null || true
+    mkdir "$TRAVA_LIGAR" 2>/dev/null && return 0
+  fi
+  return 1
+}
+destravar_ligar() { rmdir "$TRAVA_LIGAR" 2>/dev/null || true; }
 
 # Linux (VPS): checagem a cada minuto pelo cron do sistema. Religa o CRM se o vigia sumir
 # (servidor reiniciado, processo encerrado). Não faz nada se ele foi desligado com ./parar.sh.

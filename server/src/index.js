@@ -12,7 +12,7 @@ import { LojaSessoes } from './sessoes.js';
 import { modulos } from './modules/index.js';
 import { ErroHttp } from './util.js';
 import {
-  capturarConsole, ativarLogs, errosDaApi, logarErroDaRota, registrarDesligamento, registrarQueda, consoleOriginal,
+  capturarConsole, ativarLogs, errosDaApi, logarErroDaRota, registrarDesligamento, registrarQueda, consoleOriginal, gravarPendentes,
 } from './logs.js';
 
 // Arquivos criados pelo CRM (banco, sessões do WhatsApp, mídias, backups) ficam legíveis só pelo usuário que roda o
@@ -236,7 +236,15 @@ function iniciar() {
     res.status(status).json({ erro: paraTela && mensagem ? mensagem : 'Erro interno no servidor' });
   });
 
-  const servidor = app.listen(config.port, config.host, () => {
+  const servidor = app.listen(config.port, config.host, (err) => {
+    // O Express 5 chama esta função também quando NÃO conseguiu abrir a porta. Sem conferir, o CRM seguia ligado por dentro
+    // (WhatsApp e IA funcionando) sem ninguém conseguir abrir a tela. Sai com o motivo no log; o vigia tenta de novo.
+    if (err) {
+      console.error(`[crm] falha ao iniciar: ${err.code === 'EADDRINUSE' ? `a porta ${config.port} já está em uso por outro programa` : err.message}`);
+      gravarPendentes();
+      fecharBanco();
+      process.exit(1);
+    }
     console.log(`[crm] versão ${config.version} rodando em http://${config.host}:${config.port}`);
     console.log(`[crm] banco: ${config.dbFile}`);
     for (const modulo of modulos) {

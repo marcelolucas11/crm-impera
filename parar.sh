@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
 # Desliga o CRM com segurança. Rode antes de ejetar o SSD.
 # Desliga também o vigia (para ele não religar) e marca que foi de propósito.
+#   ./parar.sh --temporario <pid>   (usado pela atualização) o script <pid> liga de novo em seguida; se ele morrer antes,
+#                                   a checagem por minuto religa o CRM
 set -euo pipefail
 . "$(dirname "$0")/scripts/_comum.sh"
 
 mkdir -p "$LOG_DIR"
-touch "$PARADO_FILE"
+if [ -n "${SERVICE_RESULT:-}" ] && [ "$SERVICE_RESULT" != "success" ]; then
+  # Chamado pelo systemd porque o serviço FALHOU (ex.: oom-kill = a máquina ficou sem memória e o sistema matou o CRM).
+  # Ninguém pediu para desligar: sem a marca, a checagem por minuto religa o CRM.
+  anotar "o sistema derrubou o serviço do CRM: $SERVICE_RESULT. A checagem por minuto vai religar"
+elif [ "${1:-}" = "--temporario" ]; then
+  echo "temporario ${2:-}" > "$PARADO_FILE"
+else
+  : > "$PARADO_FILE"
+fi
 
 if vigia_rodando; then
   kill -TERM "$(cat "$VIGIA_PID_FILE")" 2>/dev/null || true

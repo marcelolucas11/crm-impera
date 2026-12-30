@@ -23,7 +23,7 @@ import { lerConfig as lerConfigIa } from './config.js';
 import { primeiroNome } from './prompt.js';
 import { registrar, ErroIA } from './cliente.js';
 import { depoisDeEnviar, falhaDeEnvio, ocuparEnvio, liberarEnvio, envioOcupado } from './protecao.js';
-import { ehFalhaDeConexao } from '../whatsapp/falhas.js';
+import { ehFalhaDeConexao, ehFalhaDoContato } from '../whatsapp/falhas.js';
 import { faixasDaJanela, dentroDasFaixas, primeiroDentro, ultimoDentro } from './horario.js';
 import { variantesTelefone } from '../../util.js';
 import { sortearVersao } from './followup.js';
@@ -376,6 +376,15 @@ export async function enviarLembrete(item, cfg = lerConfigLembretes()) {
       // Trava dos ambientes: não insiste (fica registrado como pulado, com o motivo)
       run("UPDATE ia_lembretes SET status = 'pulado', detalhe = ? WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [err.message.slice(0, 300), evento.uri, evento.start_time, marco.id]);
       return { feito: 'bloqueado', motivo: err.message };
+    }
+    if (ehFalhaDoContato(err)) {
+      // Telefone sem WhatsApp: desiste deste lembrete (fica na lista com o motivo) sem pausar a IA para os outros leads.
+      // Os próximos lembretes da reunião conferem de novo: a equipe pode ter corrigido o telefone.
+      run("UPDATE ia_lembretes SET status = 'erro', texto = NULL, detalhe = ? WHERE evento_uri = ? AND inicio = ? AND marco = ? AND status = 'enviando'", [err.message.slice(0, 300), evento.uri, evento.start_time, marco.id]);
+      registrar(null, 'lembrete_erro', `lead #${lead.id} (${marco.id}): ${err.message}`.slice(0, 300));
+      console.warn(`[lembretes] lead #${lead.id} (${marco.id}): ${err.message}`);
+      emitir('ia', { lembretes: true });
+      return { feito: 'sem_whatsapp', motivo: err.message };
     }
     if (!ehFalhaDeConexao(err)) falhaDeEnvio(); // queda do número não é sinal de spam
     // Libera para tentar de novo no próximo ciclo (ainda dentro da tolerância)

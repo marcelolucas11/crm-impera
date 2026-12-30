@@ -28,7 +28,7 @@ import { jaCumprimentouHoje, tirarRepeticoes } from './repeticao.js';
 import { dadosDoFormulario } from './formulario.js';
 import { perguntarModelo, lerJsonDaResposta, registrar, ErroIA, somarUso } from './cliente.js';
 import { bloqueioAgora, depoisDeEnviar, falhaDeEnvio, meiaNoiteNoFuso, ocuparEnvio, liberarEnvio } from './protecao.js';
-import { ehFalhaDeConexao } from '../whatsapp/falhas.js';
+import { ehFalhaDeConexao, ehFalhaDoContato } from '../whatsapp/falhas.js';
 
 const ESTADO = 'ia_followup';
 const ESTADO_RITMO = 'ia_followup_ritmo';
@@ -722,6 +722,13 @@ export async function processarFollowup(id) {
   } catch (err) {
     // Trava dos ambientes barrou (número de outro ambiente / Alice desligada nele): não insiste
     if (err?.bloqueado) { encerrar(fu, 'pulado', err.message.slice(0, 300)); return { feito: 'bloqueado', motivo: err.message }; }
+    // Telefone sem WhatsApp: tentar de novo não resolve, e não é motivo para pausar a IA
+    if (ehFalhaDoContato(err)) {
+      registrar(null, 'followup_erro', `lead #${fu.lead_id}: ${err.message}`.slice(0, 300));
+      console.warn(`[follow-up] lead #${fu.lead_id}: ${err.message}`);
+      encerrar(fu, 'erro', err.message.slice(0, 300));
+      return { feito: 'erro', motivo: err.message };
+    }
     if (!ehFalhaDeConexao(err)) {
       falhaDeEnvio();
       return falhou(fu, `Envio: ${err.message}`, 10);

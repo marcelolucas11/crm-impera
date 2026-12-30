@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 process.env.ANTHROPIC_API_KEY = 'sk-ant-teste-00000000000000000000000000';
 await prepararBanco();
 const { run, get, all, exec } = await import('../src/db.js');
-const { salvarConfig } = await import('../src/modules/ia/config.js');
+const { salvarConfig, lerConfig } = await import('../src/modules/ia/config.js');
 const { definirChamadaFalsa } = await import('../src/modules/ia/cliente.js');
 const fu = await import('../src/modules/ia/followup.js');
 const lb = await import('../src/modules/ia/lembretes.js');
@@ -447,4 +447,39 @@ test('lembretes: horário personalizado e número na lista de bloqueio', async (
   run('INSERT INTO disparo_bloqueio (phone) VALUES (?)', ['5511911114011']);
   assert.equal(lb.lembretesVencidos().length, 0);
   assert.equal(get("SELECT detalhe FROM ia_lembretes WHERE marco = '30m'")?.detalhe, 'Número na lista de bloqueio');
+});
+
+test('lembretes: telefone sem WhatsApp não é tentado de novo e não pausa a IA dos outros leads', async () => {
+  await preparar();
+  lb.salvarConfigLembretes({ ativo: true, horario: 'comercial' });
+  const leadId = await criarLeadDireto({ nome: 'TESTE Rifas', telefone: '5511911114021' });
+  reuniao({ leadId, emHoras: 23.9 });
+  let tentativas = 0;
+  lb.definirDependencias({ ...comuns, enviar: async () => { tentativas++; throw new Error('Este telefone não tem WhatsApp'); } });
+  try {
+    // A cada 20 s o relógio dos lembretes confere tudo de novo: antes, 3 voltas dessas pausavam a IA por 30 min
+    for (let i = 0; i < 5; i++) { for (const v of lb.lembretesVencidos()) await lb.enviarLembrete(v); relogio += 20000; }
+    assert.equal(tentativas, 1);
+    const l = get("SELECT status, detalhe FROM ia_lembretes WHERE marco = '24h'");
+    assert.equal(l.status, 'erro');
+    assert.match(l.detalhe, /não tem WhatsApp/);
+    assert.equal(lb.painelLembretes().enviados[0].detalhe, 'Este telefone não tem WhatsApp'); // a equipe vê o motivo
+    assert.equal(protecao.statusProtecao(lerConfig(), relogio).pausa_falhas_ate, null);
+  } finally { lb.definirDependencias(comuns); }
+});
+
+test('follow-up: telefone sem WhatsApp encerra na hora, sem insistir nem pausar a IA', async () => {
+  await preparar();
+  const leadId = await criarLeadDireto({ nome: 'Ivo', telefone: '5511911114022' });
+  fu.colocarNoFollowup(leadId);
+  vencer(leadId);
+  relogio += 25 * H;
+  fu.definirDependencias({ ...comuns, enviar: async () => { throw new Error('Este telefone não tem WhatsApp'); } });
+  try {
+    vencer(leadId);
+    await fu.processarFollowup(linha(leadId).id);
+    assert.equal(linha(leadId).status, 'erro');
+    assert.match(linha(leadId).motivo, /não tem WhatsApp/);
+    assert.equal(protecao.statusProtecao(lerConfig(), relogio).pausa_falhas_ate, null);
+  } finally { fu.definirDependencias(comuns); }
 });

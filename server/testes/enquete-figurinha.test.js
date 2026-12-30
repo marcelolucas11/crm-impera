@@ -76,3 +76,25 @@ test('a mesma figurinha recebida duas vezes é guardada uma vez (recentes)', asy
   assert.equal(r.length, 1);
   assert.equal(r[0].last_used_at, '2026-10-05T00:00:00.000Z');
 });
+
+test('figurinha favorita vencida no WhatsApp: tenta uma vez só e não vira erro nos logs', async () => {
+  const { loggerComFigurinhas } = await import('../src/modules/whatsapp/figurinhas.js');
+  const log = await loggerComFigurinhas(1);
+  const original = globalThis.fetch;
+  const erros = [];
+  const consoleErro = console.error;
+  let pedidos = 0;
+  globalThis.fetch = async () => { pedidos++; return { ok: false, status: 410, body: null, headers: new Headers() }; };
+  console.error = (...a) => erros.push(a.join(' '));
+  const mandar = () => log.trace({
+    syncAction: {
+      syncAction: { value: { stickerAction: { isFavorite: true, mediaKey: Buffer.alloc(32, 1), directPath: '/v/t62/vencida', mimetype: 'image/webp' } } },
+      index: ['favoriteSticker', 'HASHVENCIDA'],
+    },
+  }, 'processing sync action');
+  try {
+    for (let i = 0; i < 3; i++) { mandar(); await new Promise((r) => setTimeout(r, 500)); }
+  } finally { globalThis.fetch = original; console.error = consoleErro; }
+  assert.equal(pedidos, 1);
+  assert.deepEqual(erros, []);
+});

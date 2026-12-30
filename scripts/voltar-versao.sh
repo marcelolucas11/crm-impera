@@ -20,7 +20,7 @@ passo "Voltando de $ATUAL para $(git rev-parse --short "$ALVO")"
 git reset --hard "$ALVO" >/dev/null
 
 compilar_interface
-"$APP_DIR/parar.sh" >/dev/null
+"$APP_DIR/parar.sh" --temporario $$ >/dev/null
 servidor_precisa_instalar && instalar_servidor
 "$APP_DIR/iniciar.sh"
 aviso "Na próxima vez que rodar ./atualizar.sh, o CRM vai para a versão mais nova do GitHub de novo."
