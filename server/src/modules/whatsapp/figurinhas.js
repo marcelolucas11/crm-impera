@@ -145,6 +145,8 @@ export function aoReceberAcaoFigurinha(instanciaId, mutacao) {
   avisar({ figurinhas: true });
 }
 
+const vencidas = new Set(); // endereços que o WhatsApp já apagou
+
 async function baixarFavoritas() {
   if (baixandoFavoritas) return;
   baixandoFavoritas = true;
@@ -157,6 +159,7 @@ async function baixarFavoritas() {
       let m;
       try { m = JSON.parse(f.media); } catch { continue; }
       if (!m.mediaKey || (!m.directPath && !m.url)) continue;
+      if (vencidas.has(m.directPath || m.url)) continue;
       try {
         const stream = await lib.downloadContentFromMessage(
           { mediaKey: Buffer.from(m.mediaKey, 'base64'), directPath: m.directPath, url: m.url || (m.directPath ? lib.getUrlFromDirectPath(m.directPath) : undefined) },
@@ -171,7 +174,12 @@ async function baixarFavoritas() {
         run('UPDATE wa_stickers SET path = ?, animated = ? WHERE id = ?', [rel, webpAnimado(buffer) ? 1 : 0, f.id]);
         avisar({ figurinhas: true });
       } catch (err) {
-        console.error('[whatsapp] não consegui baixar uma figurinha favorita:', err.message);
+        // "Failed to fetch stream" = o endereço venceu (o WhatsApp apaga figurinhas antigas). O celular manda a mesma lista a
+        // cada conexão: sem guardar as vencidas, o CRM tentava de novo sempre e enchia os logs com um erro que não é problema.
+        if (/failed to fetch stream|\b(?:403|404|410)\b/i.test(err.message || '')) {
+          vencidas.add(m.directPath || m.url);
+          console.log('[whatsapp] figurinha favorita vencida no WhatsApp: não dá mais para baixar');
+        } else console.error('[whatsapp] não consegui baixar uma figurinha favorita:', err.message);
       }
       await esperar(300);
     }

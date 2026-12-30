@@ -58,6 +58,22 @@ export const CATALOGO = [
     fazer: 'Nada, se foi de propósito. Se não foi, veja o painel da Contabo (avisos de manutenção ou falta de recursos).',
   },
   {
+    codigo: 'CRM_JA_ESTAVA_FORA', nome: 'CRM parou antes de a máquina reiniciar', grupo: 'quedas', nivel: 'queda',
+    significa: 'O CRM já estava parado havia alguns minutos quando a máquina (VPS) foi religada. Ou a máquina ficou desligada esse tempo todo, ou só o CRM caiu e alguém reiniciou a máquina para ele voltar.',
+    fazer: 'Veja a "Causa provável" e o detalhe técnico (o que o vigia anotou). Se os outros serviços da VPS continuaram no ar, foi só o CRM: use "Copiar detalhes" e mande para correção.',
+  },
+  {
+    codigo: 'PORTA_OCUPADA', nome: 'Outro programa está na porta do CRM', grupo: 'quedas', nivel: 'erro',
+    padroes: [/EADDRINUSE/i, /porta \d+ já está em uso/i],
+    significa: 'O CRM não conseguiu ligar porque outro programa da máquina está usando a porta dele. Enquanto isso a tela mostra "CRM fora do ar (502)".',
+    fazer: 'Na VPS, veja quem está na porta com: ss -ltnp | grep 3100. Mude a porta do outro programa. O vigia continua tentando ligar o CRM.',
+  },
+  {
+    codigo: 'VIGIA_DESLIGADO', nome: 'Religamento automático desligado', grupo: 'quedas', nivel: 'aviso',
+    significa: 'O CRM está no ar, mas uma das proteções que o religam sozinho (o vigia ou a checagem por minuto) não está rodando. Se ele cair agora, pode ficar fora do ar até alguém ligar.',
+    fazer: 'Na VPS, rode: sudo -u crm /opt/crm-impera/app/parar.sh && sudo -u crm /opt/crm-impera/app/iniciar.sh. Se o aviso voltar, mande os detalhes para correção.',
+  },
+  {
     codigo: 'CRM_LIGOU', nome: 'CRM ligou', grupo: 'quedas', nivel: 'info',
     significa: 'O CRM iniciou. O detalhe diz quanto tempo ficou fora do ar antes disso.',
     fazer: 'Nada. Serve para ver a linha do tempo de quedas e reinícios.',
@@ -287,6 +303,12 @@ export const CATALOGO = [
     origens: ['whatsapp', 'disparos', 'ia'],
     significa: 'O WhatsApp não aceitou a ação: contato que bloqueou o número, grupo em que o número não é admin, mensagem antiga demais para editar/apagar, ou conteúdo recusado.',
     fazer: 'Confira se o contato não bloqueou o número e se a ação é permitida pelo WhatsApp (ex.: editar só até 15 min).',
+  },
+  {
+    codigo: 'WA_SEM_WHATSAPP', nome: 'Telefone do contato sem WhatsApp', grupo: 'whatsapp', nivel: 'aviso', registrar: false,
+    padroes: [/telefone não tem whatsapp/i],
+    significa: 'O telefone que está no lead não tem conta no WhatsApp (número errado, incompleto ou de teste). A mensagem não saiu, e a IA continua atendendo os outros leads.',
+    fazer: 'Abra o lead e corrija o telefone. Se for um lead de teste, pode apagar.',
   },
   {
     codigo: 'WA_NUMERO_NAO_CONECTADO', nome: 'Número do WhatsApp não conectado', grupo: 'whatsapp', nivel: 'aviso',
@@ -529,6 +551,11 @@ export const CATALOGO = [
     padroes: [/bad gateway/i],
     significa: 'O proxy que fica na frente do CRM (na VPS) não conseguiu falar com ele: o CRM caiu, está reiniciando ou atualizando.',
     fazer: 'Espere uns 30 segundos e tente de novo. Se repetir, veja aqui nos logs se houve "CRM caiu" ou "CRM desligou sem avisar" no mesmo horário.',
+  },
+  {
+    codigo: 'VPS_NAO_RESPONDEU', nome: 'A VPS não respondeu à Cloudflare (52x)', grupo: 'conexao', nivel: 'erro', status: [520, 521, 522, 523, 524, 525, 526, 530], tecnico: true,
+    significa: 'A Cloudflare, que fica entre a internet e a VPS, não conseguiu falar com a máquina: rede da VPS instável, máquina desligada ou proxy (Traefik) parado. É antes do CRM.',
+    fazer: 'Se passou sozinho, foi oscilação de rede. Se repetir, veja no painel da Contabo se a VPS está ligada e se há aviso de manutenção.',
   },
   {
     codigo: 'CRM_INDISPONIVEL', nome: 'CRM indisponível (503)', grupo: 'conexao', nivel: 'erro', status: [503], tecnico: true,

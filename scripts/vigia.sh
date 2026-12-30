@@ -17,7 +17,26 @@ CARENCIA_INICIO=${VIGIA_CARENCIA:-90}       # segundos depois de ligar antes de 
 PARANDO=0
 PID_NODE=""
 
-registrar() { echo "[vigia] $(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG_FILE"; }
+registrar() { anotar "$*"; }
+
+# Dois vigias ligariam dois CRMs, com o mesmo WhatsApp e a mesma porta
+if vigia_rodando; then registrar "já havia um vigia ligado: este não liga"; exit 0; fi
+
+# Situação da máquina na hora da queda (só no Linux; no Mac fica em branco)
+mortes_por_memoria() { awk '/^oom_kill /{print $2}' /proc/vmstat 2>/dev/null || true; }
+memoria_livre() { awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || true; }
+disco_livre() { df -Pm "$BASE_DIR" 2>/dev/null | awk 'NR==2{print $4}' || true; }
+
+explicar_codigo() {
+  case "$1" in
+    0) echo "saiu sozinho" ;;
+    1) echo "erro ao ligar ou erro grave, veja as linhas acima" ;;
+    134|139) echo "falha interna do Node" ;;
+    137) echo "encerrado à força" ;;
+    143) echo "alguém pediu para desligar" ;;
+    *) echo "motivo desconhecido" ;;
+  esac
+}
 
 # O log do CRM crescia para sempre. Passou de LOG_MAX_MB: guarda uma cópia (crm.log.1, a anterior é descartada)
 # e esvazia o atual. O servidor continua escrevendo normalmente (o arquivo é aberto em modo de acréscimo).
@@ -61,6 +80,7 @@ while [ $PARANDO -eq 0 ]; do
   PID_NODE=$!
   echo "$PID_NODE" > "$PID_FILE"
   inicio=$(date +%s)
+  mortes_antes=$(mortes_por_memoria)
   falhas=0
   voltas=0
 
@@ -97,7 +117,12 @@ while [ $PARANDO -eq 0 ]; do
   else
     espera_religar=3
   fi
-  registrar "o CRM parou (código $codigo, ficou ligado ${durou} s). Religando em ${espera_religar} s"
+  situacao="memória livre: $(memoria_livre) MB; disco livre: $(disco_livre) MB"
+  mortes_depois=$(mortes_por_memoria)
+  if [ -n "$mortes_antes" ] && [ -n "$mortes_depois" ]; then
+    situacao="$situacao; programas encerrados por falta de memória: $((mortes_depois - mortes_antes))"
+  fi
+  registrar "o CRM parou (código $codigo: $(explicar_codigo "$codigo"), ficou ligado ${durou} s; $situacao). Religando em ${espera_religar} s"
   sleep "$espera_religar" &
   wait $! 2>/dev/null
 done

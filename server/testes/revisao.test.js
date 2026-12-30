@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 process.env.ANTHROPIC_API_KEY = 'sk-ant-teste-00000000000000000000000000';
 await prepararBanco();
 const { run, get, exec } = await import('../src/db.js');
-const { salvarConfig } = await import('../src/modules/ia/config.js');
+const { salvarConfig, lerConfig } = await import('../src/modules/ia/config.js');
 const { definirChamadaFalsa } = await import('../src/modules/ia/cliente.js');
 const motor = await import('../src/modules/ia/motor.js');
 const protecao = await import('../src/modules/ia/protecao.js');
@@ -353,4 +353,16 @@ test('"não tem WhatsApp" continua definitivo: passa para a equipe na hora', asy
   assert.equal((await motor.processarConversa(c.id)).feito, 'erro');
   assert.equal(linha(c.id).status, 'aguardando_humano');
   assert.equal(linha(c.id).envio_pendente, null);
+});
+
+test('três leads seguidos com telefone sem WhatsApp não pausam a IA para os outros', async () => {
+  await preparar();
+  definirChamadaFalsa(async () => ({ texto: JSON.stringify({ mensagens: ['Oi!'], acao: 'responder' }), uso: { input_tokens: 1, output_tokens: 1 } }));
+  motor.definirDependencias({ enviar: enviarComQueda(() => new Error('Este telefone não tem WhatsApp')) });
+  for (const fim of ['41', '42', '43']) assert.equal((await motor.processarConversa((await conversaNova(fim)).id)).feito, 'erro');
+  assert.equal(protecao.statusProtecao(lerConfig()).pausa_falhas_ate, null);
+  // Recusa do próprio WhatsApp continua pausando
+  motor.definirDependencias({ enviar: enviarComQueda(() => new Error('not-acceptable')) });
+  for (const fim of ['44', '45', '46']) assert.equal((await motor.processarConversa((await conversaNova(fim)).id)).feito, 'erro');
+  assert.ok(protecao.statusProtecao(lerConfig()).pausa_falhas_ate);
 });

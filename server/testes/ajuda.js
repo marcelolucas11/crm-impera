@@ -9,6 +9,7 @@ export const PASTA = fs.mkdtempSync(path.join(os.tmpdir(), 'crm-teste-'));
 process.env.DB_FILE = path.join(PASTA, 'crm.db');
 process.env.FILES_DIR = path.join(PASTA, 'arquivos');
 process.env.WHATSAPP_SESSOES = path.join(PASTA, 'sessoes');
+process.env.CRM_PASTA_LOGS = path.join(PASTA, 'logs');
 process.env.SESSION_SECRET = 'segredo-de-teste-com-mais-de-16';
 process.env.DDI_PADRAO = '55';
 process.env.WHATSAPP_HISTORICO_DIAS = process.env.WHATSAPP_HISTORICO_DIAS || '90';

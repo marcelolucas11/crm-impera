@@ -28,7 +28,7 @@ import { diretrizesAtivas } from './diretrizes.js';
 import { dadosDoFormulario } from './formulario.js';
 import { perguntarModelo, lerJsonDaResposta, registrar, ErroIA, perguntarNoFormato, explicarFalha } from './cliente.js';
 import { bloqueioAgora, depoisDeEnviar, falhaDeEnvio, envioOcupado } from './protecao.js';
-import { ehFalhaDeConexao } from '../whatsapp/falhas.js';
+import { ehFalhaDeConexao, ehFalhaDoContato } from '../whatsapp/falhas.js';
 import { prepararMidias, guardarDescricoes, resumoDasMidias } from './midias.js';
 import { jaCumprimentouHoje, frasesUsadas, tirarRepeticoes, aberturaSemCumprimento } from './repeticao.js';
 
@@ -913,7 +913,8 @@ async function decidir(conversa, cfg, { mensagens, acao, motivo = null, resumo =
       return guardarEnvioPendente(conversa, { mensagens: mensagens.slice(err.enviadas || 0), acao, motivo, resumo, aviso_horario: Boolean(precisaAvisoHorario), desde: inicio, sem_conexao_desde: semConexaoDesde }, err);
     }
     if (conversa.envio_pendente) atualizar(conversa.id, { envio_pendente: null });
-    if (falhaDeEnvio()) avisarTela(conversa, { pausa_falhas: true });
+    // Telefone sem WhatsApp é problema do contato: só este lead vai para a equipe, a IA segue com os outros
+    if (!ehFalhaDoContato(err) && falhaDeEnvio()) avisarTela(conversa, { pausa_falhas: true });
     await passarParaHumano(conversa, { motivo: `Não consegui enviar pelo WhatsApp: ${err.message}`.slice(0, 200), resumo });
     return { feito: 'erro' };
   }

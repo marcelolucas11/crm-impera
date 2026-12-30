@@ -15,3 +15,13 @@ export function ehFalhaDeConexao(err) {
   if (CODIGOS_DE_CONEXAO.has(Number(err.output?.statusCode))) return true;
   return RE_CONEXAO.test(String(err.message || ''));
 }
+
+const RE_SEM_WHATSAPP = /telefone não tem whatsapp|lead não tem telefone/i;
+
+/**
+ * O problema é o telefone do contato (sem WhatsApp, em branco)? Tentar de novo não adianta, e não é sinal de que o
+ * WhatsApp está limitando o nosso número: não conta para o freio que pausa a IA inteira.
+ */
+export function ehFalhaDoContato(err) {
+  return Boolean(err) && RE_SEM_WHATSAPP.test(String(err.message || ''));
+}

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ScrollText, RefreshCw, Search, Copy, Check, ChevronDown, BookOpen, Trash2, ServerCrash, TriangleAlert, CircleX, Info,
-  Power, Cpu, HardDrive, Database, MessageCircle, X,
+  Power, Cpu, HardDrive, Database, MessageCircle, X, ShieldCheck, ShieldAlert,
 } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
@@ -78,6 +78,10 @@ function Saude({ resumo, t, filtrar, tipo }) {
   if (!resumo) return null;
   const { saude, contagem, ultimo_problema: ultimo } = resumo;
   const wa = saude.whatsapp || [];
+  // Quem religa o CRM se ele cair: o vigia e, na VPS, a checagem por minuto (null = não se aplica)
+  const v = saude.vigilancia || {};
+  const religa = v.vigia === null || v.vigia === undefined ? null : v.vigia === false ? 'semVigia' : v.checagem === false ? 'semChecagem' : 'ativo';
+  const IconeReliga = religa === 'ativo' ? ShieldCheck : ShieldAlert;
   return (
     <section className="cartao-secao lg-saude">
       <div className="lg-saude-topo">
@@ -100,6 +104,11 @@ function Saude({ resumo, t, filtrar, tipo }) {
         {saude.memoria_maquina && <span title={t('logs.saude.maquinaLigada', { quando: dataHora(saude.maquina_ligada_desde) })}><Cpu size={13} /> {t('logs.saude.memoriaMaquina')} <b>{saude.memoria_maquina.livre_mb} / {saude.memoria_maquina.total_mb} MB</b></span>}
         {saude.disco && <span className={saude.disco.livre_pct !== null && saude.disco.livre_pct < 10 ? 'lg-alerta' : ''}><HardDrive size={13} /> {t('logs.saude.disco')} <b>{saude.disco.livre_gb} GB ({saude.disco.livre_pct}%)</b></span>}
         {saude.banco_mb !== null && <span><Database size={13} /> {t('logs.saude.banco')} <b>{saude.banco_mb} MB</b></span>}
+        {religa && (
+          <span className={religa === 'ativo' ? '' : 'lg-alerta'} title={t(`logs.saude.religa.${religa}.dica`)}>
+            <IconeReliga size={13} /> {t('logs.saude.religa')} <b>{t(`logs.saude.religa.${religa}`)}</b>
+          </span>
+        )}
         <span><MessageCircle size={13} /> {t('logs.saude.whatsapp')}{' '}
           {wa.length ? wa.map((n) => (
             <b key={n.id} className={`lg-wa lg-wa-${n.status}`} title={n.erro || ''}>#{n.id} {t(`logs.wa.${n.status}`)}</b>

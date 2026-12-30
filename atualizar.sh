@@ -36,7 +36,7 @@ if servidor_precisa_instalar; then
 fi
 
 passo "4/5 Reiniciando"
-"$APP_DIR/parar.sh" >/dev/null
+"$APP_DIR/parar.sh" --temporario $$ >/dev/null
 trocar_servidor
 
 if "$APP_DIR/iniciar.sh" >/dev/null 2>&1; then

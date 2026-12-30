@@ -13,6 +13,7 @@ const STATUS_COM_TEXTO = new Set([401, 403, 404, 408, 413, 429, 500, 502, 503, 5
 export function textoDoStatus(status) {
   if (!status) return tr('erros.rede');
   if (STATUS_COM_TEXTO.has(status)) return tr(`erros.${status}`);
+  if (status >= 520 && status <= 530) return tr('erros.52x', { status }); // a Cloudflare não alcançou a VPS
   return tr('erros.outro', { status });
 }
 
