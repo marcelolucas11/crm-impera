@@ -278,13 +278,22 @@ const FILTROS = {
   arquivadas: 'c.arquivada = 1',
 };
 
-/** Pastas do app do Instagram. "todas" junta tudo menos as ocultas (o que o Instagram julgou ser spam ou ofensivo). */
+/** Pastas do app do Instagram. "todas" junta tudo menos as ocultas (o que o Instagram julgou ser spam ou ofensivo)… */
 export const PASTAS = ['principal', 'geral', 'solicitacoes', 'ocultas'];
+/** …a não ser que seja um lead: o Instagram também esconde gente que preencheu o formulário */
+const A_VISTA = "(c.pasta <> 'ocultas' OR c.lead_id IS NOT NULL)";
+const NAO_LIDA = '(c.nao_lidas > 0 OR c.marcada_nao_lida = 1)';
+
+export const naoLidasDoPerfil = (perfilId = null) => get(
+  `SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id
+    WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.arquivada = 0 AND ${A_VISTA} AND ${NAO_LIDA} ${perfilId ? 'AND p.id = ?' : ''}`,
+  perfilId ? [perfilId] : []
+).n;
 
 export function listarConversas({ perfilId = null, pasta = 'todas', filtro = 'todas', busca = '', limite = 1000 } = {}) {
   const where = [FILTROS[filtro] || FILTROS.todas, 'c.ultima_em IS NOT NULL', 'p.ativo = 1 AND perfil_ok(p.id)'];
   const valores = [];
-  if (PASTAS.includes(pasta)) { where.push('c.pasta = ?'); valores.push(pasta); } else where.push("c.pasta <> 'ocultas'");
+  if (PASTAS.includes(pasta)) { where.push('c.pasta = ?'); valores.push(pasta); } else where.push(A_VISTA);
   if (perfilId) { where.push('c.perfil_id = ?'); valores.push(perfilId); }
   const termo = String(busca || '').trim();
   if (termo) {
@@ -308,12 +317,16 @@ export function listarConversas({ perfilId = null, pasta = 'todas', filtro = 'to
     [...valores, limite]
   );
   const arquivadas = get(`SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE c.arquivada = 1 AND p.ativo = 1 AND perfil_ok(p.id) ${perfilId ? 'AND c.perfil_id = ?' : ''}`, perfilId ? [perfilId] : []).n;
-  const pastas = Object.fromEntries(PASTAS.map((x) => [x, { total: 0, nao_lidas: 0 }]));
+  const pastas = Object.fromEntries(['todas', ...PASTAS].map((x) => [x, { total: 0, nao_lidas: 0 }]));
   for (const x of all(
-    `SELECT c.pasta, count(*) AS total, sum(c.nao_lidas > 0 OR c.marcada_nao_lida = 1) AS nao_lidas FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id
+    `SELECT c.pasta, count(*) AS total, sum(${NAO_LIDA}) AS nao_lidas, sum(${A_VISTA}) AS a_vista, sum(${A_VISTA} AND ${NAO_LIDA}) AS nao_lidas_a_vista FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id
       WHERE c.arquivada = 0 AND c.ultima_em IS NOT NULL AND p.ativo = 1 AND perfil_ok(p.id) ${perfilId ? 'AND c.perfil_id = ?' : ''} GROUP BY c.pasta`,
     perfilId ? [perfilId] : []
-  )) if (pastas[x.pasta]) pastas[x.pasta] = { total: x.total, nao_lidas: x.nao_lidas };
+  )) {
+    pastas[x.pasta] = { total: x.total, nao_lidas: x.nao_lidas };
+    pastas.todas.total += x.a_vista;
+    pastas.todas.nao_lidas += x.nao_lidas_a_vista;
+  }
   return { conversas: linhas.map(conversaParaTela), arquivadas, pastas };
 }
 
@@ -489,7 +502,7 @@ export function reconhecerPeloArroba(conversaId) {
   });
 }
 
-/** Lead novo do formulário: liga à conversa do Direct que a pessoa já tinha */
+/** Lead novo do formulário: liga às conversas do Direct que a pessoa já tinha (pode ser uma em cada perfil) */
 export function ligarConversaDoFormulario(leadId) {
   const extra = lerJson(get('SELECT extra FROM leads WHERE id = ?', [leadId])?.extra, {});
   const arrobas = (Array.isArray(extra?.respostas) ? extra.respostas : []).filter((r) => /insta|@/i.test(r?.titulo || r?.pergunta || '')).map((r) => arrobaDoTexto(r?.valor || r?.resposta)).filter(Boolean);

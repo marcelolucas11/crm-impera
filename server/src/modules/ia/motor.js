@@ -18,6 +18,7 @@ import { ambienteAtual, ambienteParaGravar, ambientePrincipal, paraCadaAmbiente 
 import { numerosDaIa } from '../whatsapp/autorizacao.js';
 import { get, all, run, agora } from '../../db.js';
 import { registrarEvento } from '../../events.js';
+import { avisarGancho } from '../../ganchos.js';
 import { emitir } from '../../tempoReal.js';
 import { variantesTelefone } from '../../util.js';
 import { lerConfig, respostasProntas } from './config.js';
@@ -196,11 +197,12 @@ export function numeroPadraoDaIa(cfg = lerConfig()) {
 
 function criarConversa({ leadId, phone, jid, instanciaId, origem, status, motivo, proximaEm = null }) {
   const chave = chaveDaConversaIa(chaveDe({ leadId, phone, jid }));
-  run(
+  const { changes } = run(
     `INSERT INTO ia_conversas (chave, lead_id, phone, jid, instance_id, origem, status, motivo, proxima_em, ambiente_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chave) DO NOTHING`,
     [chave, leadId, phone, jid, instanciaId, origem, status, motivo, proximaEm, ambienteParaGravar()]
   );
+  if (changes && leadId && instanciaId && status === 'ativa') avisarGancho('ia:atende_no_whatsapp', { leadId });
   return get('SELECT * FROM ia_conversas WHERE chave = ?', [chave]);
 }
 

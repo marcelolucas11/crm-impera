@@ -145,7 +145,14 @@ export default {
       let saudacaoDisparos = false;
       try { saudacaoDisparos = Boolean((await import('../disparos/servico.js')).lerConfigYay().ativo); } catch { /* ignora */ }
       // Números deste ambiente (dono): só neles a Alice pode atender. ia_atende = "Alice atende neste número"
-      const numeros = all('SELECT id, name AS nome, phone, ia_atende FROM wa_instances WHERE num_dono(id) ORDER BY id').map((n) => ({ ...n, ia_atende: Boolean(n.ia_atende) }));
+      const semana = new Date(Date.now() - 7 * 86400000).toISOString();
+      const numeros = all(
+        `SELECT n.id, n.name AS nome, n.phone, n.ia_atende,
+                (SELECT count(*) FROM ia_conversas c WHERE c.instance_id = n.id AND c.status = 'ativa' AND amb_ok(c.ambiente_id)) AS atendendo,
+                (SELECT count(*) FROM ia_conversas c WHERE c.instance_id = n.id AND c.status = 'aguardando_humano' AND amb_ok(c.ambiente_id)) AS aguardando,
+                (SELECT count(*) FROM ia_conversas c WHERE c.instance_id = n.id AND c.mensagens_ia > 0 AND c.iniciada_em >= ? AND amb_ok(c.ambiente_id)) AS atendidas_semana
+           FROM wa_instances n WHERE num_dono(n.id) ORDER BY n.id`, [semana]
+      ).map((n) => ({ ...n, ia_atende: Boolean(n.ia_atende) }));
       // O que a IA entende além de texto: áudio depende da transcrição (Whisper na VPS, em Agente → Ajustes)
       const midias = { transcricao_pronta: transcricaoPronta(), transcricao_instalada: transcricaoInstalada() };
       res.json({ config: configPublica(), resumo: resumoGeral(), numeros, saudacao_disparos_ativa: saudacaoDisparos, protecao: statusProtecao(lerConfig()), midias });

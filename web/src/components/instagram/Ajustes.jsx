@@ -1,5 +1,5 @@
-// Ajustes do Instagram (só administrador), que valem para todos os perfis: entrevista da Alice, Direct, comentários
-// (desligados de fábrica), relatórios da IA e a coleta das métricas e dos anúncios. Cada perfil fica na aba Conectar.
+// Ajustes do Instagram (só administrador): Alice, Direct, comentários (desligados de fábrica), relatórios da IA e a coleta das
+// métricas e dos anúncios. Valem para todos os perfis; com um perfil escolhido no topo, ele pode ter uma Alice só dele.
 import { useCallback, useEffect, useState } from 'react';
 import { Bot, MessageCircle, MessagesSquare, FileText, Database, Save, RotateCcw, Megaphone } from 'lucide-react';
 import { api } from '../../api.js';
@@ -7,11 +7,14 @@ import { useT } from '../../i18n/index.jsx';
 import { Interruptor, useAviso } from '../disparos/comum.jsx';
 import { rotuloModelo } from '../ia/agente/comum.js';
 
+const CAMPOS_ALICE = ['alice_quem', 'alice_modo', 'alice_apresentacao', 'prompt_sdr', 'alice_max_mensagens'];
 const CAMPOS = [
-  'direct_ativo', 'intervalo_direct_seg', 'historico_dias', 'alice_quem', 'alice_modo', 'comentarios_ativo', 'comentarios_intervalo_min', 'comentarios_dias', 'prompt_sdr',
-  'alice_max_mensagens', 'alice_continuar_whatsapp', 'relatorio_semanal', 'relatorio_dia', 'relatorio_hora', 'relatorio_modelo',
+  ...CAMPOS_ALICE,
+  'direct_ativo', 'intervalo_direct_seg', 'historico_dias', 'comentarios_ativo', 'comentarios_intervalo_min', 'comentarios_dias',
+  'alice_continuar_whatsapp', 'relatorio_semanal', 'relatorio_dia', 'relatorio_hora', 'relatorio_modelo',
   'prompt_analista', 'teto_relatorios_dia', 'coleta_hora', 'anuncios_ativo', 'anuncios_dias', 'posts_diario_dias',
 ];
+const camposDe = (config) => Object.fromEntries(CAMPOS.map((k) => [k, config[k]]));
 const DIAS_SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sab'];
 
 function Bloco({ icone: Icone, titulo, texto, children }) {
@@ -36,7 +39,93 @@ function Numero({ rotulo, valor, onChange, min, max, passo = 1, sufixo, dica }) 
   );
 }
 
-export default function Ajustes({ temPerfis, aoMudar }) {
+function BarraSalvar({ texto, mudou, salvando, aoSalvar, aoDescartar, t }) {
+  return (
+    <div className="ig-barra ig-barra-salvar">
+      <p className="suave pequeno">{texto}</p>
+      <span className="espaco" />
+      {mudou && <button type="button" className="btn" onClick={aoDescartar} disabled={salvando}>{t('instagram.ajustes.descartar')}</button>}
+      <button type="button" className="btn btn-ouro" onClick={aoSalvar} disabled={!mudou || salvando}><Save size={15} /> {salvando ? t('instagram.ajustes.salvando') : t('instagram.ajustes.salvar')}</button>
+    </div>
+  );
+}
+
+function CamposDaAlice({ form, campo, t }) {
+  return (
+    <>
+      <div className="ig-linha-campos">
+        <label className="ig-numero ig-numero-largo"><span>{t('instagram.ajustes.alice.quem')}</span>
+          <select value={form.alice_quem} onChange={(e) => campo('alice_quem')(e.target.value)}>
+            {['interessados', 'todos'].map((v) => <option key={v} value={v}>{t(`instagram.ajustes.alice.quem.${v}`)}</option>)}
+          </select>
+        </label>
+        <label className="ig-numero ig-numero-largo"><span>{t('instagram.ajustes.alice.modo')}</span>
+          <select value={form.alice_modo} onChange={(e) => campo('alice_modo')(e.target.value)}>
+            {['igual', 'copiloto', 'automatico'].map((v) => <option key={v} value={v}>{t(`instagram.ajustes.alice.modo.${v}`)}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="suave pequeno">{t(`instagram.ajustes.alice.quemDica.${form.alice_quem}`)}</p>
+      <label className="ig-texto-grande">
+        <span>{t('instagram.ajustes.alice.apresentacao')}</span>
+        <textarea rows={2} value={form.alice_apresentacao} onChange={(e) => campo('alice_apresentacao')(e.target.value)} maxLength={1000} placeholder={t('instagram.ajustes.alice.apresentacaoVazia')} />
+      </label>
+      <label className="ig-texto-grande">
+        <span className="ig-campo-topo">
+          <span>{t('instagram.ajustes.alice.entrevista')}</span>
+          <button type="button" className="link-botao pequeno" onClick={() => campo('prompt_sdr')('')}><RotateCcw size={12} /> {t('instagram.ajustes.restaurar')}</button>
+        </span>
+        <textarea rows={9} value={form.prompt_sdr} onChange={(e) => campo('prompt_sdr')(e.target.value)} maxLength={6000} placeholder={t('instagram.ajustes.padraoSeVazio')} />
+      </label>
+      <div className="ig-linha-campos">
+        <Numero rotulo={t('instagram.ajustes.alice.maxMensagens')} valor={form.alice_max_mensagens} min={2} max={40} onChange={campo('alice_max_mensagens')} dica={t('instagram.ajustes.alice.maxMensagensDica')} />
+      </div>
+    </>
+  );
+}
+
+/** Um perfil escolhido no topo: a Alice dele, com os ajustes gerais ou só dele */
+function AjustesDoPerfil({ perfil }) {
+  const t = useT();
+  const aviso = useAviso();
+  const [salvo, setSalvo] = useState(null);
+  const [form, setForm] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const receber = ({ propria, alice }) => { setSalvo({ propria, ...alice }); setForm({ propria, ...alice }); };
+
+  useEffect(() => { api(`/instagram/perfis/${perfil.id}/alice`).then(receber).catch((e) => aviso(e.message, 'erro')); }, [perfil.id, aviso]);
+
+  if (!form) return <div className="pagina"><div className="dp-centro"><span className="girando" /></div></div>;
+  const mudou = form.propria !== salvo.propria || (form.propria && CAMPOS_ALICE.some((k) => form[k] !== salvo[k]));
+  const campo = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const salvar = async () => {
+    setSalvando(true);
+    try {
+      const alice = form.propria ? Object.fromEntries(CAMPOS_ALICE.map((k) => [k, form[k]])) : null;
+      await api(`/instagram/perfis/${perfil.id}`, { method: 'PATCH', body: { alice } });
+      receber(await api(`/instagram/perfis/${perfil.id}/alice`));
+      aviso(t('instagram.ajustes.salvos'));
+    } catch (e) { aviso(e.message, 'erro'); } finally { setSalvando(false); }
+  };
+
+  return (
+    <div className="pagina ig-aba ig-ajustes">
+      <BarraSalvar texto={t('instagram.ajustes.explicaPerfil', { perfil: perfil.username })} mudou={mudou} salvando={salvando} aoSalvar={salvar} aoDescartar={() => setForm(salvo)} t={t} />
+      <Bloco icone={Bot} titulo={t('instagram.ajustes.alice.tituloPerfil', { perfil: perfil.username })} texto={t('instagram.ajustes.alice.texto')}>
+        <p className="dp-dica-admin">{t('instagram.ajustes.alice.requisitos')}</p>
+        <Interruptor ligado={form.propria} aoMudar={campo('propria')} rotulo={t('instagram.ajustes.alice.propria', { perfil: perfil.username })} />
+        {form.propria ? <CamposDaAlice form={form} campo={campo} t={t} /> : <p className="suave pequeno">{t('instagram.ajustes.alice.usaGerais')}</p>}
+      </Bloco>
+    </div>
+  );
+}
+
+export default function Ajustes({ perfil, ...resto }) {
+  return perfil ? <AjustesDoPerfil perfil={perfil} /> : <AjustesGerais {...resto} />;
+}
+
+function AjustesGerais({ temPerfis, varios, aoMudar }) {
   const t = useT();
   const aviso = useAviso();
   const [cfg, setCfg] = useState(null);
@@ -48,7 +137,7 @@ export default function Ajustes({ temPerfis, aoMudar }) {
     try {
       const { config } = await api('/instagram/config');
       setCfg(config);
-      setForm(Object.fromEntries(CAMPOS.map((k) => [k, config[k]])));
+      setForm(camposDe(config));
     } catch (e) { aviso(e.message, 'erro'); }
   }, [aviso]);
   useEffect(() => { carregar(); }, [carregar]);
@@ -62,7 +151,7 @@ export default function Ajustes({ temPerfis, aoMudar }) {
     try {
       const r = await api('/instagram/ajustes', { method: 'PUT', body: form });
       setCfg(r.config);
-      setForm(Object.fromEntries(CAMPOS.map((k) => [k, r.config[k]])));
+      setForm(camposDe(r.config));
       aviso(t('instagram.ajustes.salvos'));
       aoMudar?.();
     } catch (e) { aviso(e.message, 'erro'); } finally { setSalvando(false); }
@@ -74,38 +163,11 @@ export default function Ajustes({ temPerfis, aoMudar }) {
 
   return (
     <div className="pagina ig-aba ig-ajustes">
-      <div className="ig-barra ig-barra-salvar">
-        <p className="suave pequeno">{t('instagram.ajustes.explica')}</p>
-        <span className="espaco" />
-        {mudou && <button type="button" className="btn" onClick={() => setForm(Object.fromEntries(CAMPOS.map((k) => [k, cfg[k]])))} disabled={salvando}>{t('instagram.ajustes.descartar')}</button>}
-        <button type="button" className="btn btn-ouro" onClick={salvar} disabled={!mudou || salvando}><Save size={15} /> {salvando ? t('instagram.ajustes.salvando') : t('instagram.ajustes.salvar')}</button>
-      </div>
+      <BarraSalvar texto={t(varios ? 'instagram.ajustes.explicaVarios' : 'instagram.ajustes.explica')} mudou={mudou} salvando={salvando} aoSalvar={salvar} aoDescartar={() => setForm(camposDe(cfg))} t={t} />
 
       <Bloco icone={Bot} titulo={t('instagram.ajustes.alice.titulo')} texto={t('instagram.ajustes.alice.texto')}>
         <p className="dp-dica-admin">{t('instagram.ajustes.alice.requisitos')}</p>
-        <div className="ig-linha-campos">
-          <label className="ig-numero ig-numero-largo"><span>{t('instagram.ajustes.alice.quem')}</span>
-            <select value={form.alice_quem} onChange={(e) => campo('alice_quem')(e.target.value)}>
-              {['interessados', 'todos'].map((v) => <option key={v} value={v}>{t(`instagram.ajustes.alice.quem.${v}`)}</option>)}
-            </select>
-          </label>
-          <label className="ig-numero ig-numero-largo"><span>{t('instagram.ajustes.alice.modo')}</span>
-            <select value={form.alice_modo} onChange={(e) => campo('alice_modo')(e.target.value)}>
-              {['igual', 'copiloto', 'automatico'].map((v) => <option key={v} value={v}>{t(`instagram.ajustes.alice.modo.${v}`)}</option>)}
-            </select>
-          </label>
-        </div>
-        <p className="suave pequeno">{t(`instagram.ajustes.alice.quemDica.${form.alice_quem}`)}</p>
-        <label className="ig-texto-grande">
-          <span className="ig-campo-topo">
-            <span>{t('instagram.ajustes.alice.entrevista')}</span>
-            <button type="button" className="link-botao pequeno" onClick={() => campo('prompt_sdr')('')}><RotateCcw size={12} /> {t('instagram.ajustes.restaurar')}</button>
-          </span>
-          <textarea rows={9} value={form.prompt_sdr} onChange={(e) => campo('prompt_sdr')(e.target.value)} maxLength={6000} placeholder={t('instagram.ajustes.padraoSeVazio')} />
-        </label>
-        <div className="ig-linha-campos">
-          <Numero rotulo={t('instagram.ajustes.alice.maxMensagens')} valor={form.alice_max_mensagens} min={2} max={40} onChange={campo('alice_max_mensagens')} dica={t('instagram.ajustes.alice.maxMensagensDica')} />
-        </div>
+        <CamposDaAlice form={form} campo={campo} t={t} />
         <Interruptor ligado={Boolean(form.alice_continuar_whatsapp)} aoMudar={campo('alice_continuar_whatsapp')} rotulo={t('instagram.ajustes.alice.continuarWhatsapp')} />
         <p className="suave pequeno">{t('instagram.ajustes.alice.continuarWhatsappDica')}</p>
       </Bloco>

@@ -112,15 +112,14 @@ function Cartao({ c, podeDirect, varios, t, aoMudar }) {
   );
 }
 
-export default function Comentarios({ user, perfis }) {
+export default function Comentarios({ user, perfis, perfil }) {
   const t = useT();
   const aviso = useAviso();
   const [filtro, setFiltro] = useState('nao_lidos');
-  const [perfil, setPerfil] = useState('');
   const [busca, setBusca] = useState('');
   const [dados, setDados] = useState(null);
   const [atualizando, setAtualizando] = useState(false);
-  const varios = perfis.length > 1;
+  const varios = perfis.length > 1 && !perfil;
 
   const carregar = useCallback(async () => {
     const p = new URLSearchParams({ filtro });
@@ -149,12 +148,6 @@ export default function Comentarios({ user, perfis }) {
         <div className="dp-segmentos">
           {FILTROS.map((f) => <button key={f} type="button" className={filtro === f ? 'ativo' : ''} onClick={() => setFiltro(f)}>{t(`instagram.comentarios.filtro.${f}`)}</button>)}
         </div>
-        {varios && (
-          <select value={perfil} onChange={(e) => setPerfil(e.target.value)} className="ig-seletor">
-            <option value="">{t('instagram.direct.todosPerfis')}</option>
-            {perfis.map((p) => <option key={p.id} value={p.id}>@{p.username}</option>)}
-          </select>
-        )}
         <label className="ig-busca"><Search size={15} /><input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder={t('instagram.comentarios.buscar')} /></label>
         <span className="espaco" />
         <button type="button" className="btn btn-pequeno" onClick={lerTodos} disabled={!lista.some((c) => !c.lido)}><CheckCheck size={14} /> {t('instagram.comentarios.lerTodos')}</button>

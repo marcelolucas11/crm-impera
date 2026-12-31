@@ -150,11 +150,12 @@ export function soltarPresos() {
   run("UPDATE ig_relatorios SET status = 'erro', erro = 'O CRM foi reiniciado enquanto o relatório era gerado. Peça de novo.' WHERE status = 'gerando'");
 }
 
-/** Relatório semanal: no dia e hora configurados, um por semana (todos os perfis, últimos 7 dias completos) */
+/** Relatório semanal: no dia e hora configurados, um de cada perfil com estatísticas (últimos 7 dias completos) */
 export function verificarSemanal(agoraMs = Date.now()) {
   const cfg = lerConfig();
   if (!cfg.relatorio_semanal || !chaveApi()) return null;
-  if (!get('SELECT 1 AS ok FROM ig_perfis WHERE ativo = 1 AND perfil_ok(id) LIMIT 1')) return null;
+  const perfis = all('SELECT id FROM ig_perfis WHERE ativo = 1 AND sync_conta_em IS NOT NULL AND perfil_ok(id) ORDER BY id');
+  if (!perfis.length) return null;
   const partes = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: fuso(), weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     .formatToParts(new Date(agoraMs)).map((x) => [x.type, x.value]));
   const diaSemana = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(partes.weekday);
@@ -164,7 +165,7 @@ export function verificarSemanal(agoraMs = Date.now()) {
   const inicioHoje = new Date(inicioDoDia(hoje)).toISOString();
   if (get("SELECT 1 AS ok FROM ig_relatorios WHERE tipo = 'semanal' AND criado_em >= ?", [inicioHoje])) return null;
   try {
-    return pedirRelatorio({ tipo: 'semanal', de: somarDias(hoje, -7), ate: somarDias(hoje, -1) });
+    return perfis.map((p) => pedirRelatorio({ perfilId: p.id, tipo: 'semanal', de: somarDias(hoje, -7), ate: somarDias(hoje, -1) }));
   } catch (err) {
     registrar(null, 'aviso', `Relatório semanal não gerado: ${err.message}`);
     // Grava uma linha de erro para não tentar de novo a cada minuto

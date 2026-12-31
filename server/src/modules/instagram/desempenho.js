@@ -132,6 +132,32 @@ function numerosDoDirect(perfilId, { desde, ate }) {
   };
 }
 
+/** O que a Alice fez no Direct: quantas conversas leu, respondeu e como terminaram; e quem ela deixou para a equipe */
+function numerosDaAlice(perfilId, { desde, ate }) {
+  const f = filtroPerfil(perfilId, 'c');
+  return get(
+    `SELECT count(*) AS lidas, count(CASE WHEN ia.mensagens_ia > 0 THEN 1 END) AS atendidas, COALESCE(sum(ia.mensagens_ia), 0) AS mensagens,
+            count(CASE WHEN ia.mensagens_ia > 0 AND ia.status = 'concluida' THEN 1 END) AS concluidas, count(CASE WHEN ia.mensagens_ia > 0 AND ia.status = 'aguardando_humano' THEN 1 END) AS para_equipe,
+            count(CASE WHEN ia.status = 'ignorada' AND ia.tipo_contato = 'cliente' THEN 1 END) AS clientes,
+            count(CASE WHEN ia.status = 'ignorada' AND ia.tipo_contato IN ('pessoal', 'outro') THEN 1 END) AS outros_assuntos,
+            count(CASE WHEN ia.status = 'ignorada' AND ia.tipo_contato IS NULL THEN 1 END) AS ja_conhecidas
+       FROM ig_ia ia JOIN ig_conversas c ON c.id = ia.conversa_id WHERE ia.ativada_em >= ? AND ia.ativada_em < ?${f.sql}`,
+    [desde, ate, ...f.v]
+  );
+}
+
+/** Um perfil como canal da Alice: agora e nos últimos 7 dias */
+export function aliceNoCanal(perfilId) {
+  const agora = get(
+    `SELECT count(CASE WHEN ia.status = 'ativa' THEN 1 END) AS atendendo,
+            count(CASE WHEN ia.status = 'aguardando_humano' OR (ia.tipo_contato = 'cliente' AND c.aguardando_desde IS NOT NULL) THEN 1 END) AS aguardando
+       FROM ig_ia ia JOIN ig_conversas c ON c.id = ia.conversa_id WHERE c.perfil_id = ?`,
+    [perfilId]
+  );
+  const { lidas, atendidas, concluidas } = numerosDaAlice(perfilId, { desde: new Date(Date.now() - 7 * DIA_MS).toISOString(), ate: '9999' });
+  return { ...agora, semana: { lidas, atendidas, leads: concluidas } };
+}
+
 function numerosDosAnuncios(perfilId, p) {
   const f = filtroPerfil(perfilId, 'a');
   const r = get(
@@ -180,6 +206,7 @@ export function resumoDoPeriodo(perfilId, p) {
     visualizacoes_por_formato: quebrasSomadas(linhas, 'visualizacoes_por_formato'),
     alcance_por_seguidor: quebrasSomadas(linhas, 'alcance_por_seguidor'),
     direct: numerosDoDirect(perfilId, iso),
+    alice: numerosDaAlice(perfilId, iso),
     leads_formulario: leadsFormularioDoInstagram(perfilId, iso),
     anuncios: numerosDosAnuncios(perfilId, p),
     dias_com_dados: linhas.filter((l) => l.visualizacoes !== null || l.alcance !== null).length,

@@ -19,11 +19,11 @@ import { ErroHttp, idValido, criarRota } from '../../util.js';
 import { exigirLogin, exigirAdmin, exigirPermissao } from '../auth/middleware.js';
 import { ErroIA } from '../ia/cliente.js';
 import { MODELOS } from '../ia/config.js';
-import { lerConfig, configPublica, salvarAjustes } from './config.js';
+import { lerConfig, configPublica, salvarAjustes, validarAlice } from './config.js';
 import { ErroMeta } from './graph.js';
 import {
   perfisAtivos, perfilPublico, obterPerfil, atualizarPerfil, ultimosRegistros, perfilPausado, configDoPerfil, registrar,
-  tokenDaPagina, tokenUsuario, arquivoFotoPerfil,
+  tokenDaPagina, tokenUsuario, arquivoFotoPerfil, ajustesDaAlice,
 } from './perfis.js';
 import * as login from './login/index.js';
 import * as navegador from './login/navegador.js';
@@ -156,6 +156,8 @@ export default {
     });
     // Lead novo do formulário que já conversava no Direct: liga as duas pontas pelo @
     aoAcontecer('yayforms:lead', ({ leadId } = {}) => leadId && direct.ligarConversaDoFormulario(leadId));
+    // A Alice começou a atender o lead no WhatsApp: no Direct ela para (um canal só)
+    aoAcontecer('ia:atende_no_whatsapp', ({ leadId }) => sdr.aoAtenderNoWhatsapp(leadId));
     // Perfil conectado: se já existe o token da Meta, as estatísticas dele ligam sozinhas
     aoAcontecer('instagram:conectado', () => tarefa('acessos', ligarEstatisticas));
     registrarFerramentasInstagram();
@@ -217,14 +219,21 @@ export default {
     }));
     r.delete('/token', exigirAdmin, rota((req, res) => { meta.removerToken(); res.json({ ok: true }); }));
     r.delete('/perfis/:id', exigirAdmin, rota(async (req, res) => { await login.desconectar(id(req)); res.json({ ok: true }); }));
+    // Ajustes da Alice que valem neste perfil (só dele ou os gerais)
+    r.get('/perfis/:id/alice', exigirAdmin, rota((req, res) => {
+      const p = obterPerfil(id(req));
+      res.json({ propria: Boolean(configDoPerfil(p).alice), alice: validarAlice({}, ajustesDaAlice(p)) });
+    }));
     r.patch('/perfis/:id', exigirAdmin, rota((req, res) => {
       const p = obterPerfil(id(req));
       const b = req.body || {};
       const campos = {};
       if (b.alice_ativa !== undefined) campos.alice_ativa = b.alice_ativa ? 1 : 0;
-      if (b.config !== undefined) {
-        campos.config = JSON.stringify({ ...configDoPerfil(p), utm_contem: String(b.config.utm_contem || '').slice(0, 200) });
-      }
+      const config = configDoPerfil(p);
+      if (b.config !== undefined) config.utm_contem = String(b.config.utm_contem || '').slice(0, 200);
+      // Ajustes da Alice só deste perfil; null = volta a usar os gerais
+      if (b.alice !== undefined) config.alice = b.alice ? validarAlice(b.alice) : undefined;
+      if (b.config !== undefined || b.alice !== undefined) campos.config = JSON.stringify(config);
       atualizarPerfil(p.id, campos);
       if (b.alice_ativa !== undefined) registrar(p.id, 'alice', b.alice_ativa ? 'Alice ligada no Direct' : 'Alice desligada no Direct');
       emitir('instagram', { perfis: true });
@@ -249,11 +258,15 @@ export default {
     r.get('/estado', algumInstagram, rota((req, res) => {
       const cfg = lerConfig();
       res.json({
-        perfis: perfisAtivos().map(perfilPublico), comentarios_ativo: cfg.comentarios_ativo,
+        perfis: perfisAtivos().map((p) => ({ ...perfilPublico(p), nao_lidas: direct.naoLidasDoPerfil(p.id) })), comentarios_ativo: cfg.comentarios_ativo,
         relatorio_modelo: cfg.relatorio_modelo, modelos: MODELOS,
         ...contadores(),
       });
     }));
+    // Painel "Canais da Alice" (tela IA): cada perfil como um canal, ao lado dos números de WhatsApp
+    r.get('/alice', verDirect, rota((req, res) => res.json({
+      canais: perfisAtivos().map((p) => ({ ...perfilPublico(p), modo: ajustesDaAlice(p).alice_modo, ...desempenho.aliceNoCanal(p.id) })),
+    })));
     r.get('/resumo', algumInstagram, rota((req, res) => res.json(contadores())));
     r.get('/perfis/:id/foto', algumInstagram, rota((req, res) => enviarArquivoLocal(res, arquivoFotoPerfil(id(req)))));
 

@@ -20,6 +20,17 @@
 .ig-subtopo .segmentado button { display: inline-flex; align-items: center; gap: 6px; }
 .ig-perfis-mini { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .ig-perfis-mini .tag { display: inline-flex; align-items: center; gap: 4px; }
+/* Perfil escolhido: vale para todas as abas */
+.ig-seletor-perfil { display: inline-flex; gap: 6px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.ig-seletor-perfil::-webkit-scrollbar { display: none; }
+.ig-seletor-perfil button {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 32px; padding: 4px 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--borda); background: rgba(0, 0, 0, .22); color: var(--suave); font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+.ig-seletor-perfil button:hover { color: var(--texto); }
+.ig-seletor-perfil button.ativo { color: var(--texto); border-color: var(--ouro); background: rgba(224, 190, 108, .1); }
+.ig-seletor-perfil button:focus-visible { outline: 2px solid var(--ouro); outline-offset: 2px; }
+.ig-seletor-perfil img { width: 22px; height: 22px; margin-left: -6px; border-radius: 50%; object-fit: cover; }
 .ig-aba { gap: 14px; }
 .ig-barra { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ig-barra > p { margin: 0; }

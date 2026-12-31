@@ -21,9 +21,12 @@ const comentarios = await import('../src/modules/instagram/comentarios.js');
 const anuncios = await import('../src/modules/instagram/anuncios.js');
 const relatorios = await import('../src/modules/instagram/relatorios.js');
 const permissoes = await import('../src/modules/auth/permissoes.js');
-const { salvarConfig: salvarConfigIa } = await import('../src/modules/ia/config.js');
+const { salvarConfig: salvarConfigIa, lerConfig: lerConfigIa } = await import('../src/modules/ia/config.js');
+const { aoReceberLeadFormulario } = await import('../src/modules/ia/motor.js');
+const { dadosDoFormulario } = await import('../src/modules/ia/formulario.js');
+const { textoDoFormulario } = await import('../src/modules/ia/prompt.js');
 const { definirChamadaFalsa } = await import('../src/modules/ia/cliente.js');
-const { limparGanchos } = await import('../src/ganchos.js');
+const { limparGanchos, avisarGancho } = await import('../src/ganchos.js');
 const moduloIg = (await import('../src/modules/instagram/index.js')).default;
 
 const SEMPRE = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, { inicio: '00:00', fim: '23:59' }]));
@@ -62,7 +65,7 @@ async function preparar({ alice = false } = {}) {
   exec(`DELETE FROM ig_ia_sugestoes; DELETE FROM ig_ia; DELETE FROM ig_mensagens; DELETE FROM ig_conversas; DELETE FROM ig_contatos;
         DELETE FROM ig_posts_diario; DELETE FROM ig_posts; DELETE FROM ig_conta_diaria; DELETE FROM ig_comentarios; DELETE FROM ig_anuncios_diario;
         DELETE FROM ig_anuncios; DELETE FROM ig_anuncios_contas; DELETE FROM ig_relatorios; DELETE FROM ig_registro; DELETE FROM ig_credenciais;
-        DELETE FROM ig_perfis; DELETE FROM ia_registro;`);
+        DELETE FROM ig_perfis; DELETE FROM ia_registro; DELETE FROM ia_conversas; DELETE FROM wa_instances;`);
   run('INSERT INTO ig_perfis (id, ig_id, page_id, username, seguidores, alice_ativa) VALUES (1, ?, ?, ?, ?, ?)', [IG, PAGINA, 'impera', 1000, alice ? 1 : 0]);
   perfis.salvarCredencial(`pagina:${PAGINA}`, 'EAAPAGINA');
   perfis.salvarCredencial('usuario', 'EAAUSUARIO');
@@ -328,6 +331,101 @@ test('Alice: o modo do Direct pode ser só sugestão mesmo com o WhatsApp no aut
   respostaModelo = { tipo_contato: 'pessoal', mensagens: ['Oi! Aqui é a Alice.'], acao: 'responder' };
   sdr.definirEstadoManual(d, 'ativa');
   assert.equal((await aliceLe(d)).feito, 'enviada');
+});
+
+/** Segundo Instagram conectado (@rodrigo), com a Alice ligada, e uma mensagem que chegou nele */
+function segundoPerfil() {
+  run("INSERT INTO ig_perfis (id, ig_id, username, alice_ativa, config) VALUES (2, '222', 'rodrigo', 1, ?)", [JSON.stringify({ pk: '222' })]);
+  perfis.salvarCredencial('login:2', JSON.stringify({ sessionid: '2%3Aabcdefghijk' }));
+}
+function chegouNoDois({ de, username, texto = 'Oi, quero anunciar minha rifa' }) {
+  run('INSERT INTO ig_contatos (perfil_id, igsid, username, nome) VALUES (2, ?, ?, ?) ON CONFLICT DO NOTHING', [de, username, username]);
+  direct.registrarMensagem(perfis.obterPerfil(2), { igsid: de, mid: `n${Math.random()}`, texto, deMim: false, timestamp: new Date().toISOString() }, { aoVivo: true });
+  return get('SELECT id FROM ig_conversas WHERE perfil_id = 2 AND igsid = ?', [de]).id;
+}
+
+test('dois Instagrams: cada um com os ajustes da Alice dele; sem ajustes próprios, valem os gerais', async () => {
+  await preparar({ alice: true });
+  segundoPerfil();
+  let pedido = '';
+  definirChamadaFalsa(async (corpo) => { pedido = JSON.stringify(corpo); return { texto: JSON.stringify(respostaModelo), uso: {} }; });
+  respostaModelo = { tipo_contato: 'lead', mensagens: ['Oi! Aqui é a Alice.'], acao: 'responder', eh_lead: true };
+  const alice = igConfig.validarAlice({ alice_modo: 'copiloto', alice_apresentacao: 'Alice, da equipe do Rodrigo', prompt_sdr: 'Pergunte primeiro o nicho.', alice_max_mensagens: 99 });
+  assert.equal(alice.alice_max_mensagens, 40, 'os limites valem também no perfil');
+  perfis.atualizarPerfil(2, { config: JSON.stringify({ pk: '222', alice }) });
+
+  assert.equal((await aliceLe(chegouNoDois({ de: 'a1', username: 'lead.do.rodrigo' }))).feito, 'sugestao');
+  assert.match(pedido, /da equipe do Rodrigo/);
+  assert.match(pedido, /Pergunte primeiro o nicho/);
+  chegou({ de: '9901', texto: 'Quero anunciar', mid: 'mid.dois' });
+  assert.equal((await aliceLe(get("SELECT id FROM ig_conversas WHERE igsid = '9901'").id)).feito, 'enviada');
+  assert.doesNotMatch(pedido, /da equipe do Rodrigo/);
+  assert.equal(perfis.perfilPublico(perfis.obterPerfil(2)).config.alice, undefined, 'a tela da equipe não recebe o texto da entrevista');
+});
+
+test('dois Instagrams: a mesma pessoa é atendida em um só, e os perfis da equipe não são leads', async () => {
+  await preparar({ alice: true });
+  segundoPerfil();
+  respostaModelo = { tipo_contato: 'lead', mensagens: ['Oi! Aqui é a Alice.'], acao: 'responder', eh_lead: true };
+  chegou({ de: '9001', texto: 'Quero anunciar' }); // @fulano, no primeiro perfil
+  const um = get('SELECT id FROM ig_conversas').id;
+  const dois = chegouNoDois({ de: 'b1', username: 'Fulano' });
+  assert.deepEqual([iaDe(um).status, iaDe(dois).status, iaDe(dois).motivo], ['ativa', 'ignorada', 'Já é atendida no @impera']);
+  assert.equal((await aliceLe(um)).feito, 'enviada');
+
+  // A equipe falou com a pessoa no @rodrigo: a Alice do outro perfil não começa
+  const c = chegouNoDois({ de: 'b2', username: 'ciclano' });
+  await direct.enviar(c, { texto: 'Oi, é o Rodrigo' }, { origem: 'crm' });
+  run("INSERT INTO ig_contatos (perfil_id, igsid, username) VALUES (1, '9002', 'ciclano')");
+  chegou({ de: '9002' });
+  assert.match(iaDe(get("SELECT id FROM ig_conversas WHERE igsid = '9002'").id).motivo, /Já é atendida no @rodrigo/);
+
+  assert.match(iaDe(chegouNoDois({ de: 'b3', username: 'impera' })).motivo, /própria equipe/);
+});
+
+test('Direct e WhatsApp: quando a Alice começa a atender o lead no WhatsApp, a do Direct para e passa o que já ouviu', async () => {
+  await preparar({ alice: true });
+  run("INSERT INTO wa_instances (id, name, ia_atende) VALUES (1, 'Comercial', 1)");
+  salvarConfigIa({ numero_ids: [1] });
+  respostaModelo = { tipo_contato: 'lead', mensagens: ['Qual é o seu nicho?'], acao: 'responder', eh_lead: true, resumo: 'Faz rifa de motos em Goiás' };
+  chegou({ de: '9001', texto: 'Quero anunciar' });
+  const c = get('SELECT id FROM ig_conversas').id;
+  await aliceLe(c);
+  const lead = await criarLeadDireto({ nome: 'Fulano', telefone: '5511987654321' });
+  run("UPDATE leads SET source = 'yayforms', first_contact_at = NULL, extra = ? WHERE id = ?", [JSON.stringify({ respostas: [{ titulo: 'Seu Instagram', valor: '@fulano' }] }), lead]);
+  avisarGancho('yayforms:lead', { leadId: lead });
+  assert.equal(iaDe(c).status, 'ativa', 'só ligou ao lead');
+  aoReceberLeadFormulario({ leadId: lead, novo: true });
+  assert.deepEqual([iaDe(c).status, iaDe(c).motivo, iaDe(c).proxima_em], ['concluida', 'A Alice atende pelo WhatsApp', null]);
+  assert.match(textoDoFormulario(dadosDoFormulario(lead, lerConfigIa())), /Já conversou com você no Direct.*Faz rifa de motos em Goiás/);
+
+  // Outra conversa do mesmo lead no Direct: a do WhatsApp já cuida
+  const d = direct.garantirConversa(1, '9002').id;
+  run('UPDATE ig_conversas SET lead_id = ? WHERE id = ?', [lead, d]);
+  chegou({ de: '9002' });
+  assert.deepEqual([iaDe(d).status, iaDe(d).motivo], ['ignorada', 'A Alice atende pelo WhatsApp']);
+});
+
+test('painel por canal: cada Instagram com os números da Alice dele; o relatório semanal sai um por perfil', async () => {
+  await preparar({ alice: true });
+  segundoPerfil();
+  respostaModelo = { tipo_contato: 'lead', mensagens: ['Oi! Aqui é a Alice.'], acao: 'responder', eh_lead: true };
+  await aliceLe(chegouNoDois({ de: 'c1', username: 'um' }));
+  respostaModelo = { tipo_contato: 'cliente', mensagens: [], acao: 'nao_responder', motivo: 'campanha' };
+  await aliceLe(chegouNoDois({ de: 'c2', username: 'dois' }));
+  assert.deepEqual(desempenho.aliceNoCanal(2), { atendendo: 1, aguardando: 1, semana: { lidas: 2, atendidas: 1, leads: 0 } });
+  assert.deepEqual(desempenho.aliceNoCanal(1), { atendendo: 0, aguardando: 0, semana: { lidas: 0, atendidas: 0, leads: 0 } });
+  const a = desempenho.painel({ perfilId: 2, dias: 7 }).atual.alice;
+  assert.deepEqual([a.lidas, a.atendidas, a.clientes], [2, 1, 1]);
+
+  relatorios.definirChamadaFalsaRelatorio(async () => ({ texto: '## Resumo', uso: {} }));
+  igConfig.salvarAjustes({ relatorio_semanal: true, relatorio_dia: new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' })).getDay(), relatorio_hora: '00:00' });
+  assert.equal(relatorios.verificarSemanal(), null, 'sem estatísticas da Meta não há relatório');
+  run('UPDATE ig_perfis SET sync_conta_em = ?', [new Date().toISOString()]);
+  assert.equal(relatorios.verificarSemanal().length, 2);
+  assert.equal(relatorios.verificarSemanal(), null, 'uma vez por semana');
+  assert.deepEqual(relatorios.listarRelatorios().map((r) => r.username).sort(), ['impera', 'rodrigo']);
+  await esperar(100);
 });
 
 test('Alice: acha o WhatsApp no texto mesmo se o modelo esquecer', () => {

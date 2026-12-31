@@ -19,6 +19,21 @@
 .ia-modos button.ativo b { color: var(--ouro); }
 .ia-modos button:disabled { cursor: default; }
 
+/* Canais da Alice: WhatsApp e Instagram lado a lado */
+.ia-canais { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 10px; }
+.ia-canal { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--borda); background: rgba(0, 0, 0, .22); }
+.ia-canal.ligado { border-color: rgba(224, 190, 108, .4); }
+.ia-canal-topo { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ia-canal-topo > svg { flex: none; color: var(--suave); }
+.ia-canal.ligado .ia-canal-topo > svg { color: var(--ouro); }
+.ia-canal-nome { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.ia-canal-nome b, .ia-canal-nome small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ia-canal-nome small { color: var(--suave); font-size: 12px; }
+.ia-canal dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 0; }
+.ia-canal dl div { display: flex; flex-direction: column; }
+.ia-canal dt { font-size: 11.5px; color: var(--suave); }
+.ia-canal dd { margin: 0; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+
 .ia-horario { display: flex; flex-direction: column; gap: 6px; }
 .ia-dia { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--borda); flex-wrap: wrap; }
 .ia-dia .dp-check { min-width: 120px; }

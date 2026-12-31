@@ -395,7 +395,7 @@ test('contingência: zerar leads novos na mão libera quem esperava vaga', async
 });
 
 test('contingência: trava mudou (chave da meia-noite / limite) — quem esperava é reavaliado na hora, em ordem', async () => {
-  await preparar({ extra: { limite_novos_por_dia: 1 } });
+  await preparar({ extra: { limite_novos_por_dia: 1, zerar_novos_meia_noite: false } });
   const a = await chegou('5511933330016@s.whatsapp.net', 'oi');
   const b = await chegou('5511933330017@s.whatsapp.net', 'oi');
   const c = await chegou('5511933330018@s.whatsapp.net', 'oi');

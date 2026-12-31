@@ -72,7 +72,7 @@ function Item({ c, aberta, onAbrir, onEstado, varios, comPasta, t }) {
   );
 }
 
-export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo }) {
+export default function Direct({ user, stages, users, horas, perfis, perfil, aoMudarAlgo }) {
   const t = useT();
   const [conversas, setConversas] = useState([]);
   const [arquivadas, setArquivadas] = useState(0);
@@ -81,7 +81,6 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
   const [filtro, setFiltro] = useState('todas');
   const [pasta, setPasta] = useState(() => { const p = ler('ig-pasta', 'todas'); return PASTAS.includes(p) ? p : 'todas'; });
   const [contagem, setContagem] = useState({});
-  const [perfil, setPerfil] = useState(() => ler('ig-perfil-filtro', ''));
   const [aberta, setAberta] = useState(() => window.__igAbrir || null);
   const [ultima, setUltima] = useState(null);
   const [tema, setTema] = useState(() => ler('wa-tema', 'escuro'));
@@ -90,7 +89,6 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
   const [menuTopo, setMenuTopo] = useState(false);
   const recarga = useRef(null);
 
-  useEffect(() => gravar('ig-perfil-filtro', perfil), [perfil]);
   useEffect(() => gravar('ig-pasta', pasta), [pasta]);
   useEffect(() => gravar('wa-tema', tema), [tema]);
 
@@ -150,7 +148,7 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
   };
 
   const alternarPainel = () => setPainel((p) => { gravar('ig-painel', p ? 'fechado' : 'aberto'); return !p; });
-  const varios = perfis.length > 1;
+  const varios = perfis.length > 1 && !perfil;
 
   return (
     <div className={`whatsapp-tela wa-tela ig-direct ${conversa ? 'com-conversa' : ''} ${painel && conversa ? 'com-painel' : ''}`} data-tema={tema}>
@@ -158,21 +156,15 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
         <div className="lista-cabecalho">
           <b className="lista-titulo">{t('instagram.direct.titulo')}</b>
           <span className="espaco" />
-          {varios && (
-            <select className="seletor-numero-lista" value={perfil} onChange={(e) => setPerfil(e.target.value)} title={t('instagram.direct.qualPerfil')}>
-              <option value="">{t('instagram.direct.todosPerfis')}</option>
-              {perfis.map((p) => <option key={p.id} value={p.id}>@{p.username}</option>)}
-            </select>
-          )}
           <button type="button" className="botao-icone" title={tema === 'escuro' ? t('instagram.direct.temaClaro') : t('instagram.direct.temaEscuro')} onClick={() => setTema((x) => (x === 'escuro' ? 'claro' : 'escuro'))}>
             {tema === 'escuro' ? <Sun size={20} /> : <Moon size={20} />}
           </button>
         </div>
         <div className="ig-pastas" role="tablist" aria-label={t('instagram.direct.pastas')}>
           {PASTAS.map((p) => {
-            const naoLidas = p === 'todas' ? PASTAS.reduce((n, x) => n + (x === 'ocultas' ? 0 : contagem[x]?.nao_lidas || 0), 0) : contagem[p]?.nao_lidas || 0;
+            const naoLidas = contagem[p]?.nao_lidas || 0;
             return (
-              <button key={p} type="button" role="tab" aria-selected={pasta === p} className={pasta === p ? 'ativa' : ''} title={p === 'todas' ? undefined : t('instagram.direct.pastaTotal', { n: contagem[p]?.total || 0 })} onClick={() => setPasta(p)}>
+              <button key={p} type="button" role="tab" aria-selected={pasta === p} className={pasta === p ? 'ativa' : ''} title={t('instagram.direct.pastaTotal', { n: contagem[p]?.total || 0 })} onClick={() => setPasta(p)}>
                 {t(`instagram.direct.aba.${p}`)}{naoLidas > 0 && <small>{naoLidas}</small>}
               </button>
             );

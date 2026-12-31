@@ -21,7 +21,7 @@ import { primeiroNome, periodoDoDia } from '../ia/prompt.js';
 import { jaCumprimentouHoje, frasesUsadas, tirarRepeticoes, contextoDeRepeticao, aberturaSemCumprimento } from '../ia/repeticao.js';
 import { dadosDoFormulario } from '../ia/formulario.js';
 import { lerConfig } from './config.js';
-import { obterPerfil } from './perfis.js';
+import { obterPerfil, ajustesDaAlice } from './perfis.js';
 import { obterConversa, enviar, ligarAoLead, baixarMidiasDaMensagem } from './direct.js';
 import { conferirConversa } from './login/historico.js';
 import { noAmbiente, donoDoPerfil } from '../../ambiente.js';
@@ -67,7 +67,7 @@ function teveContatoHumano(conversaId, desde = null) {
 
 /** Por que a Alice não deve atender esta conversa (null = pode atender) */
 export function motivoParaNaoAtuar(conversa, cfgIa) {
-  if (conversa.pasta === 'ocultas') return 'Está nas solicitações ocultas do Instagram (possível spam)';
+  if (conversa.pasta === 'ocultas' && !conversa.lead_id) return 'Está nas solicitações ocultas do Instagram (possível spam)';
   if (teveContatoHumano(conversa.id)) return 'Já teve contato da equipe antes';
   const primeira = get('SELECT min(timestamp) AS t FROM ig_mensagens WHERE conversa_id = ?', [conversa.id])?.t;
   if (primeira && Date.now() - new Date(primeira).getTime() > cfgIa.janela_lead_novo_horas * 3600000) return 'Conversa antiga: não é contato novo';
@@ -76,9 +76,32 @@ export function motivoParaNaoAtuar(conversa, cfgIa) {
     if (lead?.kind === 'won') return 'Já é cliente (fechado no kanban)';
     if (lead?.kind === 'lost') return 'Lead perdido no kanban';
     if (lerJson(lead?.extra, {})?.ia_desligada) return 'IA desligada para este lead';
+    if (atendidaNoWhatsapp(conversa.lead_id)) return NO_WHATSAPP;
     if (lead?.first_contact_at) return 'Já está no kanban e a equipe já fala com ele pelo WhatsApp';
   }
-  return null;
+  return atendidaEmOutroPerfil(conversa);
+}
+
+const NO_WHATSAPP = 'A Alice atende pelo WhatsApp';
+const atendidaNoWhatsapp = (leadId) => get(
+  "SELECT 1 AS ok FROM ia_conversas c JOIN wa_instances n ON n.id = c.instance_id WHERE c.lead_id = ? AND n.ia_atende = 1 AND c.status IN ('ativa', 'aguardando_humano')", [leadId]
+);
+
+const DIAS_DO_OUTRO_CANAL = 30;
+
+/** A mesma pessoa em outro Instagram do CRM: quem a atende primeiro continua. E os perfis da equipe não são leads uns dos outros. */
+function atendidaEmOutroPerfil(conversa) {
+  const pessoa = get('SELECT pk, lower(username) AS username FROM ig_contatos WHERE perfil_id = ? AND igsid = ?', [conversa.perfil_id, conversa.igsid]);
+  if (!pessoa?.pk && !pessoa?.username) return null;
+  if (get("SELECT 1 AS ok FROM ig_perfis WHERE ativo = 1 AND (json_extract(config, '$.pk') = ? OR lower(username) = ?)", [pessoa.pk, pessoa.username])) return 'É um perfil da própria equipe';
+  const outra = get(
+    `SELECT p.username FROM ig_contatos k JOIN ig_conversas c ON c.perfil_id = k.perfil_id AND c.igsid = k.igsid JOIN ig_perfis p ON p.id = c.perfil_id
+       LEFT JOIN ig_ia ia ON ia.conversa_id = c.id
+      WHERE c.perfil_id <> ? AND p.ativo = 1 AND (k.pk = ? OR lower(k.username) = ?)
+        AND ((ia.status = 'ativa' AND p.alice_ativa = 1 AND c.id < ?) OR EXISTS (SELECT 1 FROM ig_mensagens m WHERE m.conversa_id = c.id AND m.de_mim = 1 AND m.timestamp > ?)) LIMIT 1`,
+    [conversa.perfil_id, pessoa.pk, pessoa.username, conversa.id, new Date(Date.now() - DIAS_DO_OUTRO_CANAL * 86400000).toISOString()]
+  );
+  return outra ? `Já é atendida no @${outra.username}` : null;
 }
 
 const TIPOS_DE_CONTATO = ['lead', 'cliente', 'pessoal', 'outro', 'indefinido'];
@@ -127,6 +150,19 @@ function aoReceberNoDono({ conversaId, perfilId }) {
   const lerDeNovo = estado.status === 'ignorada' && ['pessoal', 'outro'].includes(estado.tipo_contato) && !motivoParaNaoAtuar(conversa, cfgIa);
   if (estado.status === 'ativa' || lerDeNovo) atualizarEstado(conversaId, { status: 'ativa', proxima_em: espera });
   return estadoDe(conversaId);
+}
+
+/**
+ * A Alice começou a atender este lead no WhatsApp (preencheu o formulário ou escreveu por lá): no Direct ela para, e a do
+ * WhatsApp recebe o que a pessoa já contou aqui.
+ */
+export function aoAtenderNoWhatsapp(leadId) {
+  for (const e of all("SELECT ia.* FROM ig_ia ia JOIN ig_conversas c ON c.id = ia.conversa_id WHERE c.lead_id = ? AND ia.status = 'ativa'", [leadId])) {
+    if (e.mensagens_ia) run("UPDATE leads SET extra = json_set(extra, '$.entrevista_instagram', json(?)) WHERE id = ?", [JSON.stringify({ ...lerJson(e.dados, {}), resumo: e.resumo, em: agora() }), leadId]);
+    atualizarEstado(e.conversa_id, { status: 'concluida', motivo: NO_WHATSAPP, proxima_em: null });
+    run("UPDATE ig_ia_sugestoes SET status = 'expirada', decidida_em = ? WHERE conversa_id = ? AND status = 'pendente'", [agora(), e.conversa_id]);
+    avisarTela(e.conversa_id, { lead_id: leadId });
+  }
 }
 
 /** Alguém da equipe falou com a pessoa (pelo CRM ou pelo app do Instagram): a Alice para */
@@ -453,13 +489,14 @@ export function processar(conversaId) {
 }
 
 async function processarNoDono(conversaId) {
-  const cfg = lerConfigIa();
-  const cfgIg = lerConfig();
   const estado = estadoDe(conversaId);
   if (!estado || estado.status !== 'ativa') return { feito: 'nada' };
   atualizarEstado(conversaId, { proxima_em: null });
   let conversa = obterConversa(conversaId);
   const perfil = obterPerfil(conversa.perfil_id);
+  const cfgIg = ajustesDaAlice(perfil);
+  const cfgIa = lerConfigIa();
+  const cfg = { ...cfgIa, apresentacao: cfgIg.alice_apresentacao || cfgIa.apresentacao };
   if (!cfg.ativo || !perfil.alice_ativa || !perfil.ativo) return { feito: 'ia_desligada' };
   if (teveContatoHumano(conversaId, estado.ativada_em)) {
     atualizarEstado(conversaId, { status: 'humano', motivo: 'Equipe assumiu a conversa' });

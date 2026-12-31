@@ -4,7 +4,9 @@ CRM da agência: leads do Yay! Forms caindo direto num kanban, alerta de follow-
 Roda direto no Mac, a partir do SSD externo, sem Docker e sem instalar nada no sistema.
 A mesma pasta funciona depois na VPS da Contabo.
 
-**Versão atual: 0.53.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+**Versão atual: 0.54.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+
+**Versão 0.54.0:** **Vários Instagrams no mesmo CRM, cada um analisado à parte, e a mesma Alice em todos os canais.** **Seletor de perfil** no topo da tela Instagram (aparece com 2 ou mais perfis): **Todos** ou um só, com as não lidas de cada um, valendo para Direct, Comentários, Desempenho, Relatórios, Conectar e Ajustes. **Alice por perfil:** com um perfil escolhido, **Ajustes** permite dar a ele quem ela atende, o modo, a apresentação e a entrevista só dele; sem isso, valem os gerais. **Uma pessoa, um atendimento:** quem já é atendido em um Instagram não é atendido no outro; os perfis conectados não são tratados como lead; e, quando a Alice começa com o lead no WhatsApp, a do Direct para e entrega o que já ouviu. **Canais em que a Alice atende**, na tela **IA**: números de WhatsApp e perfis do Instagram lado a lado, com liga/desliga, atendimentos de agora, quem espera a equipe e os últimos 7 dias. **Desempenho** ganhou o quadro **Alice no Direct**. O **relatório semanal** sai um para cada perfil com estatísticas. **Correções vistas com a conta real:** a pasta Geral vem marcada na própria caixa de entrada (saiu a consulta antiga, que dava erro e mostrava um aviso falso); solicitação antiga não entra mais como não lida; lead do formulário que o Instagram escondeu nas Ocultas aparece em **Todas**, conta como não lida e pode ser atendido pela Alice. Banco: migração 040 (zera as não lidas antigas; nenhuma mensagem muda). Prompt do pedido em `docs/prompts/0.54.0-varios-instagrams.md`.
 
 **Versão 0.53.0:** **Direct do Instagram com todas as pastas, 90 dias de histórico e a Alice sabendo quem é cliente.** **Pastas:** a lista do Direct ganhou as abas **Todas, Principal, Geral, Solicitações e Ocultas**, como no app, cada uma com as não lidas (**Todas** junta tudo menos as ocultas). **Histórico:** em vez de até 60 conversas com 5 mensagens, o CRM traz os últimos **90 dias** (ajustável de 7 a 365 em **Ajustes**), aos poucos, em segundo plano; o andamento aparece em **Conectar**, e no topo de cada conversa há **Buscar mais antigas no Instagram**. **Fotos, áudios e posts** que chegavam só como "Fulano enviou um anexo" agora vêm com o conteúdo, inclusive os que já estavam guardados; post, reel e link mostram a miniatura. **Quem é a pessoa:** o CRM procura o @ de quem escreve nas respostas do Yay! Forms e liga a conversa ao lead sozinho (e o contrário, quando o formulário chega depois). **Alice no Direct:** antes da primeira resposta ela confere a conversa inteira no Instagram, vê no kanban se é cliente ou se já está em atendimento e, no novo padrão **Só possíveis clientes**, entende pela mensagem se é lead, cliente, contato pessoal ou outro assunto; só responde lead ou quem apenas cumprimentou, e avisa a equipe em **Aguardando** quando é cliente. Nunca responde nas ocultas. **Modo no Direct** separado do WhatsApp (ex.: copiloto só no Instagram). Abrir uma conversa do Direct não a marca mais como lida: só responder, como no WhatsApp. Banco: migração 039, só acrescenta colunas. Prompt do pedido em `docs/prompts/0.53.0-instagram-pastas-e-triagem.md`.
 
@@ -607,6 +609,10 @@ para sozinho quando a sessão cai ou vem verificação (o cartão mostra **Direc
 as consultas. Para testar contra um Instagram falso (em `server/`; com `IG_TESTE_NAVEGADOR=1` testa também o login):
 `python3 -m venv /tmp/v && /tmp/v/bin/pip install curl_cffi==0.17.1 && IG_TESTE_VENV=/tmp/v npm test`.
 
+**Mais de um Instagram:** **Conectar outro Instagram**, com o mesmo passo a passo. Aí aparece no topo o seletor **Todos | @um | @outro**,
+que vale para todas as abas e fica lembrado no navegador. Os perfis podem ser do mesmo ambiente (a mesma Alice atende os dois) ou de
+ambientes diferentes (cada um com a sua), o que se escolhe em **Configurações → Administração**.
+
 ### Estatísticas (opcional)
 
 O Direct e a Alice não precisam disto. Para **Desempenho, Comentários, Anúncios e Relatórios**, cole um token da Meta em
@@ -617,14 +623,16 @@ Instagram e contas de anúncio da Impera) → **Gerar token**, validade **Nunca*
 
 ### No dia a dia
 
-- **Direct**: como o WhatsApp, sem prazo para responder. As abas são as pastas do app: a **Principal** é lida a cada ~45 s, a **Geral** e as
-  **Solicitações** a cada ~3 min e as **Ocultas** a cada ~15 min. Responder pelo CRM aceita a solicitação. Se uma pasta não abrir, as
+- **Direct**: como o WhatsApp, sem prazo para responder. As abas são as pastas do app: a **Principal** e a **Geral** são lidas a cada ~45 s, as
+  **Solicitações** a cada ~3 min e as **Ocultas** a cada ~15 min. **Todas** deixa de fora as ocultas, menos as de quem já é lead. Responder pelo CRM aceita a solicitação. Se uma pasta não abrir, as
   outras continuam e o cartão do perfil avisa. Quem informou o @ no Yay! Forms aparece ligado ao lead. Textos longos saem em mais de uma mensagem (o limite é 1.000 caracteres). Arquivos até 25 MB: foto, vídeo e áudio.
   Grupos ficam só no app.
-- **Alice**: liga por perfil, em **Conectar**. Usa o nome, a apresentação, o playbook, as diretrizes, o horário e o modo (copiloto ou
+- **Alice**: liga por perfil, em **Conectar** ou na tela **IA → Canais em que a Alice atende**. Quem ela atende, o modo, a apresentação e a
+  entrevista valem para todos os perfis; com um perfil escolhido no topo, **Ajustes** aceita os dele. Usa o nome, a apresentação, o playbook, as diretrizes, o horário e o modo (copiloto ou
   automático) da tela **IA** (ou um **modo só do Direct**, em Ajustes), e precisa da IA de primeiro contato ligada. Antes da primeira resposta, nesta ordem:
-  1. fora se está nas ocultas, se a equipe já falou com a pessoa ou se a conversa é antiga (confere no Instagram, não só no CRM);
-  2. fora se o lead ligado está em **Fechado** (é cliente) ou **Perdido**, ou se a equipe já fala com ele no WhatsApp;
+  1. fora se está nas ocultas (e não é lead), se a equipe já falou com a pessoa ou se a conversa é antiga (confere no Instagram, não só no CRM);
+  2. fora se o lead ligado está em **Fechado** (é cliente) ou **Perdido**, ou se a equipe ou a própria Alice já fala com ele no WhatsApp;
+     fora também se é um dos perfis conectados ou se já é atendido em outro perfil (Alice ativa lá, ou mensagem nossa nos últimos 30 dias);
   3. lead do formulário que ninguém chamou ainda: atende, sabendo o que ele respondeu;
   4. os outros: lê a mensagem. Interesse ou só um cumprimento, responde; cliente, fica em **Aguardando** para a equipe; amigo, elogio,
      divulgação e reação a story, não responde (e lê de novo se a pessoa escrever outra coisa). Em **Ajustes** dá para voltar a atender todos.
@@ -636,7 +644,7 @@ Instagram e contas de anúncio da Impera) → **Gerar token**, validade **Nunca*
   **Chamar no Direct** manda uma mensagem para quem comentou, uma por comentário.
 - **Desempenho** e **Relatórios da IA**: período de 7 a 365 dias ou personalizado, por perfil ou somando todos. Os números da conta
   chegam com 1 a 2 dias de atraso; o público e os horários só aparecem em perfis com 100 seguidores ou mais. O relatório semanal sai
-  toda segunda (dia, hora, modelo e teto em **Ajustes**). Métricas diárias da conta: até **2 anos** para trás; stories somem em 24 h (o CRM
+  toda segunda, um para cada perfil com estatísticas (dia, hora, modelo e teto em **Ajustes**). Métricas diárias da conta: até **2 anos** para trás; stories somem em 24 h (o CRM
   guarda os números a cada hora).
 
 ## Logs do sistema

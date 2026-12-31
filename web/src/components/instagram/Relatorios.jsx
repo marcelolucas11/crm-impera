@@ -15,9 +15,8 @@ import '../ia/agente/agente.css';
 const ontem = () => isoDia(new Date(Date.now() - 86400000));
 const diasAtras = (n) => isoDia(new Date(Date.now() - (n + 1) * 86400000));
 
-function Gerar({ perfis, modelos, modeloPadrao, gasto, teto, onGerado, t }) {
+function Gerar({ perfil, modelos, modeloPadrao, gasto, teto, onGerado, t }) {
   const aviso = useAviso();
-  const [perfil, setPerfil] = useState('');
   const [atalho, setAtalho] = useState('7');
   const [de, setDe] = useState(diasAtras(6));
   const [ate, setAte] = useState(ontem());
@@ -36,7 +35,7 @@ function Gerar({ perfis, modelos, modeloPadrao, gasto, teto, onGerado, t }) {
     e.preventDefault();
     setOcupado(true);
     try {
-      const r = await api('/instagram/relatorios', { method: 'POST', body: { perfil_id: perfil ? Number(perfil) : null, de, ate, modelo } });
+      const r = await api('/instagram/relatorios', { method: 'POST', body: { perfil_id: perfil?.id || null, de, ate, modelo } });
       aviso(t('instagram.relatorios.pedido'), 'info');
       onGerado(r.id);
     } catch (err) { aviso(err.message, 'erro'); } finally { setOcupado(false); }
@@ -46,14 +45,7 @@ function Gerar({ perfis, modelos, modeloPadrao, gasto, teto, onGerado, t }) {
     <form className="cartao-secao ig-gerar" onSubmit={gerar}>
       <h2><Sparkles size={16} /> {t('instagram.relatorios.novo')}</h2>
       <p className="suave pequeno">{t('instagram.relatorios.novoTexto')}</p>
-      {perfis.length > 1 && (
-        <label>{t('instagram.relatorios.perfil')}
-          <select value={perfil} onChange={(e) => setPerfil(e.target.value)}>
-            <option value="">{t('instagram.direct.todosPerfis')}</option>
-            {perfis.map((p) => <option key={p.id} value={p.id}>@{p.username}</option>)}
-          </select>
-        </label>
-      )}
+      <p className="pequeno">{perfil ? t('instagram.relatorios.doPerfil', { perfil: perfil.username }) : t('instagram.relatorios.deTodos')}</p>
       <div className="ig-campo">
         <span className="ig-campo-rotulo">{t('instagram.relatorios.periodo')}</span>
         <div className="dp-segmentos dp-segmentos-pequeno">
@@ -121,7 +113,7 @@ function Leitura({ id, t }) {
   );
 }
 
-export default function Relatorios({ perfis, modelos, modeloPadrao }) {
+export default function Relatorios({ perfis, perfil, modelos, modeloPadrao }) {
   const t = useT();
   const aviso = useAviso();
   const [dados, setDados] = useState(null);
@@ -129,17 +121,18 @@ export default function Relatorios({ perfis, modelos, modeloPadrao }) {
 
   const carregar = useCallback(() => api('/instagram/relatorios').then((d) => {
     setDados(d);
-    setAberto((a) => a ?? d.relatorios.find((r) => r.status === 'pronto')?.id ?? d.relatorios[0]?.id ?? null);
   }).catch((e) => aviso(e.message, 'erro')), [aviso]);
   useEffect(() => { carregar(); }, [carregar]);
   useEvento('instagram', (d) => { if (d?.relatorio) carregar(); });
 
-  const lista = dados?.relatorios || [];
+  // No perfil escolhido, só os relatórios dele; em "todos", os de cada um e os que somam tudo
+  const lista = (dados?.relatorios || []).filter((r) => !perfil || String(r.perfil_id) === perfil);
+  const mostrado = lista.some((r) => r.id === aberto) ? aberto : lista.find((r) => r.status === 'pronto')?.id ?? lista[0]?.id ?? null;
   return (
     <div className="pagina pagina-larga ig-aba">
       <div className="ig-relatorios">
         <div className="ig-relatorios-lado">
-          <Gerar perfis={perfis} modelos={modelos} modeloPadrao={modeloPadrao} gasto={dados?.gasto_hoje || 0} teto={dados?.teto ?? 1} onGerado={(id) => { setAberto(id); carregar(); }} t={t} />
+          <Gerar perfil={perfis.find((p) => String(p.id) === perfil) || (perfis.length === 1 ? perfis[0] : null)} modelos={modelos} modeloPadrao={modeloPadrao} gasto={dados?.gasto_hoje || 0} teto={dados?.teto ?? 1} onGerado={(id) => { setAberto(id); carregar(); }} t={t} />
           <section className="cartao-secao ig-lista-relatorios">
             <div className="cabecalho-cartao">
               <h2>{t('instagram.relatorios.historico')}</h2>
@@ -147,7 +140,7 @@ export default function Relatorios({ perfis, modelos, modeloPadrao }) {
             </div>
             {!lista.length && <p className="suave pequeno">{t('instagram.relatorios.nenhum')}</p>}
             {lista.map((r) => (
-              <button key={r.id} type="button" className={`ig-item-relatorio ${aberto === r.id ? 'ativo' : ''}`} onClick={() => setAberto(r.id)}>
+              <button key={r.id} type="button" className={`ig-item-relatorio ${mostrado === r.id ? 'ativo' : ''}`} onClick={() => setAberto(r.id)}>
                 <span className="ig-item-relatorio-topo">
                   {r.tipo === 'semanal' ? <CalendarClock size={13} /> : <FileText size={13} />}
                   <b>{r.titulo}</b>
@@ -161,7 +154,7 @@ export default function Relatorios({ perfis, modelos, modeloPadrao }) {
           </section>
         </div>
         <div className="ig-relatorios-centro">
-          {aberto ? <Leitura key={aberto} id={aberto} t={t} /> : (
+          {mostrado ? <Leitura key={mostrado} id={mostrado} t={t} /> : (
             <section className="cartao-secao"><Vazio icone={FileText} titulo={t('instagram.relatorios.vazioTitulo')}>{t('instagram.relatorios.vazio')}</Vazio></section>
           )}
         </div>

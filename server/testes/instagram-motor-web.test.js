@@ -17,7 +17,7 @@ process.env.IG_LOGIN_DIR = pasta;
 const MEU_PK = '5550001';
 const COOKIE = `${MEU_PK}%3AAbCdEfGhIjKlMn%3A12%3AAYxyz`;
 let modo = 'normal';
-let pendentesOk = 'lista';
+let pendentesOk = true;
 const vistos = [];
 const agoraMs = (min = 0) => String(Date.now() - min * 60000);
 const conversa = (id, pk, username, msgs, resto = {}) => ({ node: { as_ig_direct_thread: {
@@ -28,7 +28,6 @@ const msg = (id, pk, fbid, content, min = 1) => ({ id, message_id: id, sender_fb
 const texto = (t) => ({ __typename: 'SlideMessageText', text_body: t });
 let caixa = [];
 let pendentes = [];
-let geral = [];
 let antigas = {}; // conversa → { cursor: { mensagens, proximo } }
 
 const pagina = (logado) => `<!DOCTYPE html><html><script type="application/json" id="__eqmc">{"u":"/ajax/?__a=1&__comet_req=7","f":"x"}</script>
@@ -53,13 +52,6 @@ const site = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': ['csrftoken=CSRFNOVO; Path=/', 'mid=MIDNOVO; Path=/'] });
       return res.end(pagina(modo !== 'deslogado'));
     }
-    if (url.pathname === '/api/v1/direct_v2/inbox/') { vistos.push({ endereco: url.search }); return json({ status: 'ok', inbox: { threads: geral, has_older: false } }); }
-    if (url.pathname === '/api/v1/direct_v2/spam_inbox/') return json({ status: 'ok', inbox: { threads: [] } });
-    if (url.pathname === '/api/v1/direct_v2/pending_inbox/') {
-      return pendentesOk === 'reserva' ? json({ status: 'ok', inbox: { threads: [{ thread_id: '1', thread_v2_id: '77', last_activity_at: Date.now() * 1000,
-        users: [{ pk: 8081, username: 'pela.reserva', full_name: 'R' }], items: [{ item_id: '3', message_id: 'mid.r', user_id: 8081, item_type: 'text', text: 'Oi', timestamp: Date.now() * 1000 }] }] } })
-        : json({ message: 'não existe', status: 'fail' }, 404);
-    }
     if (url.pathname === '/api/v1/users/web_profile_info/') return json({ data: { user: url.searchParams.get('username') === 'comentou' ? { id: '7070', username: 'comentou', full_name: 'Comentou' } : null }, status: 'ok' });
     if (url.pathname.startsWith('/messenger_')) { vistos.push({ upload: url.pathname, headers: req.headers, tamanho: corpo.length }); return json({ media_id: 4242 }); }
     const f = new URLSearchParams(corpo.toString());
@@ -68,7 +60,7 @@ const site = http.createServer((req, res) => {
     vistos.push({ nome, v, f, headers: req.headers });
     if (modo === 'limite') return json({ error: 1675004, errorSummary: 'Rate limit exceeded' });
     if (nome === 'PolarisDirectInboxQuery') return json({ data: { get_slide_mailbox_for_iris_subscription: { id: '999', threads_by_folder: { edges: caixa, page_info: {} }, pinned_threads_v2: [] } } });
-    if (nome === 'IGDThreadListOffMsysPaginationQuery') return pendentesOk === 'lista' ? json({ data: { fetch__SlideMailbox: { threads_by_folder: { edges: v.folder === 'PENDING' ? pendentes : [] } } } }) : json({ data: null, errors: [{ message: 'field exception', code: 1 }] });
+    if (nome === 'IGDThreadListOffMsysPaginationQuery') return pendentesOk ? json({ data: { fetch__SlideMailbox: { threads_by_folder: { edges: v.folder === 'PENDING' ? pendentes : [] } } } }) : json({ data: null, errors: [{ message: 'field exception', code: 1 }] });
     if (nome === 'IGDThreadDetailQuery' || nome === 'IGDMessageListOffMsysQuery') {
       const p = antigas[v.thread_fbid || v.id]?.[v.after || 'inicio'];
       const t = { as_ig_direct_thread: { id: v.thread_fbid || v.id, slide_messages: { edges: (p?.mensagens || []).map((node) => ({ node })), page_info: { has_next_page: Boolean(p?.proximo), end_cursor: p?.proximo || null } } } };
@@ -153,27 +145,20 @@ test('solicitações: entram marcadas e responder aceita antes; se falharem, a c
   const nomes = vistos.map((x) => x.nome).filter(Boolean);
   assert.deepEqual(nomes.slice(-2), ['useIGDirectAcceptMessageRequestMutation', 'IGDirectTextSendMutation']);
 
-  pendentesOk = 'reserva';
-  olharDeNovo();
-  await login.sincronizar(1);
-  assert.equal(get("SELECT pasta FROM ig_conversas WHERE thread_id = '77'").pasta, 'solicitacoes');
-
-  pendentesOk = 'nenhum';
+  pendentesOk = false;
   olharDeNovo();
   const r = await login.sincronizar(1);
   assert.equal(r.erro, undefined);
   const e = login.situacao(1);
   assert.deepEqual(e.pastas_falhando, ['solicitacoes']);
   assert.equal(e.parado, false);
-  pendentesOk = 'lista';
+  pendentesOk = true;
 });
 
-test('Geral pelo endereço antigo; foto e áudio que a caixa traz como aviso vêm da conversa; mensagens antigas pelo cursor', { skip: pular }, async () => {
+test('Geral marcada na caixa principal; foto e áudio que a caixa traz como aviso vêm da conversa; mensagens antigas pelo cursor', { skip: pular }, async () => {
   const semConteudo = (id, tipo, aviso, min) => ({ ...msg(id, '9900', '5', { __typename: tipo }, min), igd_snippet: aviso });
-  const naCaixa = conversa('99', '9900', 'na.geral', [semConteudo('mid.g3', 'SlideMessageAudiosContent', 'Fulano enviou uma mensagem de voz.', 1), semConteudo('mid.g2', 'SlideMessageXMAContent', 'Fulano enviou um anexo.', 2)]);
+  const naCaixa = conversa('99', '9900', 'na.geral', [semConteudo('mid.g3', 'SlideMessageAudiosContent', 'Fulano enviou uma mensagem de voz.', 1), semConteudo('mid.g2', 'SlideMessageXMAContent', 'Fulano enviou um anexo.', 2)], { system_folder: 'GENERAL' });
   caixa = [naCaixa, ...caixa];
-  geral = [{ thread_id: '1', thread_v2_id: '99', folder: 1, last_activity_at: Number(naCaixa.node.as_ig_direct_thread.last_activity_timestamp_ms) * 1000, users: [{ pk: 9900, username: 'na.geral' }], items: [] },
-    { thread_id: '2', thread_v2_id: '11', folder: 0, last_activity_at: 1000, users: [{ pk: 9001, username: 'lead.um' }], items: [] }];
   antigas['99'] = {
     inicio: { proximo: 'CURSOR1', mensagens: [
       msg('mid.g3', '9900', '5', { __typename: 'SlideMessageAudiosContent', audio_attachments: [{ attachment_cdn_url: 'https://cdn.invalid/voz.mp4' }] }, 1),
@@ -182,12 +167,10 @@ test('Geral pelo endereço antigo; foto e áudio que a caixa traz como aviso vê
       msg('mid.g1', '9900', '5', { __typename: 'SlideMessageXMAContent', xma: { target_url: 'https://www.instagram.com/stories/na.geral/123/' } }, 60 * 24 * 3),
       msg('mid.g0', '9900', '5', { __typename: 'SlideMessageXMAContent', xma: { target_url: 'https://www.instagram.com/stories/impera/9/' }, xma_text_body: 'Top' }, 60 * 24 * 4)] },
   };
-  salvarEstado('instagram_login_1', { geral_em: null });
   await login.sincronizar(1);
-  assert.match(vistos.find((x) => x.endereco).endereco, /folder=1/);
   const c = get("SELECT * FROM ig_conversas WHERE thread_id = '99'");
   assert.equal(c.pasta, 'geral');
-  assert.equal(get("SELECT pasta FROM ig_conversas WHERE thread_id = '11'").pasta, 'principal', 'a lista diz que esta é da principal');
+  assert.equal(get("SELECT pasta FROM ig_conversas WHERE thread_id = '11'").pasta, 'principal');
   assert.equal(c.historico_em, null, 'ainda tem mensagem mais antiga');
   while ((await login.buscarMaisAntigas(c.id)).tem_mais);
   const ms = all('SELECT mid, tipo, texto, anexos FROM ig_mensagens WHERE conversa_id = ? ORDER BY timestamp', [c.id]);
