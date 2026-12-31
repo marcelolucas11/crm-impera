@@ -61,20 +61,59 @@ function atualizarResumoDaConversa(conversaId) {
 
 // ------------------------------------------------------------------ gravar mensagens
 
+// Mídias: os links do Instagram expiram, então o CRM baixa logo. Poucas por vez; as que acabaram de chegar passam na frente do histórico.
+const DOWNLOADS_JUNTOS = 3;
+const filaDeMidias = [];
+let baixando = 0;
+function baixarDepois(mensagemId, { antes = false } = {}) {
+  if (antes) filaDeMidias.unshift(mensagemId);
+  else filaDeMidias.push(mensagemId);
+  andarFila();
+}
+function andarFila() {
+  while (baixando < DOWNLOADS_JUNTOS && filaDeMidias.length) {
+    baixando++;
+    baixarMidiasDaMensagem(filaDeMidias.shift()).catch(() => {}).finally(() => { baixando--; andarFila(); });
+  }
+}
+
+/** A mesma mensagem já guardada: pelo id ou, nas que vieram pela API oficial (outro formato de id), pelo segundo e por quem mandou */
+function jaGuardada(conversaId, { mid, deMim }, timestamp) {
+  if (!mid) return null;
+  const igual = get('SELECT * FROM ig_mensagens WHERE mid = ?', [mid]);
+  if (igual || !mid.startsWith('mid.')) return igual || null;
+  const daApi = get("SELECT * FROM ig_mensagens WHERE conversa_id = ? AND de_mim = ? AND substr(timestamp, 1, 19) = ? AND mid LIKE 'aWdf%' LIMIT 1", [conversaId, deMim ? 1 : 0, timestamp.slice(0, 19)]);
+  if (daApi) run('UPDATE ig_mensagens SET mid = ? WHERE id = ?', [mid, daApi.id]);
+  return daApi || null;
+}
+
+/** Estava guardada só como aviso ("Fulano enviou um anexo.") e agora veio com o conteúdo: completa a mesma linha */
+function completarMensagem(m, { tipo, dados, anexos }) {
+  if (dados.incompleta || ['crm', 'ia', 'assistente'].includes(m.origem) || m.anexos !== '[]' || m.story_url) return m;
+  if (tipo === m.tipo && (dados.texto || null) === m.texto) return m;
+  run('UPDATE ig_mensagens SET tipo = ?, texto = ?, anexos = ?, story_url = ?, resposta_mid = COALESCE(?, resposta_mid) WHERE id = ?', [
+    tipo, dados.texto || null, JSON.stringify(anexos), dados.story?.url || null, dados.respostaMid || null, m.id,
+  ]);
+  if (anexos.length || dados.story?.url) baixarDepois(m.id);
+  atualizarResumoDaConversa(m.conversa_id);
+  return get('SELECT * FROM ig_mensagens WHERE id = ?', [m.id]);
+}
+
 /**
- * Grava uma mensagem (sem duplicar pelo mid). dados:
- *  { igsid, mid, deMim, timestamp, texto, anexos: [{ tipo, url, mime }], story: { tipo: 'resposta'|'mencao', url },
- *    respostaMid, naoSuportada, origem, enviadoPor }
- * opcoes.aoVivo: avisa a tela, a Alice e o resto do CRM (mensagem nova de verdade, não histórico)
+ * Grava uma mensagem (sem duplicar). dados:
+ *  { igsid, mid, deMim, timestamp, texto, anexos: [{ tipo, url, previa, mime }], story: { tipo: 'resposta'|'mencao', url },
+ *    respostaMid, naoSuportada, incompleta, origem, enviadoPor }
+ * opcoes.aoVivo: avisa a tela, a Alice e o resto do CRM (mensagem nova de verdade)
+ * opcoes.historico: mensagem antiga sendo importada (não conta como não lida nem tira a conversa das arquivadas)
  * Devolve { mensagem, nova }.
  */
-export function registrarMensagem(perfil, dados, { aoVivo = false } = {}) {
+export function registrarMensagem(perfil, dados, { aoVivo = false, historico = false } = {}) {
   const conversa = garantirConversa(perfil.id, dados.igsid);
-  const existente = dados.mid ? get('SELECT * FROM ig_mensagens WHERE mid = ?', [dados.mid]) : null;
-  if (existente) return { mensagem: existente, nova: false };
-  const anexos = (dados.anexos || []).map((a) => ({ tipo: a.tipo, url: a.url || null, mime: a.mime || null, nome: a.nome || null, local: null }));
+  const anexos = (dados.anexos || []).map((a) => ({ tipo: a.tipo, url: a.url || null, ...(a.previa ? { previa: a.previa } : {}), mime: a.mime || null, nome: a.nome || null, local: null }));
   const tipo = tipoDaMensagem({ texto: dados.texto, anexos, story: dados.story, naoSuportada: dados.naoSuportada });
   const timestamp = dados.timestamp || agora();
+  const existente = jaGuardada(conversa.id, dados, timestamp);
+  if (existente) return { mensagem: completarMensagem(existente, { tipo, dados, anexos }), nova: false };
   const id = Number(run(
     `INSERT INTO ig_mensagens (conversa_id, mid, de_mim, tipo, texto, anexos, story_url, resposta_mid, origem, enviado_por, status, timestamp)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -85,16 +124,14 @@ export function registrarMensagem(perfil, dados, { aoVivo = false } = {}) {
     ]
   ).lastInsertRowid);
 
-  if (!dados.deMim) {
-    run('UPDATE ig_conversas SET nao_lidas = nao_lidas + 1, arquivada = 0 WHERE id = ?', [conversa.id]);
-  } else if (conversa.lead_id) {
-    registrarContatoLead(conversa.lead_id, timestamp);
-  }
+  if (!historico && !dados.deMim) run('UPDATE ig_conversas SET nao_lidas = nao_lidas + 1, arquivada = 0 WHERE id = ?', [conversa.id]);
+  // Alguém da equipe respondeu pelo app do Instagram: deixa de ser não lida
+  if (!historico && dados.deMim && !dados.origem) run('UPDATE ig_conversas SET nao_lidas = 0, marcada_nao_lida = 0 WHERE id = ?', [conversa.id]);
+  if (dados.deMim && conversa.lead_id) registrarContatoLead(conversa.lead_id, timestamp);
   atualizarResumoDaConversa(conversa.id);
   const mensagem = get('SELECT * FROM ig_mensagens WHERE id = ?', [id]);
 
-  // Mídias: os links do Instagram expiram, então o CRM baixa logo
-  if (anexos.some((a) => a.url) || dados.story?.url) baixarMidiasDaMensagem(id).catch(() => {});
+  if (anexos.some((a) => a.url) || dados.story?.url) baixarDepois(id, { antes: !historico });
   if (aoVivo) {
     emitir('instagram', { conversa: conversa.id, nova: true, perfil: perfil.id });
     if (!dados.deMim) avisarGancho('instagram:recebida', { conversaId: conversa.id, mensagemId: id, perfilId: perfil.id });
@@ -111,10 +148,11 @@ export async function baixarMidiasDaMensagem(mensagemId) {
   const pasta = path.join(PASTA(), 'dm', String(m.conversa_id));
   let mudou = false;
   for (const [i, a] of anexos.entries()) {
-    if (a.local || !a.url || a.erro) continue;
-    if (/^https:\/\/(www\.)?instagram\.com\//.test(a.url)) continue; // link de post/reel: a tela abre no Instagram
+    // Post, reel e link: guarda só a miniatura (a tela abre o link)
+    const origem = a.tipo === 'compartilhamento' ? a.previa : a.url;
+    if (a.local || !origem || a.erro) continue;
     try {
-      const r = await baixarArquivo(a.url, path.join(pasta, `m${m.id}-${i}`), { maxBytes: MAX_ANEXO });
+      const r = await baixarArquivo(origem, path.join(pasta, `m${m.id}-${i}`), { maxBytes: MAX_ANEXO });
       a.local = path.relative(config.filesDir, r.caminho);
       a.mime = a.mime || r.mime;
       a.tamanho = r.tamanho;
@@ -240,9 +278,13 @@ const FILTROS = {
   arquivadas: 'c.arquivada = 1',
 };
 
-export function listarConversas({ perfilId = null, filtro = 'todas', busca = '', limite = 500 } = {}) {
+/** Pastas do app do Instagram. "todas" junta tudo menos as ocultas (o que o Instagram julgou ser spam ou ofensivo). */
+export const PASTAS = ['principal', 'geral', 'solicitacoes', 'ocultas'];
+
+export function listarConversas({ perfilId = null, pasta = 'todas', filtro = 'todas', busca = '', limite = 1000 } = {}) {
   const where = [FILTROS[filtro] || FILTROS.todas, 'c.ultima_em IS NOT NULL', 'p.ativo = 1 AND perfil_ok(p.id)'];
   const valores = [];
+  if (PASTAS.includes(pasta)) { where.push('c.pasta = ?'); valores.push(pasta); } else where.push("c.pasta <> 'ocultas'");
   if (perfilId) { where.push('c.perfil_id = ?'); valores.push(perfilId); }
   const termo = String(busca || '').trim();
   if (termo) {
@@ -253,7 +295,7 @@ export function listarConversas({ perfilId = null, filtro = 'todas', busca = '',
   const linhas = all(
     `SELECT c.*, p.username AS perfil_username, k.username, k.nome, k.foto_local,
             l.name AS lead_nome, l.phone AS lead_telefone, s.name AS etapa_nome, s.color AS etapa_cor, s.kind AS etapa_tipo,
-            ia.status AS ia_status, ia.motivo AS ia_motivo,
+            ia.status AS ia_status, ia.motivo AS ia_motivo, ia.tipo_contato AS ia_tipo,
             (SELECT count(*) FROM ig_ia_sugestoes sg WHERE sg.conversa_id = c.id AND sg.status = 'pendente') AS sugestoes
        FROM ig_conversas c
        JOIN ig_perfis p ON p.id = c.perfil_id
@@ -266,7 +308,13 @@ export function listarConversas({ perfilId = null, filtro = 'todas', busca = '',
     [...valores, limite]
   );
   const arquivadas = get(`SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE c.arquivada = 1 AND p.ativo = 1 AND perfil_ok(p.id) ${perfilId ? 'AND c.perfil_id = ?' : ''}`, perfilId ? [perfilId] : []).n;
-  return { conversas: linhas.map(conversaParaTela), arquivadas };
+  const pastas = Object.fromEntries(PASTAS.map((x) => [x, { total: 0, nao_lidas: 0 }]));
+  for (const x of all(
+    `SELECT c.pasta, count(*) AS total, sum(c.nao_lidas > 0 OR c.marcada_nao_lida = 1) AS nao_lidas FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id
+      WHERE c.arquivada = 0 AND c.ultima_em IS NOT NULL AND p.ativo = 1 AND perfil_ok(p.id) ${perfilId ? 'AND c.perfil_id = ?' : ''} GROUP BY c.pasta`,
+    perfilId ? [perfilId] : []
+  )) if (pastas[x.pasta]) pastas[x.pasta] = { total: x.total, nao_lidas: x.nao_lidas };
+  return { conversas: linhas.map(conversaParaTela), arquivadas, pastas };
 }
 
 function conversaParaTela(c) {
@@ -278,7 +326,7 @@ function conversaParaTela(c) {
     ultima_em: c.ultima_em, ultima_previa: c.ultima_previa, ultima_minha: Boolean(c.ultima_minha), ultima_dele_em: c.ultima_dele_em,
     nao_lidas: c.nao_lidas, marcada_nao_lida: Boolean(c.marcada_nao_lida), arquivada: Boolean(c.arquivada), fixada: Boolean(c.fixada),
     aguardando: Boolean(c.aguardando_desde) || c.ia_status === 'aguardando_humano', aguardando_nota: c.aguardando_nota,
-    pendente: Boolean(c.pendente), ia_status: c.ia_status || null, ia_motivo: c.ia_motivo || null, sugestoes: c.sugestoes || 0,
+    pasta: c.pasta, historico: { completo: Boolean(c.historico_em), tem_mais: Boolean(c.thread_id && (c.historico_cursor || !c.historico_em)) }, ia_status: c.ia_status || null, ia_motivo: c.ia_motivo || null, ia_tipo: c.ia_tipo || null, sugestoes: c.sugestoes || 0,
   };
 }
 
@@ -286,7 +334,7 @@ export function conversaCompleta(conversaId) {
   const c = get(
     `SELECT c.*, p.username AS perfil_username, k.username, k.nome, k.foto_local,
             l.name AS lead_nome, l.phone AS lead_telefone, s.name AS etapa_nome, s.color AS etapa_cor, s.kind AS etapa_tipo,
-            ia.status AS ia_status, ia.motivo AS ia_motivo,
+            ia.status AS ia_status, ia.motivo AS ia_motivo, ia.tipo_contato AS ia_tipo,
             (SELECT count(*) FROM ig_ia_sugestoes sg WHERE sg.conversa_id = c.id AND sg.status = 'pendente') AS sugestoes
        FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id
        LEFT JOIN ig_contatos k ON k.perfil_id = c.perfil_id AND k.igsid = c.igsid
@@ -300,7 +348,7 @@ export function conversaCompleta(conversaId) {
 }
 
 export function mensagemParaTela(m) {
-  const anexos = lerJson(m.anexos, []).map((a, i) => ({ indice: i, tipo: a.tipo, mime: a.mime || null, nome: a.nome || null, tamanho: a.tamanho || null, pronto: Boolean(a.local), erro: a.erro || null, link: a.tipo === 'compartilhamento' ? a.url : null }));
+  const anexos = lerJson(m.anexos, []).map((a, i) => ({ indice: i, tipo: a.tipo, mime: a.mime || null, nome: a.nome || null, tamanho: a.tamanho || null, pronto: Boolean(a.local), sem_midia: !a.local && !(a.tipo === 'compartilhamento' ? a.previa : a.url), erro: a.erro || null, link: a.tipo === 'compartilhamento' ? a.url : null }));
   return {
     id: m.id, mid: m.mid, de_mim: Boolean(m.de_mim), tipo: m.tipo, texto: m.texto, anexos,
     story: m.story_url || m.story_local ? { pronto: Boolean(m.story_local) } : null,
@@ -317,8 +365,7 @@ export function mensagensDaConversa(conversaId, { antes = null, limite = 80 } = 
       ORDER BY timestamp ASC, id ASC`,
     antes ? [conversaId, antes, limite + 1] : [conversaId, limite + 1]
   );
-  const temMais = linhas.length > limite;
-  run('UPDATE ig_conversas SET nao_lidas = 0, marcada_nao_lida = 0 WHERE id = ? AND (nao_lidas > 0 OR marcada_nao_lida = 1)', [conversaId]);
+  const temMais = linhas.length > limite; // abrir a conversa não a marca como lida: só responder (a mesma regra do WhatsApp)
   return { mensagens: (temMais ? linhas.slice(1) : linhas).map(mensagemParaTela), tem_mais: temMais };
 }
 
@@ -410,6 +457,45 @@ export function dadosDoContato(conversaId) {
     midias,
     total_mensagens: get('SELECT count(*) AS n FROM ig_mensagens WHERE conversa_id = ?', [conversaId]).n,
   };
+}
+
+// ------------------------------------------------------------------ reconhecer pelo @
+
+/** @ dentro de uma resposta: "@fulano", "instagram.com/fulano?x=1" ou só "fulano" (null se não parece um @) */
+export function arrobaDoTexto(texto) {
+  const t = String(texto || '').trim().toLowerCase();
+  const u = (t.match(/instagram\.com\/([\w.]+)/) || t.match(/@\s*([\w.]+)/) || t.match(/^([\w.]+)$/))?.[1]?.replace(/\.+$/, '');
+  return u && u.length >= 2 && u.length <= 30 ? u : null;
+}
+
+/** Lead (o mais recente) que informou este @ no formulário do Yay! Forms */
+function leadPeloArroba(username) {
+  const alvo = String(username || '').toLowerCase();
+  if (!alvo) return null;
+  const candidatos = all("SELECT id, extra FROM leads WHERE extra LIKE ? AND json_type(extra, '$.respostas') = 'array' AND amb_ok(ambiente_id) ORDER BY created_at DESC LIMIT 50", [`%${alvo}%`]);
+  return candidatos.find((l) => lerJson(l.extra, {}).respostas.some((r) => /insta|@/i.test(r?.titulo || r?.pergunta || '') && arrobaDoTexto(r?.valor || r?.resposta) === alvo))?.id || null;
+}
+
+/** Quem está no Direct já preencheu o formulário com este @? Então a conversa fica ligada ao lead dele. Devolve o id do lead ou null. */
+export function reconhecerPeloArroba(conversaId) {
+  const c = obterConversa(conversaId);
+  if (c.lead_id) return c.lead_id;
+  const { username } = nomeDoContato(c);
+  return noAmbiente(donoDoPerfil(c.perfil_id), () => {
+    const leadId = leadPeloArroba(username);
+    if (!leadId) return null;
+    run('UPDATE ig_conversas SET lead_id = ? WHERE id = ?', [leadId, conversaId]);
+    return ligarAoLeadNoDono(conversaId, { origemEvento: 'arroba' }).leadId;
+  });
+}
+
+/** Lead novo do formulário: liga à conversa do Direct que a pessoa já tinha */
+export function ligarConversaDoFormulario(leadId) {
+  const extra = lerJson(get('SELECT extra FROM leads WHERE id = ?', [leadId])?.extra, {});
+  const arrobas = (Array.isArray(extra?.respostas) ? extra.respostas : []).filter((r) => /insta|@/i.test(r?.titulo || r?.pergunta || '')).map((r) => arrobaDoTexto(r?.valor || r?.resposta)).filter(Boolean);
+  for (const u of new Set(arrobas)) {
+    for (const c of all('SELECT c.id FROM ig_conversas c JOIN ig_contatos k ON k.perfil_id = c.perfil_id AND k.igsid = c.igsid WHERE lower(k.username) = ? AND c.lead_id IS NULL', [u])) reconhecerPeloArroba(c.id);
+  }
 }
 
 /** Encontra a conversa do Instagram ligada a um lead (para abrir a partir do kanban) */

@@ -44,6 +44,17 @@
 .ig-miniatura img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 /* ---------- Direct ---------- */
+/* Pastas do app (Principal, Geral, Solicitações…) no topo da lista */
+.ig-pastas { display: flex; margin: 0 12px 10px; border-bottom: 1px solid var(--wa-linha); overflow-x: auto; scrollbar-width: none; flex: none; }
+.ig-pastas::-webkit-scrollbar { display: none; }
+.ig-pastas button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px; flex: 1 0 auto; padding: 8px 3px; background: none; border: 0; border-bottom: 2px solid transparent;
+  color: var(--wa-suave); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.ig-pastas button:hover { color: var(--wa-texto); }
+.ig-pastas button.ativa { color: var(--wa-texto); border-bottom-color: var(--ouro); }
+.ig-pastas button:focus-visible { outline: 2px solid var(--ouro); outline-offset: -2px; border-radius: 6px; }
+.ig-pastas small { min-width: 14px; padding: 0 3px; border-radius: 7px; background: var(--ig-gradiente); color: #fff; font-size: 9.5px; line-height: 14px; text-align: center; }
 .ig-conversa .conversa-lista { display: flex; flex-direction: column; }
 .ig-rolagem { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 6% 4px; }
 .ig-bolha { max-width: min(560px, 72%); }

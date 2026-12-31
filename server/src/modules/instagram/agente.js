@@ -6,7 +6,7 @@ import { temPermissao } from '../auth/permissoes.js';
 import { registrarFerramenta } from '../agente/ferramentas.js';
 import { registrarExecutor } from '../agente/acoes.js';
 import { interpretarData, dataHora } from '../agente/dados.js';
-import { listarConversas, enviar, conversaCompleta } from './direct.js';
+import { listarConversas, enviar, conversaCompleta, PASTAS } from './direct.js';
 import { painel, listarPosts, listarAnuncios } from './desempenho.js';
 import { listarComentarios } from './comentarios.js';
 import { listarRelatorios, obterRelatorio } from './relatorios.js';
@@ -96,6 +96,7 @@ export function registrarFerramentasInstagram() {
         properties: {
           busca: { type: 'string', description: '@, nome ou texto das mensagens' },
           perfil: { type: 'string', description: '@ do perfil da Impera (vazio = todos)' },
+          pasta: { type: 'string', enum: ['todas', ...PASTAS], description: 'Pasta do app do Instagram. Padrão "todas" (menos as ocultas)' },
           filtro: { type: 'string', enum: ['todas', 'nao_lidas', 'aguardando', 'responder', 'leads', 'nao_leads', 'alice', 'arquivadas'] },
           ...PERIODO,
           limite: { type: 'integer', description: 'Padrão 40, máx. 200' },
@@ -106,11 +107,11 @@ export function registrarFerramentasInstagram() {
     descrever: (e) => (e.busca ? `Procurando "${e.busca}" no Direct` : 'Listando conversas do Direct'),
     impl(e, ctx) {
       const { desde, ate } = periodoIso(e, ctx, '30d');
-      const { conversas } = listarConversas({ perfilId: perfilPorTexto(e.perfil), filtro: e.filtro || 'todas', busca: e.busca || '', limite: 1000 });
+      const { conversas } = listarConversas({ perfilId: perfilPorTexto(e.perfil), pasta: e.pasta || 'todas', filtro: e.filtro || 'todas', busca: e.busca || '', limite: 1000 });
       const lista = conversas.filter((c) => c.ultima_em >= desde && c.ultima_em <= ate).slice(0, Math.min(200, Number(e.limite) || 40)).map((c) => {
         ctx.fonte({ tipo: 'conversa', chave: `ig:${c.id}`, nome: c.username ? `@${c.username}` : c.nome || 'Instagram' });
         return {
-          chave: `ig:${c.id}`, pessoa: c.username ? `@${c.username}` : null, nome: c.nome, perfil: `@${c.perfil_username}`,
+          chave: `ig:${c.id}`, pessoa: c.username ? `@${c.username}` : null, nome: c.nome, perfil: `@${c.perfil_username}`, pasta: c.pasta,
           ultima: dataHora(c.ultima_em, ctx.fuso), previa: c.ultima_previa, ultima_e_nossa: c.ultima_minha, nao_lidas: c.nao_lidas,
           lead: c.lead_id ? { id: c.lead_id, etapa: c.etapa?.nome } : null, alice: c.ia_status, aguardando: c.aguardando,
         };
@@ -267,7 +268,7 @@ export function registrarFerramentasInstagram() {
 /** Contagem de pendências do Instagram para o topo (aba Instagram) */
 export function contadores() {
   return {
-    nao_lidas: get("SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.arquivada = 0 AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)").n,
+    nao_lidas: get("SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.arquivada = 0 AND c.pasta <> 'ocultas' AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)").n,
     comentarios: get('SELECT count(*) AS n FROM ig_comentarios c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.lido = 0 AND c.de_mim = 0 AND c.pai_id IS NULL').n,
     dia: diaNoFuso(),
   };

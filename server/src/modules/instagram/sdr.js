@@ -2,6 +2,9 @@
 // horário e modo copiloto/automático). Aqui ela: cumprimenta, entende quem é a pessoa, descobre se é lead, faz uma
 // entrevista curta e pede o WhatsApp. Com o WhatsApp, o lead entra no kanban com o que ela levantou (nicho, @ do
 // Instagram, experiência…) e a equipe continua por lá. Ela para na hora em que alguém da equipe responde.
+// Antes da primeira resposta ela confere quem é: lê a conversa inteira no Instagram (já falou com a equipe? é antiga?), procura o
+// @ nos leads do formulário (é cliente? já está em atendimento?) e, nos Ajustes "só possíveis clientes", entende pela mensagem
+// se é lead, cliente, contato pessoal ou outra coisa. Só responde lead ou quem ainda não deu para saber.
 // Só responde quem escreveu: nada de disparo nem de follow-up pelo Direct.
 import { get, all, run, agora } from '../../db.js';
 import { config } from '../../config.js';
@@ -16,9 +19,11 @@ import { perguntarModelo, lerJsonDaResposta, registrar as registrarIa, somarUso,
 import { diretrizesAtivas } from '../ia/diretrizes.js';
 import { primeiroNome, periodoDoDia } from '../ia/prompt.js';
 import { jaCumprimentouHoje, frasesUsadas, tirarRepeticoes, contextoDeRepeticao, aberturaSemCumprimento } from '../ia/repeticao.js';
+import { dadosDoFormulario } from '../ia/formulario.js';
 import { lerConfig } from './config.js';
 import { obterPerfil } from './perfis.js';
 import { obterConversa, enviar, ligarAoLead, baixarMidiasDaMensagem } from './direct.js';
+import { conferirConversa } from './login/historico.js';
 import { noAmbiente, donoDoPerfil } from '../../ambiente.js';
 
 // A Alice do Direct é a do ambiente DONO do perfil (config, chave, playbook e diretrizes de lá) — nunca a de outro ambiente
@@ -30,6 +35,7 @@ const noDonoDaConversa = (conversaId, fn) => {
 
 const MAX_IMAGEM = 3.7 * 1024 * 1024;
 const MAX_VISUAIS = 3;
+const DESISTE_DE_CONFERIR_MS = 60 * 60000;
 
 const deps = {
   esperar: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -61,15 +67,34 @@ function teveContatoHumano(conversaId, desde = null) {
 
 /** Por que a Alice não deve atender esta conversa (null = pode atender) */
 export function motivoParaNaoAtuar(conversa, cfgIa) {
+  if (conversa.pasta === 'ocultas') return 'Está nas solicitações ocultas do Instagram (possível spam)';
   if (teveContatoHumano(conversa.id)) return 'Já teve contato da equipe antes';
   const primeira = get('SELECT min(timestamp) AS t FROM ig_mensagens WHERE conversa_id = ?', [conversa.id])?.t;
   if (primeira && Date.now() - new Date(primeira).getTime() > cfgIa.janela_lead_novo_horas * 3600000) return 'Conversa antiga: não é contato novo';
   if (conversa.lead_id) {
-    const lead = get('SELECT s.kind, l.extra FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [conversa.lead_id]);
-    if (lead?.kind && lead.kind !== 'open') return 'Lead já está fechado ou perdido';
+    const lead = get('SELECT s.kind, l.extra, l.first_contact_at FROM leads l JOIN stages s ON s.id = l.stage_id WHERE l.id = ?', [conversa.lead_id]);
+    if (lead?.kind === 'won') return 'Já é cliente (fechado no kanban)';
+    if (lead?.kind === 'lost') return 'Lead perdido no kanban';
     if (lerJson(lead?.extra, {})?.ia_desligada) return 'IA desligada para este lead';
+    if (lead?.first_contact_at) return 'Já está no kanban e a equipe já fala com ele pelo WhatsApp';
   }
   return null;
+}
+
+const TIPOS_DE_CONTATO = ['lead', 'cliente', 'pessoal', 'outro', 'indefinido'];
+const FORA_DO_ATENDIMENTO = { cliente: 'Já é cliente', pessoal: 'Contato pessoal', outro: 'Não é atendimento' };
+
+/** Só reagiu a um story, marcou o perfil ou mandou um post, sem escrever nada: não precisa do modelo para saber */
+const soReagiu = (mensagens) => mensagens.length > 0 && mensagens.every((m) => ['texto', 'story_resposta', 'story_mencao', 'compartilhamento'].includes(m.tipo) && !/[\p{L}\p{N}]/u.test(m.texto || ''));
+
+/** A Alice leu e não responde: a conversa fica para a equipe. Cliente entra em "Aguardando"; se a pessoa escrever de novo, ela lê de novo. */
+function naoAtender(conversaId, { tipo = null, motivo }) {
+  const texto = [FORA_DO_ATENDIMENTO[tipo], motivo].filter(Boolean).join(': ').slice(0, 250);
+  atualizarEstado(conversaId, { status: 'ignorada', tipo_contato: tipo, motivo: texto, proxima_em: null, ...(tipo ? { eh_lead: 0 } : {}) });
+  if (tipo === 'cliente') run('UPDATE ig_conversas SET aguardando_desde = COALESCE(aguardando_desde, ?), aguardando_nota = ? WHERE id = ?', [agora(), `Alice: ${texto}`.slice(0, 300), conversaId]);
+  registrarIa(null, 'ig_nao_atendeu', texto);
+  avisarTela(conversaId);
+  return { feito: 'nao_atende', tipo, motivo: texto };
 }
 
 // ------------------------------------------------------------------ eventos
@@ -98,7 +123,9 @@ function aoReceberNoDono({ conversaId, perfilId }) {
     }
     return estadoDe(conversaId);
   }
-  if (estado.status === 'ativa') atualizarEstado(conversaId, { proxima_em: espera });
+  // Quem ela deixou de atender pelo que leu pode ter mudado de assunto: lê de novo (se a equipe ainda não respondeu)
+  const lerDeNovo = estado.status === 'ignorada' && ['pessoal', 'outro'].includes(estado.tipo_contato) && !motivoParaNaoAtuar(conversa, cfgIa);
+  if (estado.status === 'ativa' || lerDeNovo) atualizarEstado(conversaId, { status: 'ativa', proxima_em: espera });
   return estadoDe(conversaId);
 }
 
@@ -120,8 +147,9 @@ export function definirEstadoManual(conversaId, status) {
   obterConversa(conversaId);
   const estado = estadoDe(conversaId);
   if (status === 'ativa') {
-    if (!estado) run("INSERT INTO ig_ia (conversa_id, status, proxima_em) VALUES (?, 'ativa', ?)", [conversaId, daquiA(3000)]);
-    else atualizarEstado(conversaId, { status: 'ativa', motivo: null, proxima_em: daquiA(3000), ativada_em: agora(), ultima_lida_id: 0 });
+    // A equipe mandou atender: é lead, sem conferência nem triagem
+    if (!estado) run("INSERT INTO ig_ia (conversa_id, status, tipo_contato, proxima_em) VALUES (?, 'ativa', 'lead', ?)", [conversaId, daquiA(3000)]);
+    else atualizarEstado(conversaId, { status: 'ativa', tipo_contato: 'lead', motivo: null, proxima_em: daquiA(3000), ativada_em: agora(), ultima_lida_id: 0 });
   } else if (status === 'pausada') {
     if (!estado) run("INSERT INTO ig_ia (conversa_id, status, motivo) VALUES (?, 'pausada', 'Pausada pela equipe')", [conversaId]);
     else atualizarEstado(conversaId, { status: 'pausada', motivo: 'Pausada pela equipe', proxima_em: null });
@@ -136,7 +164,7 @@ export function estadoParaTela(conversaId) {
   if (!e) return { status: null, sugestao: null };
   const s = get("SELECT id, mensagens, acao, motivo, criada_em FROM ig_ia_sugestoes WHERE conversa_id = ? AND status = 'pendente' ORDER BY id DESC LIMIT 1", [conversaId]);
   return {
-    status: e.status === 'ativa' && !e.mensagens_ia ? 'ira_atender' : e.status, motivo: e.motivo, resumo: e.resumo, eh_lead: e.eh_lead === null ? null : Boolean(e.eh_lead),
+    status: e.status === 'ativa' && !e.mensagens_ia ? 'ira_atender' : e.status, motivo: e.motivo, tipo_contato: e.tipo_contato, resumo: e.resumo, eh_lead: e.eh_lead === null ? null : Boolean(e.eh_lead),
     dados: lerJson(e.dados, {}), mensagens_ia: e.mensagens_ia, atualizada_em: e.atualizada_em,
     sugestao: s ? { id: s.id, mensagens: lerJson(s.mensagens, []), acao: s.acao, motivo: s.motivo, criada_em: s.criada_em } : null,
   };
@@ -144,7 +172,19 @@ export function estadoParaTela(conversaId) {
 
 // ------------------------------------------------------------------ prompt
 
-function textoDoSistemaInstagram(cfg, cfgIg, diretrizes, perfil) {
+const QUEM_NAO_E_LEAD = `## Quem NÃO é lead
+Fornecedores, parceiros, pedidos de emprego, divulgação, spam, amigos, seguidores só comentando o conteúdo e clientes atuais com assunto de suporte. Responda com educação, não faça a entrevista e, se precisar de alguém da equipe, passe para o humano. Marque "eh_lead": false.`;
+
+const QUEM_E_A_PESSOA = `## Antes de responder: quem é esta pessoa?
+Este perfil também recebe mensagens de amigos, família, parceiros e clientes, e você só atende possíveis clientes. Leia a conversa e escolha "tipo_contato":
+- "lead": mostrou interesse no serviço. Perguntou de anúncios, tráfego, preço ou de como funciona, respondeu a um anúncio ou a um story sobre o serviço, contou do negócio dela ou pediu ajuda com anúncios.
+- "indefinido": só cumprimentou ou ainda não dá para saber ("oi", "boa tarde", "tudo bem?"). Cumprimente e faça UMA pergunta curta e aberta, como "em que posso te ajudar?". Não comece a entrevista.
+- "cliente": já é cliente. Fala de campanha, relatório, conta de anúncio, pagamento ou reunião que já está em andamento.
+- "pessoal": amigo, parente ou conhecido. Intimidade, apelido, brincadeira, convite, parabéns ou assunto particular.
+- "outro": elogio ou comentário sem pergunta, divulgação, fornecedor, parceria, vaga de emprego, cobrança, spam ou mensagem enviada por engano.
+Em "cliente", "pessoal" e "outro", NÃO responda: devolva "mensagens": [], "acao": "nao_responder" e o "motivo" em uma frase curta para a equipe. Na dúvida entre "pessoal" e "indefinido", escolha "pessoal": é pior um amigo receber resposta de atendente do que a equipe responder um pouco depois.`;
+
+function textoDoSistemaInstagram(cfg, cfgIg, diretrizes, perfil, { triar = false } = {}) {
   const f = falas(cfg);
   const listaDiretrizes = (diretrizes || []).filter((d) => d?.conteudo?.trim());
   return `Você é ${f.artigo} ${cfg.nome_atendente}, atendente da ${cfg.empresa}, e faz o PRIMEIRO ATENDIMENTO de quem manda mensagem no Direct do Instagram @${perfil.username || 'da empresa'}.
@@ -163,8 +203,7 @@ ${listaDiretrizes.length ? `\n## Diretrizes da equipe (valem dentro das regras a
 ## Entrevista
 ${cfgIg.prompt_sdr}
 
-## Quem NÃO é lead
-Fornecedores, parceiros, pedidos de emprego, divulgação, spam, amigos, seguidores só comentando o conteúdo e clientes atuais com assunto de suporte. Responda com educação, não faça a entrevista e, se precisar de alguém da equipe, passe para o humano. Marque "eh_lead": false.
+${triar ? QUEM_E_A_PESSOA : QUEM_NAO_E_LEAD}
 
 ## Regras obrigatórias
 1. Português do Brasil, como no Instagram: no máximo 2 mensagens curtas por vez (até ~300 caracteres cada). Cada item de "mensagens" vira um balão.
@@ -184,7 +223,7 @@ Fornecedores, parceiros, pedidos de emprego, divulgação, spam, amigos, seguido
 
 ## Formato da sua resposta
 Responda SOMENTE com um objeto JSON, sem texto antes ou depois:
-{"mensagens": ["mensagem 1", "mensagem 2 opcional"], "acao": "responder" | "passar_humano", "motivo": "por que passou (só se passar)", "resumo": "1-2 frases para a equipe: quem é, o que quer, em que ponto parou", "eh_lead": true | false | null, "lead": {"nome": "", "whatsapp": "só dígitos com DDD, se a pessoa informou", "nicho": "", "experiencia": "", "anuncia": "", "objetivo": "", "quando_comecar": "", "observacoes": ""}, "midias": [{"anexo": 1, "descricao": "1 frase objetiva"}]}
+{${triar ? '"tipo_contato": "lead" | "indefinido" | "cliente" | "pessoal" | "outro", ' : ''}"mensagens": ["mensagem 1", "mensagem 2 opcional"], "acao": "responder" | "passar_humano"${triar ? ' | "nao_responder"' : ''}, "motivo": "por que passou${triar ? ' ou não respondeu' : ''} (só nesses casos)", "resumo": "1-2 frases para a equipe: quem é, o que quer, em que ponto parou", "eh_lead": true | false | null, "lead": {"nome": "", "whatsapp": "só dígitos com DDD, se a pessoa informou", "nicho": "", "experiencia": "", "anuncia": "", "objetivo": "", "quando_comecar": "", "observacoes": ""}, "midias": [{"anexo": 1, "descricao": "1 frase objetiva"}]}
 Em "lead", preencha só o que a pessoa disse (deixe vazio o resto). Inclua "midias" só quando houver anexos.`;
 }
 
@@ -204,6 +243,18 @@ function linhaDaMensagem(m) {
   return `PESSOA: ${partes.filter(Boolean).join(' ')}`.slice(0, 2000);
 }
 
+/** O que o CRM já sabe de quem preencheu o formulário (reconhecido pelo @ ou pelo telefone) */
+function contextoDoLead(leadId, cfg) {
+  const form = leadId ? dadosDoFormulario(leadId, cfg) : null;
+  if (!form || form.situacao === 'instagram') return [];
+  const temTelefone = Boolean(get('SELECT phone FROM leads WHERE id = ?', [leadId])?.phone);
+  return [
+    `Esta pessoa É LEAD: já preencheu o formulário do site. Respostas dela: ${form.respostas.map((r) => `${r.titulo}: ${r.valor}`).join(' | ').slice(0, 1500) || '(sem respostas)'}. Não pergunte o que já está respondido e não diga que leu o formulário palavra por palavra.`,
+    form.reuniao ? `Reunião com a equipe: ${form.reuniao}.` : null,
+    temTelefone ? 'A equipe já tem o WhatsApp dela: não peça. Tire a dúvida e diga que um especialista continua por lá.' : null,
+  ];
+}
+
 function montarPedido({ cfg, perfil, nome, historico, foraDoHorario, saudacao, primeiroContato, jaAvisou, dados, anexos, conversa, repeticao = null }) {
   const contexto = [
     `Agora: período da ${periodoDoDia(saudacao)} (${foraDoHorario ? 'FORA DO HORÁRIO — sem atendimento humano de prontidão' : 'dentro do horário comercial'}).`,
@@ -211,6 +262,7 @@ function montarPedido({ cfg, perfil, nome, historico, foraDoHorario, saudacao, p
     `Canal: Direct do Instagram @${perfil.username || ''}.`,
     `Primeiro nome da pessoa: ${nome || 'desconhecido (não invente)'}.`,
     conversa.origem === 'comentario' ? 'A conversa começou porque a equipe chamou a pessoa no Direct depois de um comentário dela.' : null,
+    ...contextoDoLead(conversa.lead_id, cfg),
     Object.keys(dados || {}).length ? `O que você já sabe dela: ${JSON.stringify(dados)}` : null,
     primeiroContato ? 'Esta é a PRIMEIRA resposta da empresa: cumprimente, apresente-se e responda/pergunte com naturalidade.' : 'Continue a conversa a partir da última mensagem da pessoa.',
     ...(repeticao ? contextoDeRepeticao({ jaCumprimentou: repeticao.jaCumprimentou, saudacao, frases: repeticao.frases }) : []),
@@ -406,7 +458,7 @@ async function processarNoDono(conversaId) {
   const estado = estadoDe(conversaId);
   if (!estado || estado.status !== 'ativa') return { feito: 'nada' };
   atualizarEstado(conversaId, { proxima_em: null });
-  const conversa = obterConversa(conversaId);
+  let conversa = obterConversa(conversaId);
   const perfil = obterPerfil(conversa.perfil_id);
   if (!cfg.ativo || !perfil.alice_ativa || !perfil.ativo) return { feito: 'ia_desligada' };
   if (teveContatoHumano(conversaId, estado.ativada_em)) {
@@ -414,11 +466,33 @@ async function processarNoDono(conversaId) {
     avisarTela(conversaId);
     return { feito: 'humano' };
   }
-  const historico = all('SELECT * FROM ig_mensagens WHERE conversa_id = ? ORDER BY timestamp, id', [conversaId]);
-  const novas = historico.filter((m) => !m.de_mim && m.id > estado.ultima_lida_id);
+  let historico;
+  let novas;
+  const lerHistorico = () => {
+    historico = all('SELECT * FROM ig_mensagens WHERE conversa_id = ? ORDER BY timestamp, id', [conversaId]);
+    novas = historico.filter((m) => !m.de_mim && m.id > estado.ultima_lida_id);
+  };
+  lerHistorico();
   const iaNuncaFalou = !estado.mensagens_ia && !historico.some((m) => m.de_mim && m.origem === 'ia');
   if (!novas.length && !iaNuncaFalou) return { feito: 'sem_novidade' };
+  // Primeira vez: confere no Instagram se é mesmo contato novo (o CRM pode ter só as últimas mensagens)
+  if (iaNuncaFalou && !estado.tipo_contato) {
+    const conferida = await conferirConversa(conversaId, (c) => Boolean(motivoParaNaoAtuar(c, cfg)));
+    if (estadoDe(conversaId)?.status !== 'ativa') return { feito: 'interrompida' };
+    conversa = obterConversa(conversaId);
+    const motivo = motivoParaNaoAtuar(conversa, cfg);
+    if (motivo) return naoAtender(conversaId, { motivo });
+    if (!conferida) {
+      // Sem ter certeza ela não responde: tenta de novo daqui a pouco e desiste depois de um tempo
+      if (Date.now() - new Date(estado.ativada_em).getTime() > DESISTE_DE_CONFERIR_MS) return naoAtender(conversaId, { motivo: 'Não consegui ler a conversa inteira no Instagram para saber se é contato novo' });
+      atualizarEstado(conversaId, { proxima_em: daquiA(5 * 60000) });
+      return { feito: 'tentar_de_novo' };
+    }
+    lerHistorico();
+  }
   if (novas.length) atualizarEstado(conversaId, { ultima_lida_id: Math.max(...novas.map((m) => m.id)) });
+  const triar = cfgIg.alice_quem === 'interessados' && iaNuncaFalou && estado.tipo_contato !== 'lead' && !conversa.lead_id;
+  if (triar && soReagiu(novas)) return naoAtender(conversaId, { tipo: 'outro', motivo: 'só reagiu ou marcou o perfil, sem escrever nada' });
 
   let anexos = [];
   try { anexos = await prepararMidias(historico, cfg); } catch { /* segue sem as mídias */ }
@@ -426,7 +500,7 @@ async function processarNoDono(conversaId) {
 
   const textoNovo = novas.map((m) => [m.texto, m.transcricao].filter(Boolean).join(' ')).join('\n');
   const foraDoHorario = !dentroDoHorario(cfg);
-  const automatico = cfg.modo === 'automatico' || (foraDoHorario && cfg.automatico_fora_horario);
+  const automatico = cfgIg.alice_modo === 'igual' ? cfg.modo === 'automatico' || (foraDoHorario && cfg.automatico_fora_horario) : cfgIg.alice_modo === 'automatico';
   const precisaAviso = foraDoHorario && !estado.aviso_fora_horario_em;
   const saudacao = saudacaoDoMomento(cfg);
   const contato = get('SELECT nome, username FROM ig_contatos WHERE perfil_id = ? AND igsid = ?', [conversa.perfil_id, conversa.igsid]);
@@ -453,8 +527,8 @@ async function processarNoDono(conversaId) {
       ? { mensagens: comExtras(respostasProntas(cfg).insistiu), acao: 'passar_humano', motivo: 'Pedidos fora do atendimento (bloqueados pela segurança)', dados: dadosAntes }
       : { mensagens: comExtras(respostasProntas(cfg).soDuvidas), acao: 'responder', dados: dadosAntes }, opcoes);
   }
-  // 2) Pediu uma pessoa
-  if (textoNovo && pedeHumano(textoNovo)) {
+  // 2) Pediu uma pessoa (na triagem quem decide é o modelo: "cadê o fulano?" pode ser um amigo)
+  if (textoNovo && !triar && pedeHumano(textoNovo)) {
     return decidir(conversaId, cfg, { mensagens: comExtras(respostasProntas(cfg).pediuPessoa), acao: 'passar_humano', motivo: 'Pediu para falar com uma pessoa', dados: dadosAntes }, opcoes);
   }
   // 3) Limite de mensagens da Alice
@@ -467,7 +541,7 @@ async function processarNoDono(conversaId) {
   let resposta;
   let uso = null;
   try {
-    const sistema = textoDoSistemaInstagram(cfg, cfgIg, diretrizesAtivas(), perfil);
+    const sistema = textoDoSistemaInstagram(cfg, cfgIg, diretrizesAtivas(), perfil, { triar });
     const mensagens = montarPedido({
       cfg, perfil, nome, historico, foraDoHorario, saudacao, primeiroContato, jaAvisou: Boolean(estado.aviso_fora_horario_em), dados: dadosAntes, anexos, conversa, repeticao,
     });
@@ -499,6 +573,11 @@ async function processarNoDono(conversaId) {
     const a = anexos.find((x) => x.numero === Number(item?.anexo));
     const d = String(item?.descricao || '').replace(/\s+/g, ' ').trim().slice(0, 300);
     if (a && d) run('UPDATE ig_mensagens SET transcricao = ? WHERE id = ? AND transcricao IS NULL', [`Imagem: ${d}`, a.id]);
+  }
+  if (triar) {
+    const tipo = TIPOS_DE_CONTATO.includes(resposta.tipo_contato) ? resposta.tipo_contato : resposta.acao === 'nao_responder' ? 'outro' : 'indefinido';
+    if (FORA_DO_ATENDIMENTO[tipo]) return naoAtender(conversaId, { tipo, motivo: String(resposta.motivo || '').replace(/\s+/g, ' ').trim() });
+    atualizarEstado(conversaId, { tipo_contato: tipo });
   }
   const dados = juntarDados(dadosAntes, resposta.lead);
   const telefone = normalizarTelefone(dados.whatsapp) && /^\d{12,13}$/.test(normalizarTelefone(dados.whatsapp)) ? normalizarTelefone(dados.whatsapp) : telefoneDeterministico;
