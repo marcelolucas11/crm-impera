@@ -2,8 +2,9 @@
 // pessoa abriu na aba Instagram → Conectar (navegador.js), direto da VPS e sem serviço de fora.
 //  - Motor em Python (motor.py, biblioteca curl_cffi, que conversa com o site como o Chrome), num processo separado.
 //    Instala-se sozinho numa pasta própria (dados/instagram-login) que as atualizações do CRM não apagam.
-//  - Conectar cria o perfil (ou reativa o que já existia com o mesmo @) e importa as conversas recentes.
-//  - Busca a caixa de entrada a cada ~45 s (com variação, para parecer gente) e as solicitações de mensagem a cada ~3 min.
+//  - Conectar cria o perfil (ou reativa o que já existia com o mesmo @). O histórico entra aos poucos (historico.js).
+//  - Busca a caixa de entrada a cada ~45 s (com variação, para parecer gente), a Geral e as Solicitações a cada ~3 min e as
+//    Ocultas a cada ~15 min.
 //  - Proteções: para tudo (sem insistir) quando o Instagram pede verificação ou derruba a sessão; espera 30–60 min quando
 //    avisa de limite; os cookies ficam só no banco do CRM.
 import fs from 'node:fs';
@@ -25,7 +26,8 @@ import {
 } from '../perfis.js';
 import { lerConfig, PASTA as PASTA_IG } from '../config.js';
 import { baixarArquivo } from '../graph.js';
-import { registrarMensagem, garantirConversa } from '../direct.js';
+import { registrarMensagem, garantirConversa, reconhecerPeloArroba } from '../direct.js';
+import { passoDoHistorico, situacaoDoHistorico, lerPagina } from './historico.js';
 
 const MOTOR_PY = path.join(path.dirname(fileURLToPath(import.meta.url)), 'motor.py');
 const BIBLIOTECA = 'curl_cffi';
@@ -36,7 +38,9 @@ const PYTHON = () => path.join(VENV(), process.platform === 'win32' ? 'Scripts/p
 const SESSOES = () => path.join(PASTA(), 'sessoes');
 const MARCA = () => path.join(PASTA(), 'instalado.json');
 
-const PENDENTES_MS = 3 * 60000;
+// Pastas além da principal: de quanto em quanto tempo olhar cada uma (se falhar, espera 30 min)
+const INTERVALO_PASTA_MS = { geral: 3 * 60000, solicitacoes: 3 * 60000, ocultas: 15 * 60000 };
+const PASTA_FALHOU_MS = 30 * 60000;
 const AO_VIVO_MS = 15 * 60000;
 const ESPERA_LIMITE_MIN = { limite: 30, bloqueio: 60 };
 const REINSTALAR_MS = 30 * 60000;
@@ -177,7 +181,7 @@ export function pararMotor() {
 }
 
 /** Um pedido ao motor (um por vez no Python; aqui só fica na fila) */
-async function pedir(cmd, dados = {}, { tempoMs = 150000 } = {}) {
+export async function pedir(cmd, dados = {}, { tempoMs = 150000 } = {}) {
   if (falso) return falso(cmd, dados);
   await iniciarMotor();
   const id = ++seq;
@@ -198,7 +202,7 @@ function lerSessao(perfilId) {
   try { return JSON.parse(lerCredencial(chaveCred(perfilId))?.token); } catch { return null; }
 }
 
-function sessaoDoPerfil(perfilId) {
+export function sessaoDoPerfil(perfilId) {
   const s = lerSessao(perfilId);
   if (!s?.sessionid) throw new ErroMotor('Perfil sem sessão guardada', 'login');
   return { sessionid: s.sessionid, cookies: s.cookies || null, ua: s.ua || null };
@@ -207,12 +211,19 @@ function sessaoDoPerfil(perfilId) {
 const estadoDoPerfil = (perfilId) => lerEstado(chaveEstado(perfilId)) || {};
 const salvarEstadoPerfil = (perfilId, dados) => salvarEstado(chaveEstado(perfilId), dados);
 
+/** Sessão caída ou em pausa pedida pelo Instagram: nada de pedidos agora */
+export function foraDoAr(perfilId, agoraIso = agora()) {
+  const e = estadoDoPerfil(perfilId);
+  return Boolean(e.parado || (e.pausado_ate && e.pausado_ate > agoraIso));
+}
+
 /** Situação para a tela (nunca mostra os cookies) */
 export function situacao(perfilId) {
   const e = estadoDoPerfil(perfilId);
   return {
     conectado: Boolean(lerCredencial(chaveCred(perfilId))), parado: Boolean(e.parado), erro: e.erro || null, ultima_busca_em: e.ultima_busca_em || null, historico_em: e.historico_em || null,
-    pausado_ate: e.pausado_ate && e.pausado_ate > agora() ? e.pausado_ate : null, solicitacoes_falhando: Boolean(e.pendentes_erro),
+    pausado_ate: e.pausado_ate && e.pausado_ate > agora() ? e.pausado_ate : null,
+    pastas_falhando: Object.keys(INTERVALO_PASTA_MS).filter((p) => e[`${p}_erro`]), historico: situacaoDoHistorico(perfilId),
   };
 }
 
@@ -233,7 +244,7 @@ function explicar(err) {
 }
 
 /** Trata um erro de busca ou envio: para, pausa ou só anota (devolve a mensagem amigável) */
-function tratarErro(perfilId, err, onde) {
+export function tratarErro(perfilId, err, onde) {
   const texto = explicar(err);
   const dados = { erro: texto };
   if (['login', 'desafio', 'suspensa'].includes(err.tipo)) dados.parado = true;
@@ -293,7 +304,8 @@ export async function conectar({ cookies: linha, ua = null }) {
   salvarCredencial(chaveCred(perfil.id), JSON.stringify(sessao), conta.username);
   atualizarPerfil(perfil.id, { ativo: 1, username: conta.username, nome: conta.nome || perfil.nome, config: JSON.stringify({ ...configDoPerfil(perfil), pk: conta.pk }) });
   salvarEstadoPerfil(perfil.id, {
-    parado: false, erro: null, pausado_ate: null, proxima_em: null, pendentes_em: null, pendentes_erro: null,
+    parado: false, erro: null, pausado_ate: null, proxima_em: null,
+    ...Object.fromEntries(Object.keys(INTERVALO_PASTA_MS).flatMap((p) => [[`${p}_em`, null], [`${p}_erro`, null]])),
     // Estava desconectado: o que chegou nesse meio tempo entra como histórico (sem a Alice responder nem contar como não lido)
     ...(perfil.ativo ? {} : { historico_em: null }),
   });
@@ -380,7 +392,7 @@ export async function conversaCom(perfilId, username) {
 function dadosDoItem(item, igsid) {
   const anexos = (item.anexos || []).map((a) => {
     // Post, reel e link do instagram.com viram "compartilhamento" (a tela mostra o link para abrir)
-    if (['post', 'reel', 'compartilhamento'].includes(a.tipo)) return { tipo: 'compartilhamento', url: a.url || null, nome: a.nome || null };
+    if (['post', 'reel', 'compartilhamento'].includes(a.tipo)) return { tipo: 'compartilhamento', url: a.url || null, previa: a.previa || null, nome: a.nome || null };
     return { tipo: a.tipo, url: a.url || null, mime: a.mime || null, nome: a.nome || null };
   }).filter((a) => a.url || a.tipo !== 'compartilhamento');
   let story = null;
@@ -390,7 +402,7 @@ function dadosDoItem(item, igsid) {
   return {
     igsid, mid: String(item.mid), deMim: Boolean(item.de_mim), timestamp: isoDeMicro(item.timestamp_us) || agora(),
     texto: item.texto || null, anexos, story, respostaMid: item.resposta_mid || null,
-    naoSuportada: Boolean(item.nao_suportada) && !item.texto && !anexos.length,
+    naoSuportada: Boolean(item.nao_suportada) && !item.texto && !anexos.length, incompleta: Boolean(item.incompleta),
   };
 }
 
@@ -407,25 +419,107 @@ function atualizarReacoes(item, meuPk) {
   }
 }
 
-/** Solicitações de mensagem (a cada ~3 min). Sem elas a caixa principal continua funcionando; a tela avisa. */
-async function buscarSolicitacoes(perfil, sessao, est, historico) {
-  if (!historico && est.pendentes_em && Date.now() - new Date(est.pendentes_em).getTime() < PENDENTES_MS) return [];
+/** Geral, solicitações e ocultas, quando chega a hora de cada uma. Se uma falhar, as outras continuam e a tela avisa. */
+async function buscarPasta(perfil, sessao, est, pasta) {
+  const em = est[`${pasta}_em`];
+  const espera = est[`${pasta}_erro`] ? PASTA_FALHOU_MS : INTERVALO_PASTA_MS[pasta];
+  if (em && Date.now() - new Date(em).getTime() < espera) return null;
   try {
-    const r = await pedir('inbox', { ...sessao, pendentes: true, limite: 20 });
-    salvarEstadoPerfil(perfil.id, { pendentes_em: agora(), pendentes_erro: null });
-    return (r.threads || []).map((t) => ({ ...t, pendente: true }));
+    const r = await pedir('inbox', { ...sessao, pasta });
+    salvarEstadoPerfil(perfil.id, { [`${pasta}_em`]: agora(), [`${pasta}_erro`]: null });
+    return r;
   } catch (err) {
     if (!(err instanceof ErroMotor) || !['recusada', 'formato', 'rede', 'outro'].includes(err.tipo)) throw err;
     const erro = String(err.message).slice(0, 300);
-    if (!est.pendentes_erro) registrar(perfil.id, 'erro', `Direct (solicitações): ${erro}`);
-    salvarEstadoPerfil(perfil.id, { pendentes_em: agora(), pendentes_erro: erro });
-    return [];
+    if (!est[`${pasta}_erro`]) registrar(perfil.id, 'erro', `Direct (pasta ${pasta}): ${erro}`);
+    salvarEstadoPerfil(perfil.id, { [`${pasta}_em`]: agora(), [`${pasta}_erro`]: erro });
+    return null;
+  }
+}
+
+/** Quem saiu da pasta Geral no app (e não está mais entre as recentes dela) volta para a principal */
+function devolverParaPrincipal(perfil, { threads = [], cursor }) {
+  const corte = cursor ? isoDeMicro(Math.min(...threads.map((t) => Number(t.ultima_us) || 0))) || '' : '';
+  const ids = threads.map((t) => t.thread_id);
+  run(`UPDATE ig_conversas SET pasta = 'principal' WHERE perfil_id = ? AND pasta = 'geral' AND ultima_em > ? AND thread_id NOT IN (${ids.map(() => '?').join(',') || "''"})`, [perfil.id, corte, ...ids]);
+}
+
+/**
+ * Junta as listas das pastas numa só, cada conversa com a sua pasta: a que o Instagram escreveu nela ou a da lista em que veio.
+ * A Geral aparece também na caixa principal; por isso as outras listas valem mais que ela.
+ */
+function juntarPastas(listas) {
+  const porId = new Map();
+  for (const { pasta, threads } of listas) {
+    for (const t of threads || []) {
+      const antes = porId.get(t.thread_id);
+      porId.set(t.thread_id, { ...(antes || t), pasta: t.pasta || (pasta !== 'principal' ? pasta : antes?.pasta) || null });
+    }
+  }
+  return [...porId.values()];
+}
+
+/**
+ * Conversa de uma linha da caixa, com a pessoa (nome, @ e foto) e a pasta em dia. null = grupo ou linha sem a outra pessoa.
+ * Usada pela busca e pelo histórico.
+ */
+export async function abrirConversaDaCaixa(perfil, t, meuPk) {
+  if (t.grupo) return null; // grupos ficam só no app
+  const pessoa = (t.usuarios || [])[0];
+  if (!pessoa?.pk || String(pessoa.pk) === String(meuPk)) return null;
+  const igsid = igsidDaPessoa(perfil, pessoa);
+  const conversa = garantirConversa(perfil.id, igsid);
+  // Sem pasta escrita na caixa principal: quem está na Geral continua nela até a lista da Geral dizer o contrário
+  const pasta = t.pasta || (conversa.pasta === 'geral' ? 'geral' : 'principal');
+  if (conversa.thread_id !== t.thread_id || conversa.pasta !== pasta) run('UPDATE ig_conversas SET thread_id = ?, pasta = ? WHERE id = ?', [t.thread_id, pasta, conversa.id]);
+  // Nome, @ e foto: na primeira vez, quando o @ muda ou a cada 3 dias (o link da foto muda a cada busca)
+  const contato = get('SELECT atualizado_em, username FROM ig_contatos WHERE perfil_id = ? AND igsid = ?', [perfil.id, igsid]);
+  const velho = !contato?.atualizado_em || Date.now() - new Date(contato.atualizado_em).getTime() > 3 * 86400000;
+  if (velho || (pessoa.username && contato.username !== pessoa.username)) await atualizarContato(perfil, igsid, pessoa, { foto: velho });
+  return { ...conversa, thread_id: t.thread_id, pasta };
+}
+
+/** Grava as mensagens de uma conversa, da mais antiga para a mais nova. Devolve quantas são novas. */
+export function gravarMensagens(perfil, conversa, itens, meuPk, { historico = false } = {}) {
+  let novas = 0;
+  for (const item of [...itens].sort((a, b) => Number(a.timestamp_us) - Number(b.timestamp_us))) {
+    const dados = dadosDoItem(item, conversa.igsid);
+    const aoVivo = !historico && Date.now() - new Date(dados.timestamp).getTime() < AO_VIVO_MS;
+    if (registrarMensagem(perfil, dados, { aoVivo, historico }).nova) novas++;
+    else atualizarReacoes(item, meuPk);
+  }
+  return novas;
+}
+
+/** Só esta conversa ou pasta não abriu; os outros erros (sessão, limite, rede) valem para o perfil inteiro */
+export const naoAbriu = (err) => err instanceof ErroMotor && ['recusada', 'formato', 'dados', 'nao_existe', 'outro'].includes(err.tipo);
+
+/**
+ * Mensagens novas de uma conversa, inteiras. A caixa traz só as últimas (até 5) e, delas, foto, áudio e post vêm só como aviso:
+ * nesses casos, ou quando a conversa ainda não foi importada, busca a conversa aberta.
+ */
+async function mensagensNovas(perfil, sessao, conversa, t) {
+  const itens = t.itens || [];
+  const novos = itens.filter((i) => !get('SELECT 1 AS ok FROM ig_mensagens WHERE mid = ?', [String(i.mid)]));
+  if (!novos.length) return itens;
+  const podeFaltar = novos.length === itens.length;
+  if (conversa.historico_em && !podeFaltar && !novos.some((i) => i.incompleta)) return itens;
+  try {
+    const r = await pedir('mensagens', { ...sessao, thread_id: t.thread_id });
+    if (!r.itens?.length) return itens;
+    // A conversa coube inteira numa página: não há histórico para buscar depois
+    if (!conversa.historico_em && !r.cursor) run('UPDATE ig_conversas SET historico_em = ? WHERE id = ?', [agora(), conversa.id]);
+    return r.itens;
+  } catch (err) {
+    if (!naoAbriu(err)) throw err;
+    run('UPDATE ig_conversas SET historico_em = NULL, historico_cursor = NULL WHERE id = ?', [conversa.id]); // o histórico tenta de novo
+    return itens;
   }
 }
 
 /**
- * Busca a caixa de entrada (e as solicitações) e grava o que for novo.
- * Na primeira vez importa até 60 conversas recentes, sem deixar nada como "não lida".
+ * Busca as pastas do Direct e grava o que for novo.
+ * Na primeira vez traz só a primeira página de cada pasta, sem deixar nada como "não lida"; o resto vem pelo histórico.
  */
 export async function sincronizar(perfilId) {
   const perfil = obterPerfil(perfilId);
@@ -433,65 +527,54 @@ export async function sincronizar(perfilId) {
   const est = estadoDoPerfil(perfil.id);
   const historico = !est.historico_em;
   const inicio = agora();
-  let sessao;
-  let caixa;
-  let threads;
-  try {
-    sessao = sessaoDoPerfil(perfil.id);
-    caixa = await pedir('inbox', { ...sessao, limite: historico ? 60 : 20 });
-    threads = [...(caixa.threads || []), ...(await buscarSolicitacoes(perfil, sessao, est, historico))];
-  } catch (err) {
-    if (err instanceof ErroMotor) { tratarErro(perfil.id, err, 'busca'); return { conversas: 0, mensagens: 0, erro: err.tipo }; }
-    throw err;
-  }
-  const meuPk = caixa.meu_pk;
   let lidas = 0;
   let novas = 0;
-  const tocadas = [];
-  for (const t of threads) {
-    if (t.grupo) continue; // grupos ficam só no app
-    const pessoa = (t.usuarios || [])[0];
-    if (!pessoa?.pk || String(pessoa.pk) === String(meuPk)) continue;
-    const igsid = igsidDaPessoa(perfil, pessoa);
-    const conversa = garantirConversa(perfil.id, igsid);
-    tocadas.push(conversa.id);
-    const ultima = isoDeMicro(t.ultima_us);
-    if (conversa.thread_id !== t.thread_id || Boolean(conversa.pendente) !== Boolean(t.pendente)) {
-      run('UPDATE ig_conversas SET thread_id = ?, pendente = ? WHERE id = ?', [t.thread_id, t.pendente ? 1 : 0, conversa.id]);
+  try {
+    const sessao = sessaoDoPerfil(perfil.id);
+    const caixa = await pedir('inbox', { ...sessao, pasta: 'principal' });
+    const listas = [{ pasta: 'principal', threads: caixa.threads }];
+    for (const pasta of Object.keys(INTERVALO_PASTA_MS)) {
+      const r = await buscarPasta(perfil, sessao, est, pasta);
+      if (!r) continue;
+      listas.push({ pasta, threads: r.threads });
+      if (pasta === 'geral') devolverParaPrincipal(perfil, r);
     }
-    // Nome, @ e foto: na primeira vez, quando o @ muda ou a cada 3 dias (o link da foto muda a cada busca)
-    const contato = get('SELECT atualizado_em, username FROM ig_contatos WHERE perfil_id = ? AND igsid = ?', [perfil.id, igsid]);
-    const velho = !contato?.atualizado_em || Date.now() - new Date(contato.atualizado_em).getTime() > 3 * 86400000;
-    if (velho || (pessoa.username && contato.username !== pessoa.username)) await atualizarContato(perfil, igsid, pessoa, { foto: velho });
-    if (!historico && conversa.sync_em && ultima && ultima <= conversa.sync_em) continue;
-    let itens = t.itens || [];
-    // Chegou mais do que veio na caixa (muitas mensagens desde a última busca): busca a conversa inteira recente
-    const maisAntiga = itens.length ? Math.min(...itens.map((i) => Number(i.timestamp_us) || 0)) : 0;
-    if (!historico && t.tem_mais && conversa.sync_em && maisAntiga && isoDeMicro(maisAntiga) > conversa.sync_em) {
-      try {
-        itens = (await pedir('thread', { ...sessao, thread_id: t.thread_id })).thread?.itens || itens;
-      } catch (err) {
-        if (err instanceof ErroMotor && ['login', 'desafio', 'suspensa', 'limite', 'bloqueio'].includes(err.tipo)) { tratarErro(perfil.id, err, 'busca'); break; }
-      }
+    for (const t of juntarPastas(listas)) {
+      const conversa = await abrirConversaDaCaixa(perfil, t, caixa.meu_pk);
+      if (!conversa) continue;
+      const ultima = isoDeMicro(t.ultima_us);
+      if (!historico && conversa.sync_em && ultima && ultima <= conversa.sync_em) continue;
+      reconhecerPeloArroba(conversa.id);
+      const itens = historico ? t.itens || [] : await mensagensNovas(perfil, sessao, conversa, t);
+      lidas++;
+      novas += gravarMensagens(perfil, conversa, itens, caixa.meu_pk, { historico });
+      run('UPDATE ig_conversas SET sync_em = ? WHERE id = ?', [ultima || inicio, conversa.id]);
     }
-    lidas++;
-    for (const item of [...itens].sort((a, b) => Number(a.timestamp_us) - Number(b.timestamp_us))) {
-      const dados = dadosDoItem(item, igsid);
-      const aoVivo = !historico && Date.now() - new Date(dados.timestamp).getTime() < AO_VIVO_MS;
-      if (registrarMensagem(perfil, dados, { aoVivo }).nova) novas++;
-      else atualizarReacoes(item, meuPk);
-    }
-    run('UPDATE ig_conversas SET sync_em = ? WHERE id = ?', [ultima || inicio, conversa.id]);
+  } catch (err) {
+    if (err instanceof ErroMotor) { tratarErro(perfil.id, err, 'busca'); return { conversas: lidas, mensagens: novas, erro: err.tipo }; }
+    throw err;
   }
-  if (historico && tocadas.length) run(`UPDATE ig_conversas SET nao_lidas = 0 WHERE id IN (${tocadas.map(() => '?').join(',')})`, tocadas);
   if (!estadoDoPerfil(perfil.id).parado) salvarEstadoPerfil(perfil.id, { erro: null });
   salvarEstadoPerfil(perfil.id, { ultima_busca_em: inicio, ...(historico ? { historico_em: inicio } : {}) });
   if (novas) emitir('instagram', { perfil: perfil.id, conversas: true });
   if (historico) {
-    registrar(perfil.id, 'direct', `Conversas recentes importadas: ${lidas} conversa(s), ${novas} mensagem(ns)`);
+    registrar(perfil.id, 'direct', `Conversas recentes importadas: ${lidas} conversa(s), ${novas} mensagem(ns). O histórico continua em segundo plano`);
     emitir('instagram', { login: true });
   }
   return { conversas: lidas, mensagens: novas };
+}
+
+/** Botão "Buscar mais antigas" da conversa: mais uma página para trás, na hora */
+export async function buscarMaisAntigas(conversaId) {
+  const conversa = get('SELECT * FROM ig_conversas WHERE id = ?', [conversaId]);
+  const perfil = obterPerfil(conversa.perfil_id);
+  if (!conversa.thread_id || (conversa.historico_em && !conversa.historico_cursor)) return { novas: 0, tem_mais: false };
+  try {
+    return await lerPagina(perfil, conversa);
+  } catch (err) {
+    if (err instanceof ErroMotor) throw new ErroHttp(422, tratarErro(perfil.id, err, 'mensagens antigas'));
+    throw err;
+  }
 }
 
 // ------------------------------------------------------------------ envio
@@ -513,7 +596,7 @@ export async function enviar(perfil, conversa, mensagem) {
   if (est.pausado_ate && est.pausado_ate > agora()) throw new ErroHttp(429, `O Instagram pediu uma pausa: o CRM volta a enviar às ${new Date(est.pausado_ate).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`);
   const pk = get('SELECT pk FROM ig_contatos WHERE perfil_id = ? AND igsid = ?', [perfil.id, conversa.igsid])?.pk || null;
   if (!conversa.thread_id && !pk) throw new ErroHttp(409, 'Esta conversa antiga ainda não apareceu na caixa do Instagram. Espere a próxima busca (menos de 1 minuto) e tente de novo.');
-  const alvo = conversa.thread_id ? { thread_id: conversa.thread_id, pendente: Boolean(conversa.pendente) } : { user_pk: pk };
+  const alvo = conversa.thread_id ? { thread_id: conversa.thread_id, pendente: ['solicitacoes', 'ocultas'].includes(conversa.pasta) } : { user_pk: pk };
   let r;
   try {
     const sessao = sessaoDoPerfil(perfil.id);
@@ -532,7 +615,7 @@ export async function enviar(perfil, conversa, mensagem) {
     if (err instanceof ErroMotor) throw new ErroHttp(ESPERA_LIMITE_MIN[err.tipo] ? 429 : 422, tratarErro(perfil.id, err, 'envio'));
     throw err;
   }
-  if (conversa.pendente) run('UPDATE ig_conversas SET pendente = 0 WHERE id = ?', [conversa.id]);
+  if (alvo.pendente) run("UPDATE ig_conversas SET pasta = 'principal' WHERE id = ?", [conversa.id]); // responder aceita a solicitação
   return r.mid;
 }
 
@@ -542,15 +625,16 @@ const rodando = new Set();
 let relogio = null;
 let instalarDepoisDe = 0;
 
-function buscar(perfilId) {
+/** Uma tarefa por vez em cada perfil (busca ou um passo do histórico) */
+function executar(perfilId, tarefa) {
   if (rodando.has(perfilId)) return;
   rodando.add(perfilId);
-  sincronizar(perfilId)
+  tarefa(perfilId)
     .catch((err) => console.error(`[instagram] Direct do perfil ${perfilId}:`, err.message))
     .finally(() => rodando.delete(perfilId));
 }
 
-/** Um passo do relógio: busca de cada perfil quando chegar a hora (com variação de ±30%) */
+/** Um passo do relógio: busca de cada perfil quando chegar a hora (com variação de ±30%) e, no intervalo, o histórico */
 export function passo(agoraMs = Date.now()) {
   const cfg = lerConfig();
   if (!cfg.direct_ativo) return;
@@ -563,20 +647,23 @@ export function passo(agoraMs = Date.now()) {
     }
     return;
   }
-  for (const p of perfis) {
+  for (const p of perfis.filter((x) => !rodando.has(x.id))) {
     const e = estadoDoPerfil(p.id);
-    if (e.parado || (e.pausado_ate && e.pausado_ate > new Date(agoraMs).toISOString())) continue;
-    if (e.proxima_em && new Date(e.proxima_em).getTime() > agoraMs) continue;
+    if (foraDoAr(p.id, new Date(agoraMs).toISOString())) continue;
+    if (e.proxima_em && new Date(e.proxima_em).getTime() > agoraMs) {
+      if (e.historico_em) executar(p.id, () => passoDoHistorico(p.id, agoraMs));
+      continue;
+    }
     const ms = cfg.intervalo_direct_seg * 1000 * (0.7 + Math.random() * 0.6);
     salvarEstadoPerfil(p.id, { proxima_em: new Date(agoraMs + ms).toISOString() });
-    buscar(p.id);
+    executar(p.id, sincronizar);
   }
 }
 
 /** Busca agora, sem esperar o relógio (ao conectar e no botão "Atualizar agora") */
 export function buscarAgora(perfilId) {
   salvarEstadoPerfil(perfilId, { pausado_ate: null });
-  if (!estadoDoPerfil(perfilId).parado) buscar(perfilId);
+  if (!estadoDoPerfil(perfilId).parado) executar(perfilId, sincronizar);
 }
 
 export function iniciarRelogio() {

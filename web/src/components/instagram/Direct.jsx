@@ -10,6 +10,8 @@ import PainelIg from './PainelIg.jsx';
 import { FotoContato, nomeDaConversa } from './comum.jsx';
 import logo from '../../assets/logo-impera.png';
 
+// As pastas do app do Instagram, na mesma ordem. "todas" junta tudo menos as ocultas.
+const PASTAS = ['todas', 'principal', 'geral', 'solicitacoes', 'ocultas'];
 const FILTROS = ['todas', 'nao_lidas', 'responder', 'aguardando', 'alice', 'leads', 'nao_leads'];
 const ler = (k, p) => { try { return localStorage.getItem(k) ?? p; } catch { return p; } };
 const gravar = (k, v) => { try { localStorage.setItem(k, v); } catch { /* sem armazenamento */ } };
@@ -34,7 +36,7 @@ function MenuConversa({ c, onFechar, onEstado, t }) {
   );
 }
 
-function Item({ c, aberta, onAbrir, onEstado, varios, t }) {
+function Item({ c, aberta, onAbrir, onEstado, varios, comPasta, t }) {
   const [menu, setMenu] = useState(false);
   const naoLida = c.nao_lidas > 0 || c.marcada_nao_lida;
   return (
@@ -58,11 +60,11 @@ function Item({ c, aberta, onAbrir, onEstado, varios, t }) {
         </span>
         <span className="item-tags">
           {varios && <span className="tag"><IconeInstagram size={10} /> @{c.perfil_username}</span>}
-          {c.lead_id ? <span className="tag tag-etapa"><span className="ponto" style={{ background: c.etapa?.cor }} />{c.etapa?.nome}</span> : <span className="tag">{t('instagram.direct.naoLead')}</span>}
+          {c.lead_id ? <span className="tag tag-etapa"><span className="ponto" style={{ background: c.etapa?.cor }} />{c.etapa?.nome}</span> : <span className="tag" title={c.ia_motivo || undefined}>{t(['cliente', 'pessoal', 'outro'].includes(c.ia_tipo) ? `instagram.direct.tipo.${c.ia_tipo}` : 'instagram.direct.naoLead')}</span>}
           {c.ia_status === 'ativa' && <span className="tag tag-ia"><Bot size={10} /> {t('instagram.direct.aliceAtendendo')}</span>}
           {c.sugestoes > 0 && <span className="tag tag-ia"><Bot size={10} /> {t('instagram.direct.sugestao')}</span>}
           {c.aguardando && <span className="tag tag-aguardando"><i className="led led-ambar" /> {t('instagram.direct.aguardando')}</span>}
-          {c.pendente && <span className="tag" title={t('instagram.direct.solicitacaoDica')}>{t('instagram.direct.solicitacao')}</span>}
+          {comPasta && c.pasta !== 'principal' && <span className="tag" title={t(`instagram.direct.pastaDica.${c.pasta}`)}>{t(`instagram.direct.pasta.${c.pasta}`)}</span>}
         </span>
       </span>
       {menu && <MenuConversa c={c} onFechar={() => setMenu(false)} onEstado={onEstado} t={t} />}
@@ -77,6 +79,8 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
   const [carregou, setCarregou] = useState(false);
   const [busca, setBusca] = useState('');
   const [filtro, setFiltro] = useState('todas');
+  const [pasta, setPasta] = useState(() => { const p = ler('ig-pasta', 'todas'); return PASTAS.includes(p) ? p : 'todas'; });
+  const [contagem, setContagem] = useState({});
   const [perfil, setPerfil] = useState(() => ler('ig-perfil-filtro', ''));
   const [aberta, setAberta] = useState(() => window.__igAbrir || null);
   const [ultima, setUltima] = useState(null);
@@ -87,19 +91,21 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
   const recarga = useRef(null);
 
   useEffect(() => gravar('ig-perfil-filtro', perfil), [perfil]);
+  useEffect(() => gravar('ig-pasta', pasta), [pasta]);
   useEffect(() => gravar('wa-tema', tema), [tema]);
 
   const carregar = useCallback(async () => {
     try {
-      const p = new URLSearchParams({ filtro });
+      const p = new URLSearchParams({ filtro, pasta });
       if (busca.trim()) p.set('q', busca.trim());
       if (perfil) p.set('perfil', perfil);
       const d = await api(`/instagram/conversas?${p}`);
       setConversas(d.conversas);
       setArquivadas(d.arquivadas || 0);
+      setContagem(d.pastas || {});
       setCarregou(true);
     } catch { setCarregou(true); }
-  }, [busca, filtro, perfil]);
+  }, [busca, filtro, pasta, perfil]);
 
   useEffect(() => {
     const tm = setTimeout(carregar, busca ? 250 : 0);
@@ -133,7 +139,6 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
     setAberta(c.id);
     setUltima(c);
     if (estreita()) setPainel(false);
-    setConversas((cs) => cs.map((x) => (x.id === c.id ? { ...x, nao_lidas: 0, marcada_nao_lida: false } : x)));
   };
 
   const mudarEstado = async (c, mudanca) => {
@@ -163,6 +168,16 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
             {tema === 'escuro' ? <Sun size={20} /> : <Moon size={20} />}
           </button>
         </div>
+        <div className="ig-pastas" role="tablist" aria-label={t('instagram.direct.pastas')}>
+          {PASTAS.map((p) => {
+            const naoLidas = p === 'todas' ? PASTAS.reduce((n, x) => n + (x === 'ocultas' ? 0 : contagem[x]?.nao_lidas || 0), 0) : contagem[p]?.nao_lidas || 0;
+            return (
+              <button key={p} type="button" role="tab" aria-selected={pasta === p} className={pasta === p ? 'ativa' : ''} title={p === 'todas' ? undefined : t('instagram.direct.pastaTotal', { n: contagem[p]?.total || 0 })} onClick={() => setPasta(p)}>
+                {t(`instagram.direct.aba.${p}`)}{naoLidas > 0 && <small>{naoLidas}</small>}
+              </button>
+            );
+          })}
+        </div>
         <div className="lista-topo">
           {filtro === 'arquivadas' ? (
             <div className="titulo-arquivadas">
@@ -191,9 +206,9 @@ export default function Direct({ user, stages, users, horas, perfis, aoMudarAlgo
             </button>
           )}
           {carregou && conversas.length === 0 && (
-            <div className="vazio-conversas">{busca ? t('instagram.direct.nadaBusca') : filtro !== 'todas' ? t('instagram.direct.nadaFiltro') : t('instagram.direct.nadaAinda')}</div>
+            <div className="vazio-conversas">{busca ? t('instagram.direct.nadaBusca') : filtro !== 'todas' ? t('instagram.direct.nadaFiltro') : pasta !== 'todas' ? t('instagram.direct.nadaPasta') : t('instagram.direct.nadaAinda')}</div>
           )}
-          {conversas.map((c) => <Item key={c.id} c={c} aberta={aberta === c.id} onAbrir={abrir} onEstado={mudarEstado} varios={varios} t={t} />)}
+          {conversas.map((c) => <Item key={c.id} c={c} aberta={aberta === c.id} onAbrir={abrir} onEstado={mudarEstado} varios={varios} comPasta={pasta === 'todas'} t={t} />)}
         </div>
       </aside>
 

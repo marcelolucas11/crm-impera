@@ -46,12 +46,12 @@ direct.definirEnvioFalso(async (perfil, conversa, mensagem) => {
   enviadosIg.push({ igsid: conversa.igsid, mensagem });
   return `mid.enviada.${enviadosIg.length}.${Date.now()}`;
 });
-login.definirMotorFalso(async (cmd, d) => (cmd === 'pessoa' ? { pk: '555', username: d.username, nome: 'João' } : {}));
+const motorFalso = async (cmd, d) => (cmd === 'pessoa' ? { pk: '555', username: d.username, nome: 'João' } : {});
 sdr.definirDependenciasSdr({ esperar: async () => {}, aleatorio: () => 0 });
 
 // Modelo falso (Alice e relatórios)
 let respostaModelo = { mensagens: ['Oi!'], acao: 'responder' };
-definirChamadaFalsa(async () => ({ texto: JSON.stringify(respostaModelo), uso: { input_tokens: 100, output_tokens: 20 } }));
+const modeloFalso = async () => ({ texto: JSON.stringify(respostaModelo), uso: { input_tokens: 100, output_tokens: 20 } });
 
 // Ganchos do módulo (Alice reage às mensagens)
 limparGanchos();
@@ -68,6 +68,8 @@ async function preparar({ alice = false } = {}) {
   perfis.salvarCredencial('usuario', 'EAAUSUARIO');
   perfis.salvarCredencial('login:1', JSON.stringify({ sessionid: '1%3Aabcdefghijk' }));
   salvarConfigIa({ ativo: true, modo: 'automatico', horario: SEMPRE, automatico_fora_horario: true, espera_agrupar_seg: 3 });
+  login.definirMotorFalso(motorFalso);
+  definirChamadaFalsa(modeloFalso);
   respostasMeta = {};
   chamadas.length = 0;
   enviadosIg = [];
@@ -215,6 +217,117 @@ test('Alice: não atende conversa antiga nem perfil com a Alice desligada', asyn
   run("INSERT INTO ig_mensagens (conversa_id, mid, de_mim, tipo, texto, origem, timestamp) VALUES (?, 'mid.old', 1, 'texto', 'oi', 'celular', ?)", [conv.id, new Date(Date.now() - 86400000).toISOString()]);
   chegou({ de: '9301', texto: 'voltei', mid: 'mid.x2' });
   assert.equal(get('SELECT status FROM ig_ia WHERE conversa_id = ?', [conv.id]).status, 'ignorada');
+});
+
+/** Faz a Alice olhar a conversa agora */
+async function aliceLe(conversaId) {
+  run('UPDATE ig_ia SET proxima_em = ? WHERE conversa_id = ?', [new Date(Date.now() - 1000).toISOString(), conversaId]);
+  return sdr.processar(conversaId);
+}
+const iaDe = (conversaId) => get('SELECT * FROM ig_ia WHERE conversa_id = ?', [conversaId]);
+
+test('Alice: lê, entende quem é e só responde possível cliente; amigo e cliente ficam para a equipe', async () => {
+  await preparar({ alice: true });
+  respostaModelo = { tipo_contato: 'pessoal', mensagens: [], acao: 'nao_responder', motivo: 'amigo chamando para o churrasco' };
+  chegou({ de: '9401', texto: 'Fala meu irmão, bora churrasco sábado?', mid: 'mid.p1' });
+  const amigo = get("SELECT id FROM ig_conversas WHERE igsid = '9401'").id;
+  assert.equal((await aliceLe(amigo)).feito, 'nao_atende');
+  assert.equal(enviadosIg.length, 0);
+  assert.match(iaDe(amigo).motivo, /Contato pessoal: amigo/);
+  assert.equal(direct.conversaCompleta(amigo).aguardando, false);
+  assert.equal(direct.conversaCompleta(amigo).nao_lidas, 1, 'continua não lida para a equipe');
+
+  // O mesmo amigo pergunta do serviço: ela lê de novo e atende
+  respostaModelo = { tipo_contato: 'lead', mensagens: ['Oi! Aqui é a Alice. Qual é o seu nicho?'], acao: 'responder', eh_lead: true };
+  chegou({ de: '9401', texto: 'Aliás, quanto custa pra anunciar minha rifa com vocês?', mid: 'mid.p2' });
+  assert.equal(iaDe(amigo).status, 'ativa');
+  assert.equal((await aliceLe(amigo)).feito, 'enviada');
+  assert.equal(iaDe(amigo).tipo_contato, 'lead');
+
+  enviadosIg = [];
+  respostaModelo = { tipo_contato: 'cliente', mensagens: [], acao: 'nao_responder', motivo: 'pergunta da campanha dele' };
+  chegou({ de: '9402', texto: 'Minha campanha parou de rodar', mid: 'mid.p3' });
+  const cliente = get("SELECT id FROM ig_conversas WHERE igsid = '9402'").id;
+  await aliceLe(cliente);
+  assert.equal(enviadosIg.length, 0);
+  assert.equal(direct.conversaCompleta(cliente).aguardando, true, 'cliente avisa a equipe');
+});
+
+test('Alice: só reagiu ao story não gasta modelo; com "todos" nos Ajustes ela responde como antes', async () => {
+  await preparar({ alice: true });
+  let chamadasAoModelo = 0;
+  definirChamadaFalsa(async () => { chamadasAoModelo++; return { texto: JSON.stringify(respostaModelo), uso: {} }; });
+  chegou({ de: '9501', texto: '🔥🔥', mid: 'mid.r1', story: { tipo: 'resposta', url: null } });
+  const c = get('SELECT id FROM ig_conversas').id;
+  assert.equal((await aliceLe(c)).tipo, 'outro');
+  assert.equal(chamadasAoModelo, 0);
+  igConfig.salvarAjustes({ alice_quem: 'todos' });
+  respostaModelo = { mensagens: ['Obrigada!'], acao: 'responder' };
+  chegou({ de: '9502', texto: '👏', mid: 'mid.r2' });
+  assert.equal((await aliceLe(get("SELECT id FROM ig_conversas WHERE igsid = '9502'").id)).feito, 'enviada');
+  igConfig.salvarAjustes({ alice_quem: 'interessados' });
+});
+
+test('Alice: confere a conversa inteira no Instagram antes da primeira resposta', async () => {
+  await preparar({ alice: true });
+  // O CRM só tem a última mensagem; a conversa mostra que a equipe já falou com a pessoa
+  chegou({ de: '9601', texto: 'E aí, tudo certo?', mid: 'mid.c1' });
+  const c = get('SELECT id FROM ig_conversas').id;
+  run("UPDATE ig_conversas SET thread_id = 't96' WHERE id = ?", [c]);
+  const us = (dias) => (Date.now() - dias * 86400000) * 1000;
+  let abre = false;
+  login.definirMotorFalso(async (cmd) => {
+    if (cmd !== 'mensagens') return {};
+    if (!abre) throw new login.ErroMotor('HTTP 500', 'rede');
+    return { cursor: null, meu_pk: '1', itens: [{ mid: 'mid.c1', de_mim: false, timestamp_us: us(0), texto: 'E aí, tudo certo?' }, { mid: 'mid.c0', de_mim: true, timestamp_us: us(3), texto: 'Fechado, te mando amanhã' }] };
+  });
+  assert.equal((await aliceLe(c)).feito, 'tentar_de_novo', 'sem conseguir conferir, não responde');
+  assert.equal(enviadosIg.length, 0);
+  abre = true;
+  const r = await aliceLe(c);
+  assert.deepEqual([r.feito, r.motivo], ['nao_atende', 'Já teve contato da equipe antes']);
+  assert.equal(enviadosIg.length, 0);
+});
+
+test('Alice: ocultas, cliente fechado e lead já atendido no WhatsApp ficam de fora; lead do formulário novo é atendido com o que ele respondeu', async () => {
+  await preparar({ alice: true });
+  let pedido = null;
+  definirChamadaFalsa(async (corpo) => { pedido = JSON.stringify(corpo); return { texto: JSON.stringify(respostaModelo), uso: {} }; });
+  const nova = (de) => { chegou({ de, texto: 'Oi', mid: `mid.${de}` }); return get('SELECT id FROM ig_conversas WHERE igsid = ?', [de]).id; };
+  const oculta = direct.garantirConversa(1, '9701').id;
+  run("UPDATE ig_conversas SET pasta = 'ocultas' WHERE id = ?", [oculta]);
+  nova('9701');
+  assert.match(iaDe(oculta).motivo, /ocultas/);
+
+  const lead = await criarLeadDireto({ nome: 'Fulano', telefone: '5511987654321' });
+  run("UPDATE leads SET source = 'yayforms', first_contact_at = NULL, extra = ? WHERE id = ?", [JSON.stringify({ respostas: [{ titulo: 'Qual o seu nicho?', valor: 'rifa de carros' }, { titulo: 'Telefone', valor: '11987654321' }] }), lead]);
+  const ligada = (de) => { const id = direct.garantirConversa(1, de).id; run('UPDATE ig_conversas SET lead_id = ? WHERE id = ?', [lead, id]); return nova(de); };
+  respostaModelo = { mensagens: ['Oi! Vi que você trabalha com rifa de carros.'], acao: 'responder', eh_lead: true };
+  assert.equal((await aliceLe(ligada('9702'))).feito, 'enviada');
+  assert.match(pedido, /rifa de carros/);
+  assert.doesNotMatch(pedido, /11987654321/);
+
+  run('UPDATE leads SET first_contact_at = ? WHERE id = ?', [new Date().toISOString(), lead]);
+  assert.match(iaDe(ligada('9703')).motivo, /já fala com ele pelo WhatsApp/);
+  run("UPDATE leads SET stage_id = (SELECT id FROM stages WHERE kind = 'won' LIMIT 1) WHERE id = ?", [lead]);
+  assert.match(iaDe(ligada('9704')).motivo, /Já é cliente/);
+});
+
+test('Alice: o modo do Direct pode ser só sugestão mesmo com o WhatsApp no automático; ligada à mão, ela atende sem triagem', async () => {
+  await preparar({ alice: true });
+  igConfig.salvarAjustes({ alice_modo: 'copiloto' });
+  respostaModelo = { tipo_contato: 'indefinido', mensagens: ['Oi! Em que posso te ajudar?'], acao: 'responder' };
+  chegou({ de: '9801', texto: 'Boa tarde', mid: 'mid.m1' });
+  const c = get('SELECT id FROM ig_conversas').id;
+  assert.equal((await aliceLe(c)).feito, 'sugestao');
+  assert.equal(enviadosIg.length, 0);
+  igConfig.salvarAjustes({ alice_modo: 'igual' });
+
+  chegou({ de: '9802', texto: 'Oi', mid: 'mid.m2' });
+  const d = get("SELECT id FROM ig_conversas WHERE igsid = '9802'").id;
+  respostaModelo = { tipo_contato: 'pessoal', mensagens: ['Oi! Aqui é a Alice.'], acao: 'responder' };
+  sdr.definirEstadoManual(d, 'ativa');
+  assert.equal((await aliceLe(d)).feito, 'enviada');
 });
 
 test('Alice: acha o WhatsApp no texto mesmo se o modelo esquecer', () => {

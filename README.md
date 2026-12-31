@@ -4,7 +4,9 @@ CRM da agência: leads do Yay! Forms caindo direto num kanban, alerta de follow-
 Roda direto no Mac, a partir do SSD externo, sem Docker e sem instalar nada no sistema.
 A mesma pasta funciona depois na VPS da Contabo.
 
-**Versão atual: 0.52.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+**Versão atual: 0.53.0** — o número fica no arquivo `VERSAO` e é o que aparece em **Equipe e integrações → Atualização do CRM**.
+
+**Versão 0.53.0:** **Direct do Instagram com todas as pastas, 90 dias de histórico e a Alice sabendo quem é cliente.** **Pastas:** a lista do Direct ganhou as abas **Todas, Principal, Geral, Solicitações e Ocultas**, como no app, cada uma com as não lidas (**Todas** junta tudo menos as ocultas). **Histórico:** em vez de até 60 conversas com 5 mensagens, o CRM traz os últimos **90 dias** (ajustável de 7 a 365 em **Ajustes**), aos poucos, em segundo plano; o andamento aparece em **Conectar**, e no topo de cada conversa há **Buscar mais antigas no Instagram**. **Fotos, áudios e posts** que chegavam só como "Fulano enviou um anexo" agora vêm com o conteúdo, inclusive os que já estavam guardados; post, reel e link mostram a miniatura. **Quem é a pessoa:** o CRM procura o @ de quem escreve nas respostas do Yay! Forms e liga a conversa ao lead sozinho (e o contrário, quando o formulário chega depois). **Alice no Direct:** antes da primeira resposta ela confere a conversa inteira no Instagram, vê no kanban se é cliente ou se já está em atendimento e, no novo padrão **Só possíveis clientes**, entende pela mensagem se é lead, cliente, contato pessoal ou outro assunto; só responde lead ou quem apenas cumprimentou, e avisa a equipe em **Aguardando** quando é cliente. Nunca responde nas ocultas. **Modo no Direct** separado do WhatsApp (ex.: copiloto só no Instagram). Abrir uma conversa do Direct não a marca mais como lida: só responder, como no WhatsApp. Banco: migração 039, só acrescenta colunas. Prompt do pedido em `docs/prompts/0.53.0-instagram-pastas-e-triagem.md`.
 
 **Versão 0.52.0:** **O CRM volta sozinho em mais tipos de queda e mostra a causa nos Logs; telefone sem WhatsApp não pausa mais a Alice.** **Alice:** um lembrete de reunião para um telefone sem WhatsApp era tentado de novo a cada 20 segundos, e a cada 3 falhas a IA inteira parava por 30 minutos, inclusive para os leads reais (21 pausas entre 29 e 30/12, por causa de 3 leads de teste). Agora o lembrete é tentado uma vez, aparece na lista de lembretes com o motivo, e o freio de proteção só conta recusas do próprio WhatsApp. O mesmo vale para o follow-up (encerra na hora) e para o primeiro contato. **Quedas:** a checagem por minuto religa o CRM também quando a atualização morre no meio, quando o sistema derruba o serviço por falta de memória e quando só o vigia some; dois comandos ao mesmo tempo não ligam dois CRMs. Desligar com `./parar.sh` continua desligando de verdade. O `./iniciar.sh` não diz mais "já está ligado" quando o CRM não consegue ficar no ar. Porta ocupada por outro programa: o CRM sai e avisa, em vez de seguir ligado por dentro sem abrir a tela. **Causa nos Logs:** ao ligar, o CRM lê o que o vigia anotou no `crm.log` e põe a **causa provável** e o trecho do log no registro da queda, inclusive nas quedas antigas que o `crm.log` ainda alcança. O vigia passou a anotar o código de saída explicado, a memória e o disco livres e se a máquina matou programas por falta de memória. Queda em que o CRM já estava parado antes de a máquina reiniciar ganhou nome próprio (**CRM parou antes de a máquina reiniciar**). **Saúde do CRM** mostra o **Religamento automático** (vigia e checagem por minuto), com aviso nos Logs se um deles parar. **Logs mais limpos:** figurinha favorita vencida é tentada uma vez só e não vira erro; "Telefone do contato sem WhatsApp", "Outro programa está na porta do CRM" e "A VPS não respondeu à Cloudflare (52x)" ganharam nome. Sem mudança no banco. Prompt do pedido em `docs/prompts/0.52.0-quedas-e-lembretes.md`.
 
@@ -589,7 +591,8 @@ a sessão ao motor do Direct; depois fecha e apaga a pasta dele. Código, captch
 A senha só passa pela memória. Na primeira vez o CRM instala o motor e o navegador em `dados/instagram-login` (~250 MB, sem root).
 
 O perfil é criado sozinho. Se ele já existiu no CRM (mesma conta ou mesmo @), volta com as conversas e os números guardados. As
-conversas recentes são importadas (até 60, com as últimas mensagens de cada). No cartão do perfil ficam a situação, a **Alice**, as palavras
+conversas dos últimos **90 dias** (ajustável) entram aos poucos: um pedido a cada 6 a 14 segundos, primeiro a lista de cada pasta, depois
+as 20 mensagens mais recentes de cada conversa e, por fim, o que faltar para trás. As mensagens novas não esperam por isso. No cartão do perfil ficam a situação, a **Alice**, as palavras
 da UTM que identificam o perfil nos formulários do Yay! Forms (padrão: `instagram, ig`), **Atualizar agora** e **Desconectar** (apaga a
 sessão; nada do que foi guardado se perde).
 
@@ -614,12 +617,19 @@ Instagram e contas de anúncio da Impera) → **Gerar token**, validade **Nunca*
 
 ### No dia a dia
 
-- **Direct**: como o WhatsApp, sem prazo para responder. Conversas em **Solicitações** aparecem com a etiqueta, e responder pelo CRM
-  aceita a conversa. Textos longos saem em mais de uma mensagem (o limite é 1.000 caracteres). Arquivos até 25 MB: foto, vídeo e áudio.
+- **Direct**: como o WhatsApp, sem prazo para responder. As abas são as pastas do app: a **Principal** é lida a cada ~45 s, a **Geral** e as
+  **Solicitações** a cada ~3 min e as **Ocultas** a cada ~15 min. Responder pelo CRM aceita a solicitação. Se uma pasta não abrir, as
+  outras continuam e o cartão do perfil avisa. Quem informou o @ no Yay! Forms aparece ligado ao lead. Textos longos saem em mais de uma mensagem (o limite é 1.000 caracteres). Arquivos até 25 MB: foto, vídeo e áudio.
   Grupos ficam só no app.
 - **Alice**: liga por perfil, em **Conectar**. Usa o nome, a apresentação, o playbook, as diretrizes, o horário e o modo (copiloto ou
-  automático) da tela **IA**, e precisa da IA de primeiro contato ligada. Atende só quem escreve pela primeira vez e ninguém da equipe
-  falou; para quando alguém da equipe escreve (pelo CRM ou pelo app) e passa para a equipe quando a pessoa pede um humano, não é lead ou
+  automático) da tela **IA** (ou um **modo só do Direct**, em Ajustes), e precisa da IA de primeiro contato ligada. Antes da primeira resposta, nesta ordem:
+  1. fora se está nas ocultas, se a equipe já falou com a pessoa ou se a conversa é antiga (confere no Instagram, não só no CRM);
+  2. fora se o lead ligado está em **Fechado** (é cliente) ou **Perdido**, ou se a equipe já fala com ele no WhatsApp;
+  3. lead do formulário que ninguém chamou ainda: atende, sabendo o que ele respondeu;
+  4. os outros: lê a mensagem. Interesse ou só um cumprimento, responde; cliente, fica em **Aguardando** para a equipe; amigo, elogio,
+     divulgação e reação a story, não responde (e lê de novo se a pessoa escrever outra coisa). Em **Ajustes** dá para voltar a atender todos.
+
+  **Ligar a Alice aqui**, na conversa, pula essa conferência. Ela para quando alguém da equipe escreve (pelo CRM ou pelo app) e passa para a equipe quando a pessoa pede um humano, não é lead ou
   chega no limite de mensagens. Pegou o WhatsApp: o lead entra no kanban como **aguardando** com a entrevista (e liga às conversas do
   WhatsApp desse número). A entrevista é editável em **Ajustes**.
 - **Comentários**: vêm desligados (ligue em **Ajustes**). O CRM busca os comentários das publicações recentes a cada poucos minutos.
@@ -755,7 +765,7 @@ server/src/modules/agente/      ← Agente Alice (assistente pessoal de cada usu
 server/src/modules/ia/          ← IA de primeiro contato (Alice SDR)
   motor.js        quando atua, para e passa · prompt.js  regras e pedido ao modelo · midias.js  áudio/imagem/PDF/documento do lead
 server/src/modules/instagram/   ← Instagram
-  login/          sessão do Instagram: navegador.js  entrar com @ e senha · index.js  perfis, busca e envio · motor.py  conversa com o site
+  login/          sessão do Instagram: navegador.js  entrar com @ e senha · index.js  perfis, busca e envio · historico.js  90 dias para trás · motor.py  conversa com o site
   direct.js       Direct (gravar, enviar, leads) · sdr.js  Alice no Direct · agente.js  ferramentas da assistente
   meta.js         token e Páginas (estatísticas) · graph.js  chamadas à Meta · metricas.js  conta, publicações, stories, público
   comentarios.js · anuncios.js · desempenho.js  números para a tela · relatorios.js  relatórios da IA

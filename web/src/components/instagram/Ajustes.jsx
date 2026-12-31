@@ -8,7 +8,7 @@ import { Interruptor, useAviso } from '../disparos/comum.jsx';
 import { rotuloModelo } from '../ia/agente/comum.js';
 
 const CAMPOS = [
-  'direct_ativo', 'intervalo_direct_seg', 'comentarios_ativo', 'comentarios_intervalo_min', 'comentarios_dias', 'prompt_sdr',
+  'direct_ativo', 'intervalo_direct_seg', 'historico_dias', 'alice_quem', 'alice_modo', 'comentarios_ativo', 'comentarios_intervalo_min', 'comentarios_dias', 'prompt_sdr',
   'alice_max_mensagens', 'alice_continuar_whatsapp', 'relatorio_semanal', 'relatorio_dia', 'relatorio_hora', 'relatorio_modelo',
   'prompt_analista', 'teto_relatorios_dia', 'coleta_hora', 'anuncios_ativo', 'anuncios_dias', 'posts_diario_dias',
 ];
@@ -83,6 +83,19 @@ export default function Ajustes({ temPerfis, aoMudar }) {
 
       <Bloco icone={Bot} titulo={t('instagram.ajustes.alice.titulo')} texto={t('instagram.ajustes.alice.texto')}>
         <p className="dp-dica-admin">{t('instagram.ajustes.alice.requisitos')}</p>
+        <div className="ig-linha-campos">
+          <label className="ig-numero ig-numero-largo"><span>{t('instagram.ajustes.alice.quem')}</span>
+            <select value={form.alice_quem} onChange={(e) => campo('alice_quem')(e.target.value)}>
+              {['interessados', 'todos'].map((v) => <option key={v} value={v}>{t(`instagram.ajustes.alice.quem.${v}`)}</option>)}
+            </select>
+          </label>
+          <label className="ig-numero ig-numero-largo"><span>{t('instagram.ajustes.alice.modo')}</span>
+            <select value={form.alice_modo} onChange={(e) => campo('alice_modo')(e.target.value)}>
+              {['igual', 'copiloto', 'automatico'].map((v) => <option key={v} value={v}>{t(`instagram.ajustes.alice.modo.${v}`)}</option>)}
+            </select>
+          </label>
+        </div>
+        <p className="suave pequeno">{t(`instagram.ajustes.alice.quemDica.${form.alice_quem}`)}</p>
         <label className="ig-texto-grande">
           <span className="ig-campo-topo">
             <span>{t('instagram.ajustes.alice.entrevista')}</span>
@@ -101,6 +114,7 @@ export default function Ajustes({ temPerfis, aoMudar }) {
         <Interruptor ligado={Boolean(form.direct_ativo)} aoMudar={campo('direct_ativo')} rotulo={t('instagram.ajustes.direct.ativo')} />
         <div className="ig-linha-campos">
           <Numero rotulo={t('instagram.ajustes.direct.intervalo')} valor={form.intervalo_direct_seg} min={20} max={600} sufixo={t('instagram.ajustes.segundos')} onChange={campo('intervalo_direct_seg')} dica={t('instagram.ajustes.direct.intervaloDica')} />
+          <Numero rotulo={t('instagram.ajustes.direct.historico')} valor={form.historico_dias} min={7} max={365} sufixo={t('instagram.ajustes.dias')} onChange={campo('historico_dias')} dica={t('instagram.ajustes.direct.historicoDica')} />
         </div>
       </Bloco>
 

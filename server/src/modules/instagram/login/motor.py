@@ -21,7 +21,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
-from urllib.parse import quote, unquote, urlencode, urljoin, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlparse
 
 try:
     from curl_cffi import requests as http
@@ -42,10 +42,14 @@ DOCS = {
     "PolarisDirectInboxQuery": "27262915580045003",
     "IGDThreadListOffMsysPaginationQuery": "27712934271665380",
     "IGDThreadDetailQuery": "37117700834487428",
+    "IGDMessageListOffMsysQuery": "27502152406082940",
     "IGDirectTextSendMutation": "26911679871773184",
     "IGDirectMediaSendMutation": "25766288509716264",
     "useIGDirectAcceptMessageRequestMutation": "36571001125823973",
 }
+
+SEM_SESSAO = ("login", "desafio", "suspensa")
+FATAIS = (*SEM_SESSAO, "limite", "bloqueio")  # não adianta (nem convém) tentar outro caminho
 
 clientes = {}  # número da conta (pk) -> Cliente
 
@@ -334,8 +338,36 @@ def url_do_anexo(a):
     return a.get("attachment_cdn_url") or a.get("preview_cdn_url") or None
 
 
-def converter_mensagem(m, meu_pk, meu_fbid):
-    """Mensagem do site (Slide...) → formato do CRM. None = aviso do sistema"""
+def pasta_da_conversa(info):
+    """Pasta que o próprio Instagram escreveu na conversa (None = não disse). O nome do campo muda conforme a consulta;
+    no endereço antigo a pasta é um número: 0 = principal, 1 = geral."""
+    rotulos = " ".join(str(info.get(k) or "") for k in ("system_folder", "ig_inbox_folder", "folder", "messaging_folder_tag")).upper()
+    if info.get("spam") or "SPAM" in rotulos:
+        return "ocultas"
+    if info.get("pending") or "PENDING" in rotulos:
+        return "solicitacoes"
+    if "GENERAL" in rotulos or str(info.get("folder")) == "1":
+        return "geral"
+    return "principal" if str(info.get("folder")) == "0" else None
+
+
+def link_de_verdade(url):
+    """https://l.instagram.com/?u=<link> → o link"""
+    p = urlparse(url or "")
+    if p.hostname in ("l.instagram.com", "l.facebook.com"):
+        return (parse_qs(p.query).get("u") or [url])[0]
+    return url
+
+
+def tipo_do_story(alvo, meu_username, de_mim):
+    """Quem escreveu é o dono do story: foi menção. Senão, resposta ao story do outro."""
+    dono = urlparse(alvo).path.strip("/").split("/")[1:2]
+    return "mencao" if meu_username and dono and (dono[0].lower() == meu_username.lower()) == de_mim else "resposta"
+
+
+def converter_mensagem(m, meu_pk, meu_fbid, meu_username=None):
+    """Mensagem do site (Slide...) → formato do CRM. None = aviso do sistema.
+    "incompleta": a lista de conversas traz foto, áudio e post só como aviso ("Fulano enviou um anexo."); o conteúdo vem em cmd_mensagens."""
     remetente = m.get("sender") or {}
     pk = str(remetente.get("igid") or (remetente.get("user_dict") or {}).get("pk") or "")
     fbid = str(m.get("sender_fbid") or "")
@@ -374,24 +406,41 @@ def converter_mensagem(m, meu_pk, meu_fbid):
         d["texto"] = "Foto ou vídeo temporário (só abre no app)"
     elif tipo == "SlideMessageXMAContent":
         x = c.get("xma") or {}
-        alvo = x.get("target_url") or ""
+        alvo = link_de_verdade(x.get("target_url")) or ""
         previa = (x.get("preview_image") or x.get("xmaPreviewImage") or {}).get("url")
         titulo = x.get("title_text") or x.get("xmaTitle") or x.get("header_title_text") or x.get("caption_body_text")
         d["texto"] = c.get("xma_text_body") or d["texto"]
         if "/stories/" in alvo:
-            d["story"] = {"tipo": "resposta", "url": previa}
+            d["story"] = {"tipo": tipo_do_story(alvo, meu_username, d["de_mim"]), "url": previa}
         elif alvo:
             d["anexos"].append({"tipo": "reel" if "/reel/" in alvo else "post" if "/p/" in alvo else "compartilhamento", "url": alvo,
-                                "nome": str(titulo)[:120] if titulo else None})
+                                "previa": previa, "nome": str(titulo)[:120] if titulo else None})
         elif previa:
             d["anexos"].append({"tipo": "imagem", "url": previa})
+    d["incompleta"] = not d["anexos"] and not d["story"] and not d["nao_suportada"] and tipo != "SlideMessageText"
     if not d["texto"] and not d["anexos"] and not d["story"]:
         d["nao_suportada"] = True
         d["texto"] = m.get("igd_snippet") or None
     return d
 
 
-def converter_conversa(info, meu_pk, meu_fbid, pendente=False):
+def converter_lista(lista, meu_pk, meu_fbid, meu_username=None):
+    """slide_messages → (mensagens, cursor das mais antigas ou None)"""
+    itens = []
+    for e in (lista or {}).get("edges") or []:
+        m = (e or {}).get("node") or {}
+        try:
+            d = converter_mensagem(m, meu_pk, meu_fbid, meu_username)
+        except Exception as err:
+            d = {"mid": str(m.get("id")), "de_mim": bool(meu_fbid) and str(m.get("sender_fbid")) == str(meu_fbid), "timestamp_us": int(m.get("timestamp_ms") or 0) * 1000,
+                 "texto": m.get("text_body"), "anexos": [], "story": None, "nao_suportada": True, "reacoes": [], "resposta_mid": None, "erro": str(err)[:120]}
+        if d:
+            itens.append(d)
+    pagina = (lista or {}).get("page_info") or {}
+    return itens, (pagina.get("end_cursor") or None) if pagina.get("has_next_page") else None
+
+
+def converter_conversa(info, meu_pk, meu_fbid, meu_username=None):
     meu_fbid = meu_fbid or str((info.get("viewer") or {}).get("interop_messaging_user_fbid") or "") or None
     users = []
     for u in info.get("users") or []:
@@ -399,28 +448,17 @@ def converter_conversa(info, meu_pk, meu_fbid, pendente=False):
         if pk and pk != str(meu_pk):
             users.append({"pk": pk, "username": u.get("username"), "nome": u.get("full_name"), "foto": u.get("profile_pic_url"),
                           "verificado": bool(u.get("is_verified"))})
-    itens = []
-    lista = info.get("slide_messages") or {}
-    for e in lista.get("edges") or []:
-        m = (e or {}).get("node") or {}
-        try:
-            d = converter_mensagem(m, meu_pk, meu_fbid)
-        except Exception as err:
-            d = {"mid": str(m.get("id")), "de_mim": bool(meu_fbid) and str(m.get("sender_fbid")) == meu_fbid, "timestamp_us": int(m.get("timestamp_ms") or 0) * 1000,
-                 "texto": m.get("text_body"), "anexos": [], "story": None, "nao_suportada": True, "reacoes": [], "resposta_mid": None, "erro": str(err)[:120]}
-        if d:
-            itens.append(d)
-    pagina = lista.get("page_info") or {}
+    itens, cursor = converter_lista(info.get("slide_messages"), meu_pk, meu_fbid, meu_username)
     return {
         "thread_id": str(info.get("id") or info.get("thread_fbid")),
         "grupo": bool(info.get("is_group")) or len(users) > 1,
-        "pendente": pendente or info.get("system_folder") in ("PENDING", "SPAM") or info.get("folder") == "PENDING",
+        "pasta": pasta_da_conversa(info),
         "ultima_us": int(info.get("last_activity_timestamp_ms") or 0) * 1000,
-        "usuarios": users, "itens": itens, "tem_mais": bool(pagina.get("has_next_page") or pagina.get("has_previous_page")), "cursor": None,
+        "usuarios": users, "itens": itens, "cursor": cursor,
     }
 
 
-# Formato antigo do site (direct_v2): só para o caminho reserva das solicitações
+# Formato antigo do site (direct_v2): pasta Geral e caminho reserva das solicitações e das ocultas
 def primeira_url(lista):
     for c in lista or []:
         if isinstance(c, dict) and c.get("url"):
@@ -496,8 +534,8 @@ def converter_item(item, meu_pk):
             d["anexos"].append({"tipo": "imagem", "url": img["url"], "mime": "image/gif"})
     elif tipo_ig in ("media_share", "clip", "felix_share"):
         m = item.get("media_share") or (item.get("clip") or {}).get("clip") or item.get("clip") or (item.get("felix_share") or {}).get("video")
-        link = link_do_post(m)
-        d["anexos"].append({"tipo": "reel" if tipo_ig != "media_share" else "post", "url": link, "nome": ((m or {}).get("caption") or {}).get("text", "")[:120] if isinstance((m or {}).get("caption"), dict) else None})
+        d["anexos"].append({"tipo": "reel" if tipo_ig != "media_share" else "post", "url": link_do_post(m),
+                            "previa": primeira_url(((m or {}).get("image_versions2") or {}).get("candidates")), "nome": ((m or {}).get("caption") or {}).get("text", "")[:120] if isinstance((m or {}).get("caption"), dict) else None})
         d["texto"] = item.get("text")
     elif tipo_ig == "story_share":
         ss = item.get("story_share") or {}
@@ -521,7 +559,7 @@ def converter_item(item, meu_pk):
             d["story"] = {"tipo": "mencao" if "mention" in tipo_ig else "resposta", "url": x.get("preview_url")}
             d["texto"] = item.get("text") or x.get("title_text")
         else:
-            d["anexos"].append({"tipo": "reel" if "clip" in tipo_ig or "reel" in tipo_ig else "compartilhamento", "url": alvo, "nome": x.get("title_text")})
+            d["anexos"].append({"tipo": "reel" if "clip" in tipo_ig or "reel" in tipo_ig else "compartilhamento", "url": alvo, "previa": x.get("preview_url"), "nome": x.get("title_text")})
             d["texto"] = item.get("text")
     elif tipo_ig in ("action_log", "video_call_event", "placeholder_message"):
         return None  # avisos do sistema ("fulano curtiu", chamadas): não são mensagens
@@ -557,12 +595,11 @@ def converter_thread(t, meu_pk):
     return {
         "thread_id": str(t.get("thread_v2_id") or t.get("thread_id")),
         "grupo": bool(t.get("is_group")) or len(users) > 1,
-        "pendente": bool(t.get("pending")),
+        "pasta": pasta_da_conversa(t),
         "ultima_us": int(t.get("last_activity_at") or 0),
         "usuarios": users,
         "itens": itens,
-        "tem_mais": bool(t.get("has_older")),
-        "cursor": t.get("oldest_cursor"),
+        "cursor": None,  # as mensagens antigas são buscadas pela consulta do site, com outro cursor
     }
 
 
@@ -602,81 +639,101 @@ def cmd_pessoa(p):
     return {"pk": str(u["id"]), "username": u.get("username"), "nome": u.get("full_name"), "foto": u.get("profile_pic_url"), "verificado": bool(u.get("is_verified"))}
 
 
-def conversas_da_lista(cl, caixa, pendente=False):
+def conversas_da_lista(cl, caixa, fixadas=False):
+    """Caixa do site → (conversas, cursor da próxima página ou None)"""
     lista = (caixa or {}).get("threads_by_folder") or {}
     infos = [((e or {}).get("node") or {}).get("as_ig_direct_thread") for e in lista.get("edges") or []]
-    if not pendente:
+    if fixadas:
         infos += [(t or {}).get("as_ig_direct_thread") for t in caixa.get("pinned_threads_v2") or []]
+    if not cl.meu_fbid:
+        cl.meu_fbid = next((str(v) for i in infos if i for v in [(i.get("viewer") or {}).get("interop_messaging_user_fbid")] if v), None)
     pagina = lista.get("page_info") or {}
-    return [converter_conversa(i, cl.pk, cl.meu_fbid, pendente) for i in infos if i], (pagina.get("end_cursor") if pagina.get("has_next_page") else None)
+    return [converter_conversa(i, cl.pk, cl.meu_fbid, cl.username) for i in infos if i], (pagina.get("end_cursor") or None) if pagina.get("has_next_page") else None
 
 
-def pagina_da_caixa(cl, pasta, cursor):
+def caixa_do_site(cl, consulta, cursor):
+    """Pasta pela consulta do site (INBOX, PENDING ou SPAM)"""
+    cl.preparar()
+    if consulta == "INBOX" and not cursor:
+        aparelho = (cl.cfg.get("IGDMqttWebDeviceID") or {}).get("clientId") or str(uuid.uuid4())
+        d = cl.graphql("PolarisDirectInboxQuery", {
+            "device_id_for_iris_subscription": aparelho, "__relay_internal__pv__IGDIsProfessionalAccountGKrelayprovider": False, **RELAY_CAIXA})
+        caixa = d.get("get_slide_mailbox_for_iris_subscription")
+        if not isinstance(caixa, dict):
+            raise ErroIG("A caixa do Direct veio vazia", "formato")
+        return conversas_da_lista(cl, caixa, fixadas=True)
     d = cl.graphql("IGDThreadListOffMsysPaginationQuery", {
-        "count": 20, "cursor": cursor, "folder": pasta, "newer_than_timestamp_ms": None, "id": cl.meu_fbid, **RELAY_CAIXA})
-    return conversas_da_lista(cl, d.get("fetch__SlideMailbox") or {}, pasta == "PENDING")
+        "count": 20, "cursor": cursor, "folder": consulta, "newer_than_timestamp_ms": None, "id": cl.meu_fbid, **RELAY_CAIXA})
+    return conversas_da_lista(cl, d.get("fetch__SlideMailbox"))
 
 
-def solicitacoes(cl):
-    """Solicitações de mensagem. O caminho do site não é documentado: tenta a pasta PENDING e depois o endereço antigo."""
-    falhas = []
-    for nome, fn in (
-        ("lista", lambda: pagina_da_caixa(cl, "PENDING", None)[0]),
-        ("reserva", lambda: [converter_thread({**t, "pending": True}, cl.pk) for t in
-                             (cl.api_v1("direct_v2/pending_inbox/", {"persistentBadging": "true", "limit": "20", "thread_message_limit": "10"}).get("inbox") or {}).get("threads") or []]),
-    ):
-        try:
-            return fn()
-        except ErroIG as e:
-            if e.tipo in ("login", "desafio", "suspensa", "limite", "bloqueio"):
-                raise
-            falhas.append(f"{nome}: {e}")
-    raise ErroIG(" | ".join(falhas)[:380], "recusada")
+def caixa_antiga(cl, endereco, extras, cursor):
+    """Pasta pelo endereço antigo do site"""
+    params = {"persistentBadging": "true", "limit": "20", "thread_message_limit": "10", **extras}
+    if cursor:
+        params.update({"cursor": cursor, "direction": "older"})
+    caixa = cl.api_v1(endereco, params).get("inbox")
+    if not isinstance(caixa, dict):
+        raise ErroIG("sem a lista de conversas", "formato")
+    return [converter_thread(t, cl.pk) for t in caixa.get("threads") or []], (caixa.get("oldest_cursor") or None) if caixa.get("has_older") else None
+
+
+# Pasta do CRM → (nome na consulta do site, endereço antigo, parâmetros dele). A Geral só existe em contas profissionais e a
+# consulta do site não a separa; nas solicitações e nas ocultas o endereço antigo é a reserva.
+PASTAS = {
+    "principal": ("INBOX", None, None),
+    "geral": (None, "direct_v2/inbox/", {"folder": "1"}),
+    "solicitacoes": ("PENDING", "direct_v2/pending_inbox/", {}),
+    "ocultas": ("SPAM", "direct_v2/spam_inbox/", {}),
+}
 
 
 def cmd_inbox(p):
+    """Uma página de uma pasta. O cursor devolvido serve só para pedir a página seguinte da mesma pasta."""
     cl = cliente(p)
-    limite = max(1, min(int(p.get("limite") or 20), 100))
-    if p.get("pendentes"):
-        return {"threads": solicitacoes(cl)[:limite], "meu_pk": cl.pk}
-    cl.preparar()
-    aparelho = (cl.cfg.get("IGDMqttWebDeviceID") or {}).get("clientId") or str(uuid.uuid4())
-    d = cl.graphql("PolarisDirectInboxQuery", {
-        "device_id_for_iris_subscription": aparelho, "__relay_internal__pv__IGDIsProfessionalAccountGKrelayprovider": False, **RELAY_CAIXA})
-    caixa = d.get("get_slide_mailbox_for_iris_subscription")
-    if not isinstance(caixa, dict):
-        raise ErroIG("A caixa do Direct veio vazia", "formato")
-    threads, cursor = conversas_da_lista(cl, caixa)
-    if not cl.meu_fbid:
-        lista = (caixa.get("threads_by_folder") or {}).get("edges") or []
-        cl.meu_fbid = next((str(v) for e in lista for v in [(((e or {}).get("node") or {}).get("as_ig_direct_thread") or {}).get("viewer", {}).get("interop_messaging_user_fbid")] if v), None)
-    while cursor and len(threads) < limite and limite > 20 and cl.meu_fbid:
-        time.sleep(random.uniform(1.5, 3))
+    consulta, endereco, extras = PASTAS[p.get("pasta") or "principal"]
+    caminho, _, cursor = str(p.get("cursor") or "").partition(":")
+    caminhos = []
+    if consulta:
+        caminhos.append(("site", lambda: caixa_do_site(cl, consulta, cursor or None)))
+    if endereco:
+        caminhos.append(("antigo", lambda: caixa_antiga(cl, endereco, extras, cursor or None)))
+    falhas = []
+    for nome, buscar in caminhos:
+        if caminho and nome != caminho:
+            continue
         try:
-            mais, cursor = pagina_da_caixa(cl, "INBOX", cursor)
+            threads, proximo = buscar()
         except ErroIG as e:
-            if e.tipo in ("login", "desafio", "suspensa", "limite", "bloqueio"):
+            if e.tipo in FATAIS or len(caminhos) == 1:
                 raise
-            break  # sem as conversas mais antigas, mas com as recentes
-        threads += mais
-    vistos, unicas = set(), []
-    for t in threads:
-        if t["thread_id"] not in vistos:
-            vistos.add(t["thread_id"])
-            unicas.append(t)
-    cl.salvar()
-    return {"threads": unicas[:limite], "meu_pk": cl.pk}
+            falhas.append(f"{nome}: {e}")
+            continue
+        cl.salvar()
+        unicas = {t["thread_id"]: t for t in reversed(threads)}
+        return {"threads": list(reversed(unicas.values())), "meu_pk": cl.pk, "cursor": f"{nome}:{proximo}" if proximo else None}
+    raise ErroIG(" | ".join(falhas)[:380], "recusada")
 
 
-def cmd_thread(p):
+def cmd_mensagens(p):
+    """Mensagens de uma conversa, com fotos, áudios e posts: as 20 mais recentes ou, com cursor, as 20 anteriores"""
     cl = cliente(p)
-    d = cl.graphql("IGDThreadDetailQuery", {
-        "min_uq_seq_id": None, "thread_fbid": str(p["thread_id"]), "__relay_internal__pv__IGDEnableOffMsysChatThemesQErelayprovider": False,
-        "__relay_internal__pv__IGDInitialMessagePageCountrelayprovider": 20, "__relay_internal__pv__PolarisAIGMAccountLabelEnabledrelayprovider": False})
-    info = (d.get("get_slide_thread_nullable") or {}).get("as_ig_direct_thread")
+    if p.get("cursor"):
+        d = cl.graphql("IGDMessageListOffMsysQuery", {
+            "after": str(p["cursor"]), "before": None, "first": 20, "last": None, "newer_than_message_id": None, "older_than_message_id": None,
+            "id": str(p["thread_id"]), "__relay_internal__pv__IGDInitialMessagePageCountrelayprovider": 20})
+        info = (d.get("fetch__SlideThread") or {}).get("as_ig_direct_thread")
+    else:
+        d = cl.graphql("IGDThreadDetailQuery", {
+            "min_uq_seq_id": None, "thread_fbid": str(p["thread_id"]), "__relay_internal__pv__IGDEnableOffMsysChatThemesQErelayprovider": False,
+            "__relay_internal__pv__IGDInitialMessagePageCountrelayprovider": 20, "__relay_internal__pv__PolarisAIGMAccountLabelEnabledrelayprovider": False})
+        info = (d.get("get_slide_thread_nullable") or {}).get("as_ig_direct_thread")
     if not info:
         raise ErroIG("Conversa não encontrada", "nao_existe")
-    return {"thread": converter_conversa(info, cl.pk, cl.meu_fbid)}
+    meu_fbid = cl.meu_fbid or str((info.get("viewer") or {}).get("interop_messaging_user_fbid") or "") or None
+    itens, cursor = converter_lista(info.get("slide_messages"), cl.pk, meu_fbid, cl.username)
+    cl.salvar()
+    return {"itens": itens, "cursor": cursor, "meu_pk": cl.pk}
 
 
 def aceitar(cl, p):
@@ -735,7 +792,7 @@ def cmd_enviar_arquivo(p):
 
 
 COMANDOS = {
-    "entrar": cmd_entrar, "sair": cmd_sair, "pessoa": cmd_pessoa, "inbox": cmd_inbox, "thread": cmd_thread,
+    "entrar": cmd_entrar, "sair": cmd_sair, "pessoa": cmd_pessoa, "inbox": cmd_inbox, "mensagens": cmd_mensagens,
     "enviar_texto": cmd_enviar_texto, "enviar_arquivo": cmd_enviar_arquivo,
 }
 
@@ -757,7 +814,7 @@ def main():
             responder(r)
         except Exception as e:
             tipo = e.tipo if isinstance(e, ErroIG) else "outro"
-            if tipo in ("login", "desafio", "suspensa"):
+            if tipo in SEM_SESSAO:
                 clientes.pop(pk_da_sessao(p.get("sessionid") or ""), None)
             responder({"id": pid, "erro": (str(e) or type(e).__name__)[:400], "tipo": tipo,
                        "detalhe": traceback.format_exc(limit=3)[-600:] if tipo == "outro" else None})

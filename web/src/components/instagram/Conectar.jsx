@@ -5,7 +5,7 @@
 //  - estatísticas (opcional): um token da Meta.
 import { useCallback, useEffect, useState } from 'react';
 import {
-  LogIn, ShieldAlert, X, ArrowDown, ArrowUp, Delete, CornerDownLeft, Bot, RefreshCw, Unplug, Plus, BarChart3, MessageCircle, Camera as IconeInstagram,
+  LogIn, ShieldAlert, X, ArrowDown, ArrowUp, Delete, CornerDownLeft, Bot, RefreshCw, Unplug, Plus, BarChart3, History, MessageCircle, Camera as IconeInstagram,
 } from 'lucide-react';
 import { api } from '../../api.js';
 import { rota } from '../../base.js';
@@ -161,6 +161,8 @@ function Perfil({ p, comToken, ocupado, executar, irParaDirect, entrarDeNovo }) 
   const situacao = parado ? t('instagram.perfil.parado')
     : s.pausado_ate ? t('instagram.perfil.pausado', { hora: dataHora(s.pausado_ate) })
       : s.historico_em ? t('instagram.perfil.direct', { quando: tempoDesde(s.ultima_busca_em) }) : t('instagram.perfil.importando');
+  const h = s.historico;
+  const historico = h.concluido_em ? t('instagram.perfil.historicoPronto', { dias: h.dias, n: numero(h.total) }) : t('instagram.perfil.historicoAndando', { dias: h.dias, feitas: numero(h.feitas), total: numero(h.total) });
   const estatisticas = p.sync_conta_em ? t('instagram.perfil.estatisticas', { quando: tempoDesde(p.sync_conta_em) })
     : p.estatisticas ? t('instagram.perfil.estatisticasBuscando')
       : comToken ? t('instagram.perfil.estatisticasSemPagina') : t('instagram.perfil.estatisticasDesligadas');
@@ -182,10 +184,11 @@ function Perfil({ p, comToken, ocupado, executar, irParaDirect, entrarDeNovo }) 
       </div>
       <p className="ig-perfil-status">
         <span className={parado ? 'erro' : s.pausado_ate ? 'aviso' : 'ok'}><MessageCircle size={13} /> {situacao}</span>
+        {!parado && s.historico_em && <span title={t('instagram.perfil.historicoDica')}><History size={13} /> {historico}</span>}
         <span><BarChart3 size={13} /> {estatisticas}</span>
       </p>
       {s.erro && <div className="erro pequeno">{s.erro}</div>}
-      {s.solicitacoes_falhando && <p className="ig-risco pequeno"><ShieldAlert size={13} /> {t('instagram.perfil.solicitacoesFalhando')}</p>}
+      {s.pastas_falhando.map((x) => <p key={x} className="ig-risco pequeno"><ShieldAlert size={13} /> {t(`instagram.perfil.pastaFalhando.${x}`)}</p>)}
       {p.ultimo_erro && <div className="erro pequeno">{p.ultimo_erro} <small>({tempoDesde(p.ultimo_erro_em)})</small></div>}
       <div className="acoes-linha ig-acoes-esq">
         {parado

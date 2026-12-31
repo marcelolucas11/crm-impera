@@ -32,12 +32,18 @@ export const PADRAO = {
   // Direct: busca as mensagens novas a cada N segundos
   direct_ativo: true,
   intervalo_direct_seg: 45,
+  // Quantos dias de conversas antigas trazer do Instagram
+  historico_dias: 90,
   // Comentários (vem desligado de fábrica)
   comentarios_ativo: false,
   comentarios_intervalo_min: 10,
   comentarios_dias: 14,
   // Alice (SDR) no Direct — a mesma Alice da tela IA; aqui só o que é do Instagram
   prompt_sdr: PROMPT_SDR_PADRAO,
+  // Quem ela atende: 'interessados' (lê, entende quem é e só responde possível cliente) ou 'todos' que escrevem pela 1ª vez
+  alice_quem: 'interessados',
+  // 'igual' ao modo da tela IA, ou um modo só do Direct: 'copiloto' (sugere e a equipe aprova) ou 'automatico'
+  alice_modo: 'igual',
   // Quantas mensagens a Alice manda numa conversa antes de passar para a equipe (a entrevista precisa de mais que no WhatsApp)
   alice_max_mensagens: 14,
   // Quando a Alice pega o WhatsApp: a IA de primeiro contato do WhatsApp também manda a primeira mensagem por lá
@@ -101,13 +107,17 @@ export function salvarAjustes(entrada = {}) {
     if (!HORA.test(h)) throw new ErroHttp(400, 'Horário no formato HH:MM');
     return h;
   };
+  const umDe = (k, opcoes) => (opcoes.includes(v(k)) ? v(k) : PADRAO[k]);
   const novo = {
     direct_ativo: Boolean(v('direct_ativo')),
     intervalo_direct_seg: inteiro(v('intervalo_direct_seg'), 20, 600, 45),
+    historico_dias: inteiro(v('historico_dias'), 7, 365, 90),
     comentarios_ativo: Boolean(v('comentarios_ativo')),
     comentarios_intervalo_min: inteiro(v('comentarios_intervalo_min'), 5, 240, 10),
     comentarios_dias: inteiro(v('comentarios_dias'), 1, 90, 14),
     prompt_sdr: textoLimpo(v('prompt_sdr'), 6000) || PROMPT_SDR_PADRAO,
+    alice_quem: umDe('alice_quem', ['interessados', 'todos']),
+    alice_modo: umDe('alice_modo', ['igual', 'copiloto', 'automatico']),
     alice_max_mensagens: inteiro(v('alice_max_mensagens'), 2, 40, 14),
     alice_continuar_whatsapp: Boolean(v('alice_continuar_whatsapp')),
     relatorio_semanal: Boolean(v('relatorio_semanal')),

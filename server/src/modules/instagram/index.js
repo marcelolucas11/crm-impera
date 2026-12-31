@@ -154,6 +154,8 @@ export default {
       const { aoReceberLeadInstagram } = await import('../ia/motor.js');
       aoReceberLeadInstagram({ leadId });
     });
+    // Lead novo do formulário que já conversava no Direct: liga as duas pontas pelo @
+    aoAcontecer('yayforms:lead', ({ leadId } = {}) => leadId && direct.ligarConversaDoFormulario(leadId));
     // Perfil conectado: se já existe o token da Meta, as estatísticas dele ligam sozinhas
     aoAcontecer('instagram:conectado', () => tarefa('acessos', ligarEstatisticas));
     registrarFerramentasInstagram();
@@ -257,12 +259,13 @@ export default {
 
     // ---------------------------------------------------------------- Direct
     r.get('/conversas', verDirect, rota((req, res) => {
-      res.json(direct.listarConversas({ perfilId: idValido(req.query.perfil), filtro: String(req.query.filtro || 'todas'), busca: String(req.query.q || '') }));
+      res.json(direct.listarConversas({ perfilId: idValido(req.query.perfil), pasta: String(req.query.pasta || 'todas'), filtro: String(req.query.filtro || 'todas'), busca: String(req.query.q || '') }));
     }));
     r.get('/conversas/:id', verDirect, rota((req, res) => res.json({ conversa: direct.conversaCompleta(id(req)), ia: sdr.estadoParaTela(id(req)) })));
     r.get('/conversas/:id/mensagens', verDirect, rota((req, res) => {
       res.json(direct.mensagensDaConversa(id(req), { antes: req.query.antes ? String(req.query.antes) : null }));
     }));
+    r.post('/conversas/:id/historico', verDirect, rota(async (req, res) => res.json(await login.buscarMaisAntigas(id(req)))));
     r.get('/conversas/:id/contato', verDirect, rota((req, res) => res.json(direct.dadosDoContato(id(req)))));
     r.get('/conversas/:id/foto', verDirect, rota((req, res) => enviarArquivoLocal(res, direct.arquivoFotoContato(id(req)))));
     r.patch('/conversas/:id', verDirect, rota((req, res) => res.json({ conversa: direct.definirEstado(id(req), req.body || {}) })));

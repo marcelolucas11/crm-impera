@@ -64,6 +64,7 @@ function MidiaVisual({ src, tipo = 'auto', onAbrir, rotuloErro }) {
 
 function Anexo({ m, a, onAbrir, onBaixar, t }) {
   const src = urlMidia(m.id, a.indice);
+  if (a.sem_midia) return a.nome ? <span>{a.nome}</span> : null; // post, reel ou link sem miniatura: fica só o link embaixo
   if (a.erro && !a.pronto) return <div className="ig-midia-erro">{t('instagram.chat.midiaExpirou')}</div>;
   if (!a.pronto) {
     return (
@@ -77,7 +78,7 @@ function Anexo({ m, a, onAbrir, onBaixar, t }) {
   if (a.tipo === 'video') return <MidiaVisual src={src} tipo="video" rotuloErro={t('instagram.chat.midiaIndisponivel')} />;
   if (a.tipo === 'audio') return <audio className="ig-audio" src={src} controls preload="metadata" />;
   if (a.tipo === 'post' || a.tipo === 'reel' || a.tipo === 'compartilhamento') {
-    return <MidiaVisual src={src} tipo="auto" onAbrir={onAbrir} rotuloErro={t('instagram.chat.midiaIndisponivel')} />;
+    return <><MidiaVisual src={src} tipo="auto" onAbrir={onAbrir} rotuloErro={t('instagram.chat.midiaIndisponivel')} />{a.nome && <span>{a.nome}</span>}</>;
   }
   return (
     <div className="midia-documento">
@@ -418,6 +419,17 @@ export default function ChatIg({ conversa, perfil, user, onEnviado }) {
     } catch (e) { setErro(e.message); } finally { setCarregandoAntigas(false); }
   };
 
+  // Acabou o que está guardado: pede ao Instagram a página anterior
+  const buscarNoInstagram = async () => {
+    setCarregandoAntigas(true);
+    setErro('');
+    try {
+      await api(`${url}/historico`, { method: 'POST' });
+      onEnviado?.();
+    } catch (e) { setErro(e.message); }
+    await carregarAntigas();
+  };
+
   const irParaFim = () => {
     const el = lista.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
@@ -471,7 +483,9 @@ export default function ChatIg({ conversa, perfil, user, onEnviado }) {
             <div className="topo-lista-mensagens">
               {carregandoAntigas && <div className="carregando-antigas"><span className="girando" /></div>}
               {temMais && !carregandoAntigas && <button type="button" className="btn btn-pequeno" onClick={carregarAntigas}>{t('instagram.chat.carregarAntigas')}</button>}
-              {!temMais && <div className="aviso-criptografia"><Lock size={12} /> {t('instagram.chat.avisoHistorico')}</div>}
+              {!temMais && !carregandoAntigas && (conversa.historico?.tem_mais
+                ? <button type="button" className="btn btn-pequeno" onClick={buscarNoInstagram}>{t('instagram.chat.buscarNoInstagram')}</button>
+                : <div className="aviso-criptografia">{t('instagram.chat.inicio')}</div>)}
             </div>
             {mensagens.map((m, i) => {
               const anterior = mensagens[i - 1];
