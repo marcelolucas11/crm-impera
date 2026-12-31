@@ -52,5 +52,5 @@ export function dadosDoFormulario(leadId, cfg) {
   // Respostas da entrevista da Alice no Instagram (não é formulário)
   if (extra.origem_respostas === 'instagram') return { situacao: 'instagram', reuniao, respostas };
   const situacao = extra.parcial ? 'parcial' : reuniao ? 'completo_com_reuniao' : 'completo_sem_reuniao';
-  return { situacao, reuniao, respostas };
+  return { situacao, reuniao, respostas, ...(extra.entrevista_instagram ? { direct: extra.entrevista_instagram.resumo || 'sem resumo' } : {}) };
 }

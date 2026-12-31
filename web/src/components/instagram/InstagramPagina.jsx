@@ -1,11 +1,13 @@
 // Aba Instagram: Direct (como o WhatsApp, com a Alice), Comentários, Desempenho, Relatórios da IA, Conectar e Ajustes.
-// Cada parte aparece só para quem tem a permissão dela (o servidor confere de novo).
+// Cada parte aparece só para quem tem a permissão dela (o servidor confere de novo). Com mais de um Instagram conectado, o
+// seletor do topo escolhe o perfil (ou todos juntos) e vale para todas as abas.
 import { Component, useCallback, useEffect, useState } from 'react';
 import { MessageCircle, MessagesSquare, BarChart3, FileText, Settings, LogIn, Camera as IconeInstagram } from 'lucide-react';
 import { api } from '../../api.js';
 import { useT } from '../../i18n/index.jsx';
 import { useEvento } from '../../tempoReal.js';
 import { pode } from '../../permissoes.js';
+import { rota } from '../../base.js';
 import { ProvedorAvisos, Vazio } from '../disparos/comum.jsx';
 import Direct from './Direct.jsx';
 import Comentarios from './Comentarios.jsx';
@@ -46,6 +48,27 @@ class Protecao extends Component {
   }
 }
 
+function SeletorPerfil({ perfis, perfil, escolher, t }) {
+  const [semFoto, setSemFoto] = useState({});
+  return (
+    <div className="ig-seletor-perfil" role="radiogroup" aria-label={t('instagram.perfis.seletor')}>
+      <button type="button" role="radio" aria-checked={!perfil} className={!perfil ? 'ativo' : ''} onClick={() => escolher('')}>{t('instagram.perfis.todos')}</button>
+      {perfis.map((p) => {
+        const ativo = perfil === String(p.id);
+        return (
+          <button key={p.id} type="button" role="radio" aria-checked={ativo} className={ativo ? 'ativo' : ''} title={p.nome || ''} onClick={() => escolher(String(p.id))}>
+            {p.foto && !semFoto[p.id]
+              ? <img src={rota(`/api/instagram/perfis/${p.id}/foto`)} alt="" onError={() => setSemFoto((s) => ({ ...s, [p.id]: true }))} />
+              : <IconeInstagram size={14} />}
+            @{p.username}
+            {p.nao_lidas > 0 && <span className="ig-bolinha">{p.nao_lidas}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirConversa }) {
   const t = useT();
   const [estado, setEstado] = useState(null);
@@ -63,12 +86,16 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
   const semPerfis = estado && !estado.perfis.length;
   const abaAtual = abas.some((a) => a.id === aba) ? aba : abas[0]?.id;
   const setAba = (a) => { setAbaEstado(a); gravar('crm.igAba', a); };
+  // Perfil escolhido no topo ('' = todos). Se ele sair do CRM, volta para todos.
+  const [escolhido, setEscolhido] = useState(() => ler('crm.igPerfil', ''));
+  const perfil = estado?.perfis.length > 1 && estado.perfis.some((p) => String(p.id) === escolhido) ? escolhido : '';
+  const escolherPerfil = (p) => { setEscolhido(p); gravar('crm.igPerfil', p); };
   // Sem nenhum perfil ainda, o administrador só tem o que fazer em Conectar (e Ajustes)
   useEffect(() => { if (semPerfis && admin && aba !== 'ajustes') setAbaEstado('conectar'); }, [semPerfis, admin, aba]);
 
   const carregar = useCallback(() => api('/instagram/estado').then(setEstado).catch((e) => setErro?.(e.message)), [setErro]);
   useEffect(() => { carregar(); }, [carregar]);
-  useEvento('instagram', (d) => { if (d?.perfis || d?.comentarios || d?.reconectou) carregar(); });
+  useEvento('instagram', (d) => { if (d?.perfis || d?.comentarios || d?.conversas || d?.nova || d?.reconectou) carregar(); });
 
   // "Abrir conversa" vindo de outra tela (ficha do lead, aviso da Alice, assistente pessoal)
   useEffect(() => {
@@ -80,8 +107,10 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
 
   if (!estado) return <div className="tela-cheia"><div className="carregando" /></div>;
 
+  const doPerfil = estado.perfis.find((p) => String(p.id) === perfil);
+  const naoLidas = (doPerfil || estado).nao_lidas;
   // Desempenho, Comentários e Relatórios vêm da Meta: sem o token (e sem números já guardados) não há o que mostrar
-  const semNumeros = ['comentarios', 'desempenho', 'relatorios'].includes(abaAtual) && !estado.perfis.some((p) => p.estatisticas || p.sync_conta_em);
+  const semNumeros = ['comentarios', 'desempenho', 'relatorios'].includes(abaAtual) && !(doPerfil ? [doPerfil] : estado.perfis).some((p) => p.estatisticas || p.sync_conta_em);
   return (
     <div className="ig-pagina">
       <div className="ig-subtopo">
@@ -90,15 +119,15 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
           {abas.map((a) => (
             <button key={a.id} role="tab" aria-selected={abaAtual === a.id} className={abaAtual === a.id ? 'ativo' : ''} onClick={() => setAba(a.id)}>
               <a.icone size={14} /> {t(`instagram.aba.${a.id}`)}
-              {a.id === 'direct' && estado.nao_lidas > 0 && <span className="ig-bolinha">{estado.nao_lidas}</span>}
+              {a.id === 'direct' && naoLidas > 0 && <span className="ig-bolinha">{naoLidas}</span>}
               {a.id === 'comentarios' && estado.comentarios > 0 && <span className="ig-bolinha">{estado.comentarios}</span>}
             </button>
           ))}
         </div>
         <span className="espaco" />
-        <span className="ig-perfis-mini">
-          {estado.perfis.map((p) => <span key={p.id} className="tag" title={p.nome || ''}><IconeInstagram size={11} /> @{p.username}</span>)}
-        </span>
+        {estado.perfis.length > 1
+          ? <SeletorPerfil perfis={estado.perfis} perfil={perfil} escolher={escolherPerfil} t={t} />
+          : <span className="ig-perfis-mini">{estado.perfis.map((p) => <span key={p.id} className="tag" title={p.nome || ''}><IconeInstagram size={11} /> @{p.username}</span>)}</span>}
       </div>
 
       {semPerfis && !admin ? (
@@ -111,16 +140,18 @@ function Conteudo({ user, stages, users, horas, aoMudarAlgo, setErro, aoAbrirCon
         </div>
       ) : semNumeros ? (
         <div className="pagina">
-          <Vazio titulo={t('instagram.semNumeros.titulo')}>{t(admin ? 'instagram.semNumeros.admin' : 'instagram.semNumeros.membro')}</Vazio>
+          {doPerfil
+            ? <Vazio titulo={t('instagram.semNumeros.tituloPerfil', { perfil: doPerfil.username })}>{t('instagram.semNumeros.doPerfil')}</Vazio>
+            : <Vazio titulo={t('instagram.semNumeros.titulo')}>{t(admin ? 'instagram.semNumeros.admin' : 'instagram.semNumeros.membro')}</Vazio>}
         </div>
       ) : (
         <Protecao chave={abaAtual} t={t}>
-          {abaAtual === 'direct' && <Direct user={user} stages={stages} users={users} horas={horas} perfis={estado.perfis} aoMudarAlgo={aoMudarAlgo} aoAbrirConversa={aoAbrirConversa} />}
-          {abaAtual === 'comentarios' && <Comentarios user={user} perfis={estado.perfis} />}
-          {abaAtual === 'desempenho' && <Desempenho user={user} perfis={estado.perfis} />}
-          {abaAtual === 'relatorios' && <Relatorios user={user} perfis={estado.perfis} modelos={estado.modelos} modeloPadrao={estado.relatorio_modelo} />}
-          {abaAtual === 'conectar' && <Conectar aoMudar={carregar} irParaDirect={() => setAba('direct')} />}
-          {abaAtual === 'ajustes' && <Ajustes temPerfis={!semPerfis} aoMudar={carregar} />}
+          {abaAtual === 'direct' && <Direct user={user} stages={stages} users={users} horas={horas} perfis={estado.perfis} perfil={perfil} aoMudarAlgo={() => { carregar(); aoMudarAlgo?.(); }} aoAbrirConversa={aoAbrirConversa} />}
+          {abaAtual === 'comentarios' && <Comentarios user={user} perfis={estado.perfis} perfil={perfil} />}
+          {abaAtual === 'desempenho' && <Desempenho perfil={perfil} />}
+          {abaAtual === 'relatorios' && <Relatorios perfis={estado.perfis} perfil={perfil} modelos={estado.modelos} modeloPadrao={estado.relatorio_modelo} />}
+          {abaAtual === 'conectar' && <Conectar perfil={perfil} aoMudar={carregar} irParaDirect={() => setAba('direct')} />}
+          {abaAtual === 'ajustes' && <Ajustes key={perfil} temPerfis={!semPerfis} perfil={doPerfil} varios={estado.perfis.length > 1} aoMudar={carregar} />}
         </Protecao>
       )}
     </div>

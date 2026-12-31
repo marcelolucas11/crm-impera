@@ -26,7 +26,7 @@ graph.definirDownloadFalso(async () => ({ buffer: Buffer.from('foto'), mime: 'im
 
 // ------------------------------------------------------------------ motor falso
 let caixa = [];
-let outras = {}; // pasta → conversas (geral, solicitacoes, ocultas)
+let outras = {}; // pasta → conversas (solicitacoes, ocultas)
 let inteiras = {}; // thread_id → páginas de mensagens, da mais nova para a mais antiga
 let paginasDaCaixa = {}; // cursor → { threads, cursor }
 let falharPasta = null;
@@ -53,8 +53,8 @@ login.definirMotorFalso(async (cmd, dados) => {
   return {};
 });
 
-const thread = ({ id = 't1', pk = '9001', username = 'fulano', itens = [], grupo = false, minAtras = 0 } = {}) => ({
-  thread_id: id, grupo, pasta: null, ultima_us: agoraUs(minAtras), cursor: null,
+const thread = ({ id = 't1', pk = '9001', username = 'fulano', itens = [], grupo = false, minAtras = 0, pasta = null } = {}) => ({
+  thread_id: id, grupo, pasta, ultima_us: agoraUs(minAtras), cursor: null,
   usuarios: [{ pk, username, nome: 'Fulano da Silva', foto: `https://cdn.exemplo/${pk}.jpg`, verificado: false }],
   itens,
 });
@@ -68,7 +68,7 @@ async function historicoInteiro(maximo = 40) {
   for (let i = 0; i < maximo && !lerEstado('instagram_historico_1')?.concluido_em; i++) await passoDoHistorico(1, (agoraMs += 60000));
 }
 const pastaDe = (threadId) => get('SELECT pasta FROM ig_conversas WHERE thread_id = ?', [threadId])?.pasta;
-const olharPastasDeNovo = () => salvarEstado('instagram_login_1', { geral_em: null, solicitacoes_em: null, ocultas_em: null });
+const olharPastasDeNovo = () => salvarEstado('instagram_login_1', { solicitacoes_em: null, ocultas_em: null });
 
 const pausa = (ms = 20) => new Promise((r) => { setTimeout(r, ms); });
 
@@ -87,6 +87,7 @@ async function preparar({ conectar = true } = {}) {
   if (conectar) {
     assert.equal(await login.conectar({ cookies: COOKIE }), 1);
     await pausa(); // importação inicial (caixa vazia)
+    salvarEstado('instagram_login_1', { historico_em: new Date(Date.now() - 3600e3).toISOString() }); // conectado há uma hora
   }
   pedidos.length = 0;
 }
@@ -162,7 +163,7 @@ test('busca: cria a conversa com @, nome e foto, grava texto/áudio/story/post e
   const c = get('SELECT * FROM ig_conversas');
   assert.equal(c.igsid, 'p9001');
   assert.equal(c.thread_id, 't1');
-  assert.equal(c.nao_lidas, 4);
+  assert.equal(c.nao_lidas, 3, 'a de ontem é de antes de conectar: não conta');
   const k = get('SELECT * FROM ig_contatos WHERE igsid = ?', ['p9001']);
   assert.equal(k.username, 'fulano');
   assert.equal(k.pk, '9001');
@@ -213,10 +214,9 @@ test('busca: solicitações entram na pasta delas; mensagem do celular para a Al
 
 test('pastas: principal, geral, solicitações e ocultas separadas, com contagem; mudar de pasta no app muda no CRM', async () => {
   await preparar();
-  const g = thread({ id: 'tg', pk: '7001', username: 'na.geral', itens: [item({ mid: 'g1', texto: 'Oi' })] });
-  caixa = [thread({ itens: [item({ mid: 'c1', texto: 'Oi' })] }), g]; // a caixa principal também traz a Geral, sem dizer
+  const g = thread({ id: 'tg', pk: '7001', username: 'na.geral', pasta: 'geral', itens: [item({ mid: 'g1', texto: 'Oi' })] });
+  caixa = [thread({ itens: [item({ mid: 'c1', texto: 'Oi' })] }), g]; // a caixa principal traz a Geral marcada
   outras = {
-    geral: [{ ...g, pasta: 'geral' }],
     solicitacoes: [thread({ id: 'ts', pk: '7002', username: 'pediu', itens: [item({ mid: 's1', texto: 'Oi' })] })],
     ocultas: [thread({ id: 'to', pk: '7003', username: 'spam', itens: [item({ mid: 'o1', texto: 'Ganhe dinheiro' })] })],
   };
@@ -227,29 +227,43 @@ test('pastas: principal, geral, solicitações e ocultas separadas, com contagem
   assert.deepEqual(nomes('todas'), ['fulano', 'na.geral', 'pediu']);
   assert.deepEqual(nomes('ocultas'), ['spam']);
   assert.deepEqual(direct.listarConversas({}).pastas.geral, { total: 1, nao_lidas: 1 });
+  assert.deepEqual([direct.listarConversas({}).pastas.todas, direct.naoLidasDoPerfil(1)], [{ total: 3, nao_lidas: 3 }, 3]);
 
-  // Sem olhar a Geral de novo, a busca da caixa principal não tira a conversa de lá
-  await login.sincronizar(1);
-  assert.equal(pastaDe('tg'), 'geral');
   // No app: tirou da Geral e aceitou a solicitação
-  caixa = [...caixa, thread({ id: 'ts', pk: '7002', username: 'pediu', itens: [item({ mid: 's1', texto: 'Oi' })] })];
-  outras = { geral: [], solicitacoes: [], ocultas: outras.ocultas };
+  caixa = [caixa[0], { ...g, pasta: null }, thread({ id: 'ts', pk: '7002', username: 'pediu', itens: [item({ mid: 's1', texto: 'Oi' })] })];
+  outras = { solicitacoes: [], ocultas: outras.ocultas };
   olharPastasDeNovo();
   await login.sincronizar(1);
   assert.deepEqual(['tg', 'ts', 'to'].map(pastaDe), ['principal', 'principal', 'ocultas']);
+  // Lead do formulário que o Instagram escondeu: aparece em "Todas" e conta como não lida
+  const lead = criarLead({ name: 'Escondido', phone: null, source: 'yayforms', extra: { respostas: [{ titulo: 'Qual o seu Instagram?', valor: '@spam' }] } });
+  direct.ligarConversaDoFormulario(lead);
+  assert.ok(nomes('todas').includes('spam'));
+  assert.equal(direct.naoLidasDoPerfil(1), 4);
+});
+
+test('solicitação antiga que só entrou agora não vira "não lida"; a migração 040 conserta as que já viraram', async () => {
+  await preparar();
+  outras.solicitacoes = [thread({ id: 'ts', pk: '7002', username: 'pediu', minAtras: 60 * 24 * 20, itens: [item({ mid: 's1', texto: 'Oi', minAtras: 60 * 24 * 20 })] })];
+  olharPastasDeNovo();
+  await login.sincronizar(1);
+  assert.equal(get('SELECT nao_lidas FROM ig_conversas').nao_lidas, 0);
+  run('UPDATE ig_conversas SET nao_lidas = 2');
+  exec(fs.readFileSync(new URL('../migrations/040_instagram_nao_lidas_antigas.sql', import.meta.url), 'utf8'));
+  assert.equal(get('SELECT nao_lidas FROM ig_conversas').nao_lidas, 0);
 });
 
 test('pasta que não abre: as outras continuam, a tela avisa e o CRM espera 30 min para tentar de novo', async () => {
   await preparar();
-  falharPasta = 'geral';
+  falharPasta = 'solicitacoes';
   olharPastasDeNovo();
   caixa = [thread({ itens: [item({ mid: 'c1', texto: 'Oi' })] })];
   assert.equal((await login.sincronizar(1)).mensagens, 1);
-  assert.deepEqual(login.situacao(1).pastas_falhando, ['geral']);
+  assert.deepEqual(login.situacao(1).pastas_falhando, ['solicitacoes']);
   pedidos.length = 0;
-  salvarEstado('instagram_login_1', { geral_em: new Date(Date.now() - 10 * 60000).toISOString() });
+  salvarEstado('instagram_login_1', { solicitacoes_em: new Date(Date.now() - 10 * 60000).toISOString() });
   await login.sincronizar(1);
-  assert.ok(!pedidos.some((p) => p.pasta === 'geral'));
+  assert.ok(!pedidos.some((p) => p.pasta === 'solicitacoes'));
 });
 
 test('foto, áudio e post que a caixa traz só como aviso: busca a conversa e grava o conteúdo', async () => {

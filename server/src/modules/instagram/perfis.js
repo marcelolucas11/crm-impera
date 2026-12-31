@@ -8,6 +8,7 @@ import { get, all, run, agora } from '../../db.js';
 import { lerJson } from '../../events.js';
 import { emitir } from '../../tempoReal.js';
 import { ErroHttp } from '../../util.js';
+import { lerConfig } from './config.js';
 
 // ------------------------------------------------------------------ acessos
 
@@ -58,6 +59,9 @@ export function configDoPerfil(perfil) {
   return lerJson(perfil?.config, {}) || {};
 }
 
+/** Ajustes que valem para a Alice neste perfil: os dele, se tiver, por cima dos gerais */
+export const ajustesDaAlice = (perfil) => ({ ...lerConfig(), ...(configDoPerfil(perfil).alice || {}) });
+
 /** Pausa um perfil depois de bater no limite de chamadas da Meta (os relógios pulam ele até lá) */
 function pausarPerfil(id, minutos = 60) {
   atualizarPerfil(id, { pausado_ate: new Date(Date.now() + minutos * 60000).toISOString() });
@@ -67,10 +71,11 @@ export const perfilPausado = (p) => Boolean(p?.pausado_ate && p.pausado_ate > ag
 
 /** Perfil para a tela (sem nada sigiloso) */
 export function perfilPublico(p) {
+  const { pk, utm_contem } = configDoPerfil(p);
   return {
     id: p.id, username: p.username, nome: p.nome, foto: Boolean(p.foto_local), seguidores: p.seguidores,
     alice_ativa: Boolean(p.alice_ativa), estatisticas: Boolean(tokenDaPagina(p)), sync_conta_em: p.sync_conta_em,
-    ultimo_erro: p.ultimo_erro, ultimo_erro_em: p.ultimo_erro_em, config: configDoPerfil(p),
+    ultimo_erro: p.ultimo_erro, ultimo_erro_em: p.ultimo_erro_em, config: { pk, utm_contem },
   };
 }
 

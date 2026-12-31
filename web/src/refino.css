@@ -219,7 +219,7 @@ label { font-size: 12.5px; color: var(--suave); }
 .app .ig-subtopo { padding: 16px 20px 4px; gap: 12px; }
 .app .ig-subtopo .ig-titulo { order: 0; }
 .app .ig-subtopo .espaco { order: 1; }
-.app .ig-subtopo .ig-perfis-mini { order: 2; }
+.app .ig-subtopo :is(.ig-perfis-mini, .ig-seletor-perfil) { order: 2; }
 .app .ig-subtopo .segmentado { order: 3; }
 
 /* Seções (cartões de configuração) e indicadores */

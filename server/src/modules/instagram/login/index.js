@@ -3,8 +3,8 @@
 //  - Motor em Python (motor.py, biblioteca curl_cffi, que conversa com o site como o Chrome), num processo separado.
 //    Instala-se sozinho numa pasta própria (dados/instagram-login) que as atualizações do CRM não apagam.
 //  - Conectar cria o perfil (ou reativa o que já existia com o mesmo @). O histórico entra aos poucos (historico.js).
-//  - Busca a caixa de entrada a cada ~45 s (com variação, para parecer gente), a Geral e as Solicitações a cada ~3 min e as
-//    Ocultas a cada ~15 min.
+//  - Busca a caixa de entrada (Principal e Geral) a cada ~45 s, com variação, para parecer gente; as Solicitações a cada
+//    ~3 min e as Ocultas a cada ~15 min.
 //  - Proteções: para tudo (sem insistir) quando o Instagram pede verificação ou derruba a sessão; espera 30–60 min quando
 //    avisa de limite; os cookies ficam só no banco do CRM.
 import fs from 'node:fs';
@@ -38,8 +38,8 @@ const PYTHON = () => path.join(VENV(), process.platform === 'win32' ? 'Scripts/p
 const SESSOES = () => path.join(PASTA(), 'sessoes');
 const MARCA = () => path.join(PASTA(), 'instalado.json');
 
-// Pastas além da principal: de quanto em quanto tempo olhar cada uma (se falhar, espera 30 min)
-const INTERVALO_PASTA_MS = { geral: 3 * 60000, solicitacoes: 3 * 60000, ocultas: 15 * 60000 };
+// Pastas fora da caixa de entrada: de quanto em quanto tempo olhar cada uma (se falhar, espera 30 min)
+const INTERVALO_PASTA_MS = { solicitacoes: 3 * 60000, ocultas: 15 * 60000 };
 const PASTA_FALHOU_MS = 30 * 60000;
 const AO_VIVO_MS = 15 * 60000;
 const ESPERA_LIMITE_MIN = { limite: 30, bloqueio: 60 };
@@ -419,7 +419,7 @@ function atualizarReacoes(item, meuPk) {
   }
 }
 
-/** Geral, solicitações e ocultas, quando chega a hora de cada uma. Se uma falhar, as outras continuam e a tela avisa. */
+/** Solicitações e ocultas, quando chega a hora de cada uma. Se uma falhar, as outras continuam e a tela avisa. */
 async function buscarPasta(perfil, sessao, est, pasta) {
   const em = est[`${pasta}_em`];
   const espera = est[`${pasta}_erro`] ? PASTA_FALHOU_MS : INTERVALO_PASTA_MS[pasta];
@@ -437,40 +437,17 @@ async function buscarPasta(perfil, sessao, est, pasta) {
   }
 }
 
-/** Quem saiu da pasta Geral no app (e não está mais entre as recentes dela) volta para a principal */
-function devolverParaPrincipal(perfil, { threads = [], cursor }) {
-  const corte = cursor ? isoDeMicro(Math.min(...threads.map((t) => Number(t.ultima_us) || 0))) || '' : '';
-  const ids = threads.map((t) => t.thread_id);
-  run(`UPDATE ig_conversas SET pasta = 'principal' WHERE perfil_id = ? AND pasta = 'geral' AND ultima_em > ? AND thread_id NOT IN (${ids.map(() => '?').join(',') || "''"})`, [perfil.id, corte, ...ids]);
-}
-
 /**
- * Junta as listas das pastas numa só, cada conversa com a sua pasta: a que o Instagram escreveu nela ou a da lista em que veio.
- * A Geral aparece também na caixa principal; por isso as outras listas valem mais que ela.
- */
-function juntarPastas(listas) {
-  const porId = new Map();
-  for (const { pasta, threads } of listas) {
-    for (const t of threads || []) {
-      const antes = porId.get(t.thread_id);
-      porId.set(t.thread_id, { ...(antes || t), pasta: t.pasta || (pasta !== 'principal' ? pasta : antes?.pasta) || null });
-    }
-  }
-  return [...porId.values()];
-}
-
-/**
- * Conversa de uma linha da caixa, com a pessoa (nome, @ e foto) e a pasta em dia. null = grupo ou linha sem a outra pessoa.
+ * Conversa de uma linha da lista de uma pasta, com a pessoa (nome, @ e foto) e a pasta em dia. null = grupo ou linha sem a outra pessoa.
  * Usada pela busca e pelo histórico.
  */
-export async function abrirConversaDaCaixa(perfil, t, meuPk) {
+export async function abrirConversaDaCaixa(perfil, t, lista, meuPk) {
   if (t.grupo) return null; // grupos ficam só no app
   const pessoa = (t.usuarios || [])[0];
   if (!pessoa?.pk || String(pessoa.pk) === String(meuPk)) return null;
   const igsid = igsidDaPessoa(perfil, pessoa);
   const conversa = garantirConversa(perfil.id, igsid);
-  // Sem pasta escrita na caixa principal: quem está na Geral continua nela até a lista da Geral dizer o contrário
-  const pasta = t.pasta || (conversa.pasta === 'geral' ? 'geral' : 'principal');
+  const pasta = t.pasta || lista;
   if (conversa.thread_id !== t.thread_id || conversa.pasta !== pasta) run('UPDATE ig_conversas SET thread_id = ?, pasta = ? WHERE id = ?', [t.thread_id, pasta, conversa.id]);
   // Nome, @ e foto: na primeira vez, quando o @ muda ou a cada 3 dias (o link da foto muda a cada busca)
   const contato = get('SELECT atualizado_em, username FROM ig_contatos WHERE perfil_id = ? AND igsid = ?', [perfil.id, igsid]);
@@ -482,10 +459,13 @@ export async function abrirConversaDaCaixa(perfil, t, meuPk) {
 /** Grava as mensagens de uma conversa, da mais antiga para a mais nova. Devolve quantas são novas. */
 export function gravarMensagens(perfil, conversa, itens, meuPk, { historico = false } = {}) {
   let novas = 0;
+  // Conversa que o CRM só conheceu agora (uma solicitação antiga, por exemplo): o que é de antes de conectar é histórico
+  const conectadoEm = estadoDoPerfil(perfil.id).historico_em || '';
   for (const item of [...itens].sort((a, b) => Number(a.timestamp_us) - Number(b.timestamp_us))) {
     const dados = dadosDoItem(item, conversa.igsid);
-    const aoVivo = !historico && Date.now() - new Date(dados.timestamp).getTime() < AO_VIVO_MS;
-    if (registrarMensagem(perfil, dados, { aoVivo, historico }).nova) novas++;
+    const antiga = historico || dados.timestamp < conectadoEm;
+    const aoVivo = !antiga && Date.now() - new Date(dados.timestamp).getTime() < AO_VIVO_MS;
+    if (registrarMensagem(perfil, dados, { aoVivo, historico: antiga }).nova) novas++;
     else atualizarReacoes(item, meuPk);
   }
   return novas;
@@ -532,15 +512,13 @@ export async function sincronizar(perfilId) {
   try {
     const sessao = sessaoDoPerfil(perfil.id);
     const caixa = await pedir('inbox', { ...sessao, pasta: 'principal' });
-    const listas = [{ pasta: 'principal', threads: caixa.threads }];
+    const linhas = (caixa.threads || []).map((t) => [t, 'principal']);
     for (const pasta of Object.keys(INTERVALO_PASTA_MS)) {
       const r = await buscarPasta(perfil, sessao, est, pasta);
-      if (!r) continue;
-      listas.push({ pasta, threads: r.threads });
-      if (pasta === 'geral') devolverParaPrincipal(perfil, r);
+      for (const t of r?.threads || []) linhas.push([t, pasta]);
     }
-    for (const t of juntarPastas(listas)) {
-      const conversa = await abrirConversaDaCaixa(perfil, t, caixa.meu_pk);
+    for (const [t, pasta] of linhas) {
+      const conversa = await abrirConversaDaCaixa(perfil, t, pasta, caixa.meu_pk);
       if (!conversa) continue;
       const ultima = isoDeMicro(t.ultima_us);
       if (!historico && conversa.sync_em && ultima && ultima <= conversa.sync_em) continue;

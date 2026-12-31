@@ -9,6 +9,7 @@ import { lerConfig } from '../config.js';
 import { PASTAS, reconhecerPeloArroba } from '../direct.js';
 import { pedir, sessaoDoPerfil, tratarErro, abrirConversaDaCaixa, gravarMensagens, naoAbriu, foraDoAr, ErroMotor } from './index.js';
 
+const LISTAS = ['principal', 'solicitacoes', 'ocultas']; // a principal traz também a Geral
 const PAUSA_MS = [6000, 14000]; // entre um pedido e outro
 const MAX_PAGINAS_LISTA = 50; // 1.000 conversas por pasta
 
@@ -44,7 +45,7 @@ async function lerLista(perfil, sessao, pasta, lista = {}) {
   }
   const threads = r.threads || [];
   for (const t of threads) {
-    const conversa = await abrirConversaDaCaixa(perfil, { ...t, pasta: t.pasta || (pasta === 'principal' ? null : pasta) }, r.meu_pk);
+    const conversa = await abrirConversaDaCaixa(perfil, t, pasta, r.meu_pk);
     if (!conversa) continue;
     if (!conversa.sync_em) {
       gravarMensagens(perfil, conversa, t.itens || [], r.meu_pk, { historico: true });
@@ -96,7 +97,7 @@ export async function passoDoHistorico(perfilId, agoraMs = Date.now()) {
   const pausa = PAUSA_MS[0] + Math.random() * (PAUSA_MS[1] - PAUSA_MS[0]);
   salvarEstado(chave(perfilId), { proxima_em: new Date(agoraMs + pausa).toISOString() });
   try {
-    const pasta = PASTAS.find((p) => !e.listas?.[p]?.pronta);
+    const pasta = LISTAS.find((p) => !e.listas?.[p]?.pronta);
     if (pasta) {
       const lista = await lerLista(perfil, sessaoDoPerfil(perfilId), pasta, e.listas?.[pasta]);
       salvarEstado(chave(perfilId), { listas: { ...e.listas, [pasta]: lista } });

@@ -169,6 +169,14 @@ function VisaoGeral({ d, t, onAbrirPost, multiplos }) {
           <BarrasH itens={funil} />
         </Secao>
 
+        {a.alice.lidas > 0 && (
+          <Secao titulo={t('instagram.aliceNumeros.titulo')} sub={t('instagram.aliceNumeros.sub')}>
+            <BarrasH itens={['lidas', 'atendidas', 'concluidas', 'para_equipe', 'clientes', 'outros_assuntos', 'ja_conhecidas'].map((k) => ({
+              chave: k, rotulo: t(`instagram.aliceNumeros.${k}`), valor: a.alice[k], detalhe: k === 'atendidas' ? t('instagram.aliceNumeros.mensagens', { n: numero(a.alice.mensagens) }) : null,
+            }))} />
+          </Secao>
+        )}
+
         <Secao titulo={t('instagram.grafico.formatos')} sub={t('instagram.grafico.formatosSub')}>
           <BarrasH itens={porFormato} vazio={t('instagram.desempenho.semPublicacoes')} />
         </Secao>
@@ -277,25 +285,21 @@ function PublicoHorarios({ d, t }) {
   );
 }
 
-export default function Desempenho({ user, perfis }) {
+export default function Desempenho({ perfil }) {
   const t = useT();
   const aviso = useAviso();
   const [visao, setVisaoEstado] = useState(() => ler('crm.igDesempenhoVisao', 'geral'));
   const [periodo, setPeriodoEstado] = useState(() => ler('crm.igPeriodo', { tipo: 'dias', dias: 30 }));
-  const [perfil, setPerfilEstado] = useState(() => ler('crm.igPerfilDesempenho', ''));
   const [dados, setDados] = useState(null);
   const [carregando, setCarregando] = useState(false);
   const [post, setPost] = useState(null);
   const setVisao = (v) => { setVisaoEstado(v); gravar('crm.igDesempenhoVisao', v); };
   const setPeriodo = (p) => { setPeriodoEstado(p); gravar('crm.igPeriodo', p); };
-  const setPerfil = (p) => { setPerfilEstado(p); gravar('crm.igPerfilDesempenho', p); };
-  const perfilValido = perfis.some((p) => String(p.id) === String(perfil)) ? perfil : '';
-  void user;
 
   const carregar = useCallback(async () => {
     setCarregando(true);
-    try { setDados(await api(`/instagram/desempenho?${paramsDoPeriodo(periodo, perfilValido)}`)); } catch (e) { aviso(e.message, 'erro'); } finally { setCarregando(false); }
-  }, [periodo, perfilValido, aviso]);
+    try { setDados(await api(`/instagram/desempenho?${paramsDoPeriodo(periodo, perfil)}`)); } catch (e) { aviso(e.message, 'erro'); } finally { setCarregando(false); }
+  }, [periodo, perfil, aviso]);
   useEffect(() => { if (visao === 'geral' || visao === 'publico') carregar(); }, [carregar, visao]);
   useEvento('instagram', (d) => { if ((d?.metricas || d?.posts || d?.anuncios) && (visao === 'geral' || visao === 'publico')) carregar(); });
 
@@ -303,12 +307,6 @@ export default function Desempenho({ user, perfis }) {
     <div className="pagina pagina-larga ig-aba ig-desempenho">
       <div className="ig-barra">
         <PeriodoIg valor={periodo} onChange={setPeriodo} />
-        {perfis.length > 1 && (
-          <select className="ig-seletor" value={perfilValido} onChange={(e) => setPerfil(e.target.value)}>
-            <option value="">{t('instagram.direct.todosPerfis')}</option>
-            {perfis.map((p) => <option key={p.id} value={p.id}>@{p.username}</option>)}
-          </select>
-        )}
         <span className="espaco" />
         <div className="dp-segmentos">
           {VISOES.map(([id, Icone]) => <button key={id} type="button" className={visao === id ? 'ativo' : ''} onClick={() => setVisao(id)}><Icone size={13} /> {t(`instagram.visao.${id}`)}</button>)}
@@ -320,10 +318,10 @@ export default function Desempenho({ user, perfis }) {
 
       <div className={carregando && dados ? 'ig-recarregando' : ''}>
         {(visao === 'geral' || visao === 'publico') && !dados && <div className="dp-centro"><span className="girando" /></div>}
-        {visao === 'geral' && dados && <VisaoGeral d={dados} t={t} onAbrirPost={setPost} multiplos={!perfilValido} />}
+        {visao === 'geral' && dados && <VisaoGeral d={dados} t={t} onAbrirPost={setPost} multiplos={!perfil} />}
         {visao === 'publico' && dados && <PublicoHorarios d={dados} t={t} />}
-        {visao === 'publicacoes' && <Publicacoes periodo={periodo} perfil={perfilValido} onAbrirPost={setPost} />}
-        {visao === 'anuncios' && <Anuncios periodo={periodo} perfil={perfilValido} />}
+        {visao === 'publicacoes' && <Publicacoes periodo={periodo} perfil={perfil} onAbrirPost={setPost} />}
+        {visao === 'anuncios' && <Anuncios periodo={periodo} perfil={perfil} />}
       </div>
       {post && <DetalhePost id={post} onFechar={() => setPost(null)} />}
     </div>

@@ -105,6 +105,7 @@ export function textoDoFormulario(formulario) {
   if (!formulario?.situacao) return null;
   const linhas = [`Situação: ${SITUACAO_FORMULARIO[formulario.situacao] || formulario.situacao}`];
   if (formulario.reuniao) linhas.push(`Reunião marcada: ${formulario.reuniao}`);
+  if (formulario.direct) linhas.push(`Já conversou com você no Direct do Instagram (${String(formulario.direct).replace(/\s+/g, ' ').slice(0, 400)}): não se apresente como se fosse a primeira vez`);
   for (const r of (formulario.respostas || []).slice(0, 40)) {
     const titulo = String(r.titulo || '').replace(/\s+/g, ' ').trim().slice(0, 200);
     const valor = String(r.valor || '').replace(/\s+/g, ' ').trim().slice(0, 400);

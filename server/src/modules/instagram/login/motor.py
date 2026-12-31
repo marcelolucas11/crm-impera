@@ -49,7 +49,6 @@ DOCS = {
 }
 
 SEM_SESSAO = ("login", "desafio", "suspensa")
-FATAIS = (*SEM_SESSAO, "limite", "bloqueio")  # não adianta (nem convém) tentar outro caminho
 
 clientes = {}  # número da conta (pk) -> Cliente
 
@@ -315,7 +314,7 @@ class Cliente:
         return dados
 
     def api_v1(self, caminho, params):
-        """Endereço antigo do site (só reserva)"""
+        """Endereço antigo do site (só para achar uma pessoa pelo @)"""
         self.preparar()
         r = self._http("GET", f"{SITE}/api/v1/{caminho}?{urlencode(params)}", self._headers_xhr(**{"x-requested-with": "XMLHttpRequest"}))
         d = self._json(r)
@@ -339,16 +338,13 @@ def url_do_anexo(a):
 
 
 def pasta_da_conversa(info):
-    """Pasta que o próprio Instagram escreveu na conversa (None = não disse). O nome do campo muda conforme a consulta;
-    no endereço antigo a pasta é um número: 0 = principal, 1 = geral."""
+    """Pasta que o próprio Instagram escreveu na conversa. A caixa principal traz também as da Geral, marcadas."""
     rotulos = " ".join(str(info.get(k) or "") for k in ("system_folder", "ig_inbox_folder", "folder", "messaging_folder_tag")).upper()
-    if info.get("spam") or "SPAM" in rotulos:
+    if "SPAM" in rotulos:
         return "ocultas"
-    if info.get("pending") or "PENDING" in rotulos:
+    if "PENDING" in rotulos:
         return "solicitacoes"
-    if "GENERAL" in rotulos or str(info.get("folder")) == "1":
-        return "geral"
-    return "principal" if str(info.get("folder")) == "0" else None
+    return "geral" if "GENERAL" in rotulos else None
 
 
 def link_de_verdade(url):
@@ -458,151 +454,6 @@ def converter_conversa(info, meu_pk, meu_fbid, meu_username=None):
     }
 
 
-# Formato antigo do site (direct_v2): pasta Geral e caminho reserva das solicitações e das ocultas
-def primeira_url(lista):
-    for c in lista or []:
-        if isinstance(c, dict) and c.get("url"):
-            return c["url"]
-    return None
-
-
-def url_da_midia(m):
-    """Foto ou vídeo de um item de mídia cru → (tipo, url)"""
-    if not isinstance(m, dict):
-        return None, None
-    if m.get("video_versions"):
-        return "video", primeira_url(m.get("video_versions"))
-    cands = (m.get("image_versions2") or {}).get("candidates")
-    if cands:
-        return "imagem", primeira_url(cands)
-    if m.get("carousel_media"):
-        return url_da_midia(m["carousel_media"][0])
-    return None, None
-
-
-def link_do_post(m):
-    if not isinstance(m, dict):
-        return None
-    code = m.get("code")
-    if code:
-        tipo = "reel" if m.get("product_type") == "clips" else "p"
-        return f"https://www.instagram.com/{tipo}/{code}/"
-    return None
-
-
-def converter_item(item, meu_pk):
-    tipo_ig = item.get("item_type") or ""
-    d = {
-        "mid": str(item.get("message_id") or item.get("item_id")),
-        "de_mim": str(item.get("user_id")) == str(meu_pk),
-        "timestamp_us": int(item.get("timestamp") or 0),
-        "texto": None,
-        "anexos": [],
-        "story": None,
-        "nao_suportada": False,
-        "reacoes": [],
-        "resposta_mid": None,
-    }
-    for r in ((item.get("reactions") or {}).get("emojis") or []):
-        d["reacoes"].append({"de": str(r.get("sender_id")), "emoji": r.get("emoji")})
-    if item.get("replied_to_message"):
-        d["resposta_mid"] = str((item["replied_to_message"] or {}).get("item_id") or "") or None
-
-    if tipo_ig == "text":
-        d["texto"] = item.get("text")
-    elif tipo_ig == "link":
-        lk = item.get("link") or {}
-        d["texto"] = lk.get("text")
-    elif tipo_ig == "like":
-        d["texto"] = item.get("like") or "❤️"
-    elif tipo_ig == "media":
-        t, url = url_da_midia(item.get("media"))
-        if url:
-            d["anexos"].append({"tipo": t, "url": url})
-        else:
-            d["nao_suportada"] = True
-    elif tipo_ig == "voice_media":
-        audio = ((item.get("voice_media") or {}).get("media") or {}).get("audio") or {}
-        url = audio.get("audio_src")
-        if url:
-            d["anexos"].append({"tipo": "audio", "url": url, "mime": "audio/mp4"})
-        else:
-            d["nao_suportada"] = True
-    elif tipo_ig == "animated_media":
-        img = ((item.get("animated_media") or {}).get("images") or {}).get("fixed_height") or {}
-        if img.get("url"):
-            d["anexos"].append({"tipo": "imagem", "url": img["url"], "mime": "image/gif"})
-    elif tipo_ig in ("media_share", "clip", "felix_share"):
-        m = item.get("media_share") or (item.get("clip") or {}).get("clip") or item.get("clip") or (item.get("felix_share") or {}).get("video")
-        d["anexos"].append({"tipo": "reel" if tipo_ig != "media_share" else "post", "url": link_do_post(m),
-                            "previa": primeira_url(((m or {}).get("image_versions2") or {}).get("candidates")), "nome": ((m or {}).get("caption") or {}).get("text", "")[:120] if isinstance((m or {}).get("caption"), dict) else None})
-        d["texto"] = item.get("text")
-    elif tipo_ig == "story_share":
-        ss = item.get("story_share") or {}
-        _, url = url_da_midia(ss.get("media"))
-        d["story"] = {"tipo": "compartilhado", "url": url}
-        d["texto"] = ss.get("message") or ss.get("title")
-    elif tipo_ig == "reel_share":
-        rs = item.get("reel_share") or {}
-        _, url = url_da_midia(rs.get("media"))
-        tipo_rs = rs.get("type")
-        if tipo_rs == "mention":
-            d["story"] = {"tipo": "mencao", "url": url}
-        else:
-            d["story"] = {"tipo": "resposta", "url": url}
-        d["texto"] = rs.get("text")
-    elif tipo_ig.startswith("xma"):
-        lista = item.get(tipo_ig) or []
-        x = lista[0] if isinstance(lista, list) and lista else (lista if isinstance(lista, dict) else {})
-        alvo = x.get("target_url") or x.get("preview_url")
-        if tipo_ig in ("xma_story_share", "xma_reel_share", "xma_reel_mention"):
-            d["story"] = {"tipo": "mencao" if "mention" in tipo_ig else "resposta", "url": x.get("preview_url")}
-            d["texto"] = item.get("text") or x.get("title_text")
-        else:
-            d["anexos"].append({"tipo": "reel" if "clip" in tipo_ig or "reel" in tipo_ig else "compartilhamento", "url": alvo, "previa": x.get("preview_url"), "nome": x.get("title_text")})
-            d["texto"] = item.get("text")
-    elif tipo_ig in ("action_log", "video_call_event", "placeholder_message"):
-        return None  # avisos do sistema ("fulano curtiu", chamadas): não são mensagens
-    elif tipo_ig in ("raven_media", "visual_media"):
-        d["nao_suportada"] = True
-        d["texto"] = "Foto ou vídeo temporário (só abre no app)"
-    else:
-        d["nao_suportada"] = True
-        d["texto"] = item.get("text")
-    return d
-
-
-def converter_thread(t, meu_pk):
-    users = []
-    for u in t.get("users") or []:
-        users.append({
-            "pk": str(u.get("pk") or u.get("pk_id") or u.get("id")),
-            "username": u.get("username"),
-            "nome": u.get("full_name"),
-            "foto": u.get("profile_pic_url"),
-            "verificado": bool(u.get("is_verified")),
-        })
-    itens = []
-    for it in t.get("items") or []:
-        try:
-            c = converter_item(it, meu_pk)
-            if c:
-                itens.append(c)
-        except Exception as e:
-            itens.append({"mid": str(it.get("item_id")), "de_mim": str(it.get("user_id")) == str(meu_pk),
-                          "timestamp_us": int(it.get("timestamp") or 0), "texto": None, "anexos": [], "story": None,
-                          "nao_suportada": True, "reacoes": [], "resposta_mid": None, "erro": str(e)[:120]})
-    return {
-        "thread_id": str(t.get("thread_v2_id") or t.get("thread_id")),
-        "grupo": bool(t.get("is_group")) or len(users) > 1,
-        "pasta": pasta_da_conversa(t),
-        "ultima_us": int(t.get("last_activity_at") or 0),
-        "usuarios": users,
-        "itens": itens,
-        "cursor": None,  # as mensagens antigas são buscadas pela consulta do site, com outro cursor
-    }
-
-
 # ------------------------------------------------------------------ comandos
 
 RELAY_CAIXA = {
@@ -639,80 +490,39 @@ def cmd_pessoa(p):
     return {"pk": str(u["id"]), "username": u.get("username"), "nome": u.get("full_name"), "foto": u.get("profile_pic_url"), "verificado": bool(u.get("is_verified"))}
 
 
-def conversas_da_lista(cl, caixa, fixadas=False):
-    """Caixa do site → (conversas, cursor da próxima página ou None)"""
-    lista = (caixa or {}).get("threads_by_folder") or {}
+def conversas_da_lista(cl, caixa):
+    """Caixa do site → (conversas, cursor da próxima página ou None). As fixadas vêm à parte, só na primeira página."""
+    lista = caixa.get("threads_by_folder") or {}
     infos = [((e or {}).get("node") or {}).get("as_ig_direct_thread") for e in lista.get("edges") or []]
-    if fixadas:
-        infos += [(t or {}).get("as_ig_direct_thread") for t in caixa.get("pinned_threads_v2") or []]
+    infos += [(t or {}).get("as_ig_direct_thread") for t in caixa.get("pinned_threads_v2") or []]
     if not cl.meu_fbid:
         cl.meu_fbid = next((str(v) for i in infos if i for v in [(i.get("viewer") or {}).get("interop_messaging_user_fbid")] if v), None)
     pagina = lista.get("page_info") or {}
     return [converter_conversa(i, cl.pk, cl.meu_fbid, cl.username) for i in infos if i], (pagina.get("end_cursor") or None) if pagina.get("has_next_page") else None
 
 
-def caixa_do_site(cl, consulta, cursor):
-    """Pasta pela consulta do site (INBOX, PENDING ou SPAM)"""
-    cl.preparar()
-    if consulta == "INBOX" and not cursor:
-        aparelho = (cl.cfg.get("IGDMqttWebDeviceID") or {}).get("clientId") or str(uuid.uuid4())
-        d = cl.graphql("PolarisDirectInboxQuery", {
-            "device_id_for_iris_subscription": aparelho, "__relay_internal__pv__IGDIsProfessionalAccountGKrelayprovider": False, **RELAY_CAIXA})
-        caixa = d.get("get_slide_mailbox_for_iris_subscription")
-        if not isinstance(caixa, dict):
-            raise ErroIG("A caixa do Direct veio vazia", "formato")
-        return conversas_da_lista(cl, caixa, fixadas=True)
-    d = cl.graphql("IGDThreadListOffMsysPaginationQuery", {
-        "count": 20, "cursor": cursor, "folder": consulta, "newer_than_timestamp_ms": None, "id": cl.meu_fbid, **RELAY_CAIXA})
-    return conversas_da_lista(cl, d.get("fetch__SlideMailbox"))
-
-
-def caixa_antiga(cl, endereco, extras, cursor):
-    """Pasta pelo endereço antigo do site"""
-    params = {"persistentBadging": "true", "limit": "20", "thread_message_limit": "10", **extras}
-    if cursor:
-        params.update({"cursor": cursor, "direction": "older"})
-    caixa = cl.api_v1(endereco, params).get("inbox")
-    if not isinstance(caixa, dict):
-        raise ErroIG("sem a lista de conversas", "formato")
-    return [converter_thread(t, cl.pk) for t in caixa.get("threads") or []], (caixa.get("oldest_cursor") or None) if caixa.get("has_older") else None
-
-
-# Pasta do CRM → (nome na consulta do site, endereço antigo, parâmetros dele). A Geral só existe em contas profissionais e a
-# consulta do site não a separa; nas solicitações e nas ocultas o endereço antigo é a reserva.
-PASTAS = {
-    "principal": ("INBOX", None, None),
-    "geral": (None, "direct_v2/inbox/", {"folder": "1"}),
-    "solicitacoes": ("PENDING", "direct_v2/pending_inbox/", {}),
-    "ocultas": ("SPAM", "direct_v2/spam_inbox/", {}),
-}
+# Pasta do CRM → nome na consulta do site (as da Geral vêm marcadas dentro de INBOX)
+PASTAS = {"principal": "INBOX", "solicitacoes": "PENDING", "ocultas": "SPAM"}
 
 
 def cmd_inbox(p):
     """Uma página de uma pasta. O cursor devolvido serve só para pedir a página seguinte da mesma pasta."""
     cl = cliente(p)
-    consulta, endereco, extras = PASTAS[p.get("pasta") or "principal"]
-    caminho, _, cursor = str(p.get("cursor") or "").partition(":")
-    caminhos = []
-    if consulta:
-        caminhos.append(("site", lambda: caixa_do_site(cl, consulta, cursor or None)))
-    if endereco:
-        caminhos.append(("antigo", lambda: caixa_antiga(cl, endereco, extras, cursor or None)))
-    falhas = []
-    for nome, buscar in caminhos:
-        if caminho and nome != caminho:
-            continue
-        try:
-            threads, proximo = buscar()
-        except ErroIG as e:
-            if e.tipo in FATAIS or len(caminhos) == 1:
-                raise
-            falhas.append(f"{nome}: {e}")
-            continue
-        cl.salvar()
-        unicas = {t["thread_id"]: t for t in reversed(threads)}
-        return {"threads": list(reversed(unicas.values())), "meu_pk": cl.pk, "cursor": f"{nome}:{proximo}" if proximo else None}
-    raise ErroIG(" | ".join(falhas)[:380], "recusada")
+    cl.preparar()
+    consulta, cursor = PASTAS[p.get("pasta") or "principal"], p.get("cursor") or None
+    if consulta == "INBOX" and not cursor:
+        aparelho = (cl.cfg.get("IGDMqttWebDeviceID") or {}).get("clientId") or str(uuid.uuid4())
+        caixa = cl.graphql("PolarisDirectInboxQuery", {
+            "device_id_for_iris_subscription": aparelho, "__relay_internal__pv__IGDIsProfessionalAccountGKrelayprovider": False,
+            **RELAY_CAIXA}).get("get_slide_mailbox_for_iris_subscription")
+    else:
+        caixa = cl.graphql("IGDThreadListOffMsysPaginationQuery", {
+            "count": 20, "cursor": cursor, "folder": consulta, "newer_than_timestamp_ms": None, "id": cl.meu_fbid, **RELAY_CAIXA}).get("fetch__SlideMailbox")
+    if not isinstance(caixa, dict):
+        raise ErroIG(f"A pasta {consulta} veio vazia", "formato")
+    threads, proximo = conversas_da_lista(cl, caixa)
+    cl.salvar()
+    return {"threads": list({t["thread_id"]: t for t in threads}.values()), "meu_pk": cl.pk, "cursor": proximo}
 
 
 def cmd_mensagens(p):

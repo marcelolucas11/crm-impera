@@ -18,7 +18,7 @@ import { numero } from './comum.jsx';
 
 const ANDANDO = ['preparando', 'abrindo', 'entrando', 'conectando', 'tela'];
 
-export default function Conectar({ aoMudar, irParaDirect }) {
+export default function Conectar({ perfil, aoMudar, irParaDirect }) {
   const t = useT();
   const aviso = useAviso();
   const [d, setD] = useState(null);
@@ -55,7 +55,7 @@ export default function Conectar({ aoMudar, irParaDirect }) {
 
   return (
     <div className="pagina ig-aba ig-conectar">
-      {d.perfis.map((p) => (
+      {d.perfis.filter((p) => !perfil || String(p.id) === perfil).map((p) => (
         <Perfil key={p.id} p={p} comToken={d.estatisticas.ligado} ocupado={ocupado} executar={executar} irParaDirect={irParaDirect} entrarDeNovo={() => setConta(p.username)} />
       ))}
 

@@ -6,7 +6,7 @@ import { temPermissao } from '../auth/permissoes.js';
 import { registrarFerramenta } from '../agente/ferramentas.js';
 import { registrarExecutor } from '../agente/acoes.js';
 import { interpretarData, dataHora } from '../agente/dados.js';
-import { listarConversas, enviar, conversaCompleta, PASTAS } from './direct.js';
+import { listarConversas, enviar, conversaCompleta, naoLidasDoPerfil, PASTAS } from './direct.js';
 import { painel, listarPosts, listarAnuncios } from './desempenho.js';
 import { listarComentarios } from './comentarios.js';
 import { listarRelatorios, obterRelatorio } from './relatorios.js';
@@ -77,7 +77,7 @@ export function registrarFerramentasInstagram() {
       return json({
         agora: dataHora(new Date().toISOString(), ctx.fuso), perfis,
         direct: {
-          nao_lidas: get("SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.arquivada = 0 AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)").n,
+          nao_lidas: naoLidasDoPerfil(),
           aguardando: get("SELECT count(*) AS n FROM ig_conversas c LEFT JOIN ig_ia ia ON ia.conversa_id = c.id WHERE (c.aguardando_desde IS NOT NULL OR ia.status = 'aguardando_humano') AND perfil_ok(c.perfil_id)").n,
           alice_atendendo: get("SELECT count(*) AS n FROM ig_ia WHERE status = 'ativa'").n,
         },
@@ -268,7 +268,7 @@ export function registrarFerramentasInstagram() {
 /** Contagem de pendências do Instagram para o topo (aba Instagram) */
 export function contadores() {
   return {
-    nao_lidas: get("SELECT count(*) AS n FROM ig_conversas c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.arquivada = 0 AND c.pasta <> 'ocultas' AND (c.nao_lidas > 0 OR c.marcada_nao_lida = 1)").n,
+    nao_lidas: naoLidasDoPerfil(),
     comentarios: get('SELECT count(*) AS n FROM ig_comentarios c JOIN ig_perfis p ON p.id = c.perfil_id WHERE p.ativo = 1 AND perfil_ok(p.id) AND c.lido = 0 AND c.de_mim = 0 AND c.pai_id IS NULL').n,
     dia: diaNoFuso(),
   };

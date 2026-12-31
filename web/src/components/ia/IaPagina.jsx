@@ -13,6 +13,7 @@ import DiretrizesIa from './DiretrizesIa.jsx';
 import FilaPendentes from './FilaPendentes.jsx';
 import EsperaFormulario from './EsperaFormulario.jsx';
 import RevisaoAtendimento from './RevisaoAtendimento.jsx';
+import CanaisDaAlice from './CanaisDaAlice.jsx';
 import OrganizadorKanban from './OrganizadorKanban.jsx';
 import FollowupLembretes from './FollowupLembretes.jsx';
 import AgentePagina from './agente/AgentePagina.jsx';
@@ -306,6 +307,8 @@ function Conteudo({ user, ambiente, aoAbrirConversa }) {
               </p>
             </section>
 
+            <CanaisDaAlice user={user} numeros={dados.numeros} modo={cfg.modo} ativa={cfg.ativo} admin={admin} aoMudarNumero={mudarIaNoNumero} />
+
             {admin && (
               <section className="cartao-secao">
                 <h2><KeyRound size={16} /> Chave da API da Anthropic</h2>
@@ -553,17 +556,6 @@ function Conteudo({ user, ambiente, aoAbrirConversa }) {
                     <input className="dp-inline-num" type="number" min={3} max={120} value={cfg.espera_agrupar_seg} disabled={!admin} onChange={(e) => mudar({ espera_agrupar_seg: Number(e.target.value) })} /> s o lead terminar de digitar antes de responder.</span>
                   <span className="pequeno">Mais de um balão: espera
                     <input className="dp-inline-num" type="number" min={0} max={15} value={cfg.intervalo_blocos_seg ?? 2} disabled={!admin} onChange={(e) => mudar({ intervalo_blocos_seg: Number(e.target.value) })} /> s entre um e outro (com "digitando…").</span>
-                </div>
-                <div className="dp-config-item">
-                  <span className="dp-config-titulo">{t('ambientes.numero.emQueAtua')}</span>
-                  <span className="suave pequeno">{t('ambientes.numero.emQueAtuaDica')}</span>
-                  {!dados.numeros.length && <span className="suave pequeno">{t('ambientes.numero.nenhumDoAmbiente')}</span>}
-                  {dados.numeros.map((n) => (
-                    <label key={n.id} className="dp-check">
-                      <input type="checkbox" disabled={!admin} checked={Boolean(n.ia_atende)} onChange={(e) => mudarIaNoNumero(n, e.target.checked)} />
-                      <span>{n.nome}{n.phone ? ` · ${formatarTelefone(n.phone)}` : ''}</span>
-                    </label>
-                  ))}
                 </div>
               </div>
               <p className="suave pequeno">
